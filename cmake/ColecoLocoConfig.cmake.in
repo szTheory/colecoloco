@@ -1,0 +1,7 @@
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/ColecoLocoTargets.cmake")
+
+set_and_check(ColecoLoco_DIAGNOSTIC_DIR "@PACKAGE_COLECO_DIAGNOSTIC_INSTALL_DIR@")
+
+check_required_components(ColecoLoco)

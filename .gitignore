@@ -1,0 +1,13 @@
+/build/
+.DS_Store
+__pycache__/
+*.pyc
+
+# Generated libretro build outputs.
+libretro/*.so
+libretro/test_adapter
+libretro/shim.inc
+libretro/build-fixtures/
+
+# Release packaging output.
+dist/

@@ -1,0 +1,230 @@
+#ifndef COLECOLOCO_H
+#define COLECOLOCO_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct cv_machine cv_machine;
+
+typedef struct cv_byte_span {
+    const uint8_t *data;
+    size_t size;
+} cv_byte_span;
+
+typedef enum cv_status {
+    CV_STATUS_OK = 0,
+    CV_STATUS_INVALID_ARGUMENT,
+    CV_STATUS_UNSUPPORTED_PROFILE,
+    CV_STATUS_FIRMWARE_REQUIRED,
+    CV_STATUS_UNSUPPORTED_BOOT_ROUTE,
+    CV_STATUS_CONTENT_INVALID,
+    CV_STATUS_CONTENT_TOO_LARGE,
+    CV_STATUS_CARTRIDGE_REQUIRED,
+    CV_STATUS_NOT_RAM,
+    CV_STATUS_TIME_OVERFLOW,
+    CV_STATUS_NO_MEMORY,
+    CV_STATUS_VIDEO_NOT_READY,
+    CV_STATUS_BUFFER_TOO_SMALL,
+    CV_STATUS_VIDEO_UNSUPPORTED,
+    CV_STATUS_INPUT_INVALID,
+    CV_STATUS_AUDIO_NOT_READY,
+    CV_STATUS_AUDIO_BUFFER_TOO_SMALL
+} cv_status;
+
+typedef enum cv_profile_id {
+    CV_PROFILE_BASE_NTSC = 1
+} cv_profile_id;
+
+typedef enum cv_boot_route {
+    CV_BOOT_ORIGINAL_DIAGNOSTIC_SHIM = 1,
+    CV_BOOT_NORMAL_FIRMWARE = 2
+} cv_boot_route;
+
+typedef enum cv_cartridge_kind {
+    CV_CARTRIDGE_NONE = 0,
+    CV_CARTRIDGE_FLAT_ROM = 1
+} cv_cartridge_kind;
+
+typedef enum cv_guest_time_unit {
+    CV_TIME_UNIT_CPU_T_STATE = 1
+} cv_guest_time_unit;
+
+enum cv_hardware_device_bit {
+    CV_DEVICE_Z80A = 1u << 0,
+    CV_DEVICE_BASE_RAM = 1u << 1,
+    CV_DEVICE_VDP = 1u << 2,
+    CV_DEVICE_PSG = 1u << 3,
+    CV_DEVICE_CONTROLLER_PORT_1 = 1u << 4,
+    CV_DEVICE_CONTROLLER_PORT_2 = 1u << 5
+};
+
+typedef struct cv_machine_config {
+    cv_profile_id profile;
+    cv_boot_route boot_route;
+    /* Normal firmware requires exactly CV_FIRMWARE_SIZE_BYTES and is copied
+       into the machine before cv_machine_create returns. The synthetic route
+       requires an empty span. */
+    cv_byte_span firmware;
+} cv_machine_config;
+
+typedef struct cv_profile_info {
+    cv_profile_id profile;
+    cv_boot_route boot_route;
+    cv_cartridge_kind cartridge;
+    cv_guest_time_unit guest_time_unit;
+    uint64_t ticks_per_second_numerator;
+    uint64_t ticks_per_second_denominator;
+    uint64_t max_advance_ticks;
+    uint32_t hardware_devices;
+    /* Trailing additive field: the admitted flat-cartridge extent, or zero
+       when no cartridge is loaded. Existing offsets are unchanged. */
+    uint32_t cartridge_size_bytes;
+} cv_profile_info;
+
+typedef enum cv_cpu_state {
+    CV_CPU_RUNNING = 0,
+    CV_CPU_HALTED = 1
+} cv_cpu_state;
+
+typedef enum cv_advance_stop {
+    CV_ADVANCE_BUDGET_EXHAUSTED = 0
+} cv_advance_stop;
+
+typedef struct cv_advance_result {
+    uint64_t ticks_advanced;
+    cv_advance_stop stop_reason;
+    cv_cpu_state cpu_state;
+} cv_advance_result;
+
+typedef uint64_t cv_capability_mask;
+
+enum cv_capability_bit {
+    CV_CAP_FLAT_CARTRIDGE = UINT64_C(1) << 0,
+    CV_CAP_RAM_PEEK = UINT64_C(1) << 1,
+    CV_CAP_VIDEO_INDEXED_FRAME = UINT64_C(1) << 2,
+    CV_CAP_STANDARD_CONTROLLER_INPUT = UINT64_C(1) << 3,
+    CV_CAP_AUDIO_PCM_S16_MONO = UINT64_C(1) << 4,
+    CV_CAP_VIDEO_SPRITES = UINT64_C(1) << 5,
+    CV_CAP_VIDEO_COLLISION_STATUS = UINT64_C(1) << 6,
+    CV_CAP_VIDEO_GRAPHICS_II = UINT64_C(1) << 7,
+    CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE = UINT64_C(1) << 8
+};
+
+enum cv_controller_direction_bit {
+    CV_DIRECTION_NORTH = 1u << 0,
+    CV_DIRECTION_EAST = 1u << 1,
+    CV_DIRECTION_SOUTH = 1u << 2,
+    CV_DIRECTION_WEST = 1u << 3
+};
+
+enum cv_controller_fire_bit {
+    CV_FIRE_LEFT = 1u << 0,
+    CV_FIRE_RIGHT = 1u << 1
+};
+
+enum cv_controller_key_bit {
+    CV_KEYPAD_0 = 1u << 0,
+    CV_KEYPAD_1 = 1u << 1,
+    CV_KEYPAD_2 = 1u << 2,
+    CV_KEYPAD_3 = 1u << 3,
+    CV_KEYPAD_4 = 1u << 4,
+    CV_KEYPAD_5 = 1u << 5,
+    CV_KEYPAD_6 = 1u << 6,
+    CV_KEYPAD_7 = 1u << 7,
+    CV_KEYPAD_8 = 1u << 8,
+    CV_KEYPAD_9 = 1u << 9,
+    CV_KEYPAD_STAR = 1u << 10,
+    CV_KEYPAD_HASH = 1u << 11
+};
+
+typedef struct cv_controller_state {
+    uint8_t directions;
+    uint8_t fire_buttons;
+    uint16_t keypad_keys;
+} cv_controller_state;
+
+typedef struct cv_controller_inputs {
+    cv_controller_state ports[2];
+} cv_controller_inputs;
+
+/* Normal-route firmware admission uses this exact extent. */
+enum { CV_FIRMWARE_SIZE_BYTES = 8192 };
+
+/* Flat cartridge admission uses exactly these four extents; CV_CARTRIDGE_SIZE_BYTES
+   is the 32 KiB member of the contract, not the only admitted size. */
+enum {
+    CV_CARTRIDGE_SIZE_8K_BYTES = 8192,
+    CV_CARTRIDGE_SIZE_16K_BYTES = 16384,
+    CV_CARTRIDGE_SIZE_24K_BYTES = 24576,
+    CV_CARTRIDGE_SIZE_BYTES = 32768,
+    CV_RAM_SIZE_BYTES = 1024,
+    CV_MAX_ADVANCE_TICKS = 1000000,
+    CV_VIDEO_WIDTH = 256,
+    CV_VIDEO_HEIGHT = 192,
+    CV_VIDEO_ROW_BYTES = 256,
+    CV_VIDEO_PIXEL_BYTES = 49152,
+    CV_VIDEO_FORMAT_PALETTE_INDEX8 = 1,
+    CV_AUDIO_SAMPLE_RATE_HZ = 48000,
+    CV_AUDIO_FORMAT_S16_MONO = 1,
+    CV_AUDIO_MAX_SAMPLES_PER_ADVANCE = 13410
+};
+
+typedef struct cv_video_frame_info {
+    uint32_t width;
+    uint32_t height;
+    uint32_t row_bytes;
+    uint32_t pixel_bytes;
+    uint32_t format;
+    uint64_t frame_number;
+    uint64_t completed_at_tick;
+} cv_video_frame_info;
+
+typedef struct cv_audio_block_info {
+    uint32_t sample_rate_hz;
+    uint32_t format;
+    uint32_t sample_count;
+    uint32_t reserved;
+    uint64_t first_sample_index;
+    uint64_t guest_tick_begin;
+    uint64_t guest_tick_end;
+} cv_audio_block_info;
+
+/* On refusal, a non-NULL out is cleared before config/span/profile/route checks. */
+cv_status cv_machine_create(const cv_machine_config *config, cv_machine **out);
+void cv_machine_destroy(cv_machine *machine);
+cv_status cv_machine_reset(cv_machine *machine);
+/* Copies a qualified two-port snapshot; refused updates leave machine state unchanged. */
+cv_status cv_machine_set_controller_inputs(cv_machine *machine,
+                                           const cv_controller_inputs *inputs);
+/* On success, copies exactly the admitted 8192/16384/24576/32768 non-NULL
+   input bytes into a fresh session, stores that extent, and returns $FF for
+   every guest read at or above $8000 + extent. */
+cv_status cv_machine_load_flat_cartridge(cv_machine *machine, cv_byte_span image);
+/* Query outputs are written only on success. */
+cv_status cv_machine_get_profile_info(const cv_machine *machine, cv_profile_info *out);
+cv_status cv_machine_get_capabilities(const cv_machine *machine, cv_capability_mask *out);
+cv_status cv_machine_peek_ram(const cv_machine *machine, uint16_t guest_address,
+                              uint8_t *out_byte);
+/* Accepts 1..CV_MAX_ADVANCE_TICKS; a refusal leaves out and the machine unchanged. */
+cv_status cv_machine_advance(cv_machine *machine, uint64_t tick_budget,
+                             cv_advance_result *out);
+/* Copies 49152 pixels; that written extent and sizeof(*out_info) must be
+   disjoint. Address-range overflow is invalid. */
+cv_status cv_machine_copy_video_frame(const cv_machine *machine, uint8_t *pixels,
+                                      size_t capacity, cv_video_frame_info *out_info);
+/* Copies the latest advance's PCM block without consuming it; overlap uses the
+   sample_count * sizeof(*samples) bytes actually copied, not sample_capacity.
+   Address-range overflow is invalid. */
+cv_status cv_machine_copy_audio_block(const cv_machine *machine, int16_t *samples,
+                                     size_t sample_capacity,
+                                     cv_audio_block_info *out_info);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

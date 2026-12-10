@@ -1,0 +1,533 @@
+# Verification and evidence
+
+## Commands and scope
+
+Run the canonical local check from the repository root:
+
+```sh
+python3 tools/check.py
+```
+
+It verifies the pinned CPU source and license notice, regenerates the original
+fixtures, configures and builds the normal CMake tree, checks the exact CTest
+inventory, and admits the installed diagnostic payload against checked
+expectations before guest execution. Six independent C consumers use data
+discovered from the installed package. The check then moves the full install
+prefix, rediscovers the data, and repeats those consumers. It also runs causal
+evidence controls and API, firmware boot, bus, VDP, input, PSG and replay
+contracts under AddressSanitizer and UndefinedBehaviorSanitizer when the
+compiler and runtime support them. Evidence is written to
+`build/check/evidence.json`; package-specific results are written to
+`build/installed-tracer.json`. These are generated local evidence, not source
+inputs.
+
+The six independent consumer targets are `colecoloco_consumer`,
+`colecoloco_video_consumer`, `colecoloco_input_consumer`,
+`colecoloco_av_consumer`, `colecoloco_boot_consumer` and
+`colecoloco_game_consumer`. The extracted archive path uses their default
+selection, one configure/build, extracted source copies and data discovered
+from the extracted prefix; no build-tree fixture fallback is enabled.
+
+The focused harness checks and component loop are:
+
+```sh
+python3 tools/check.py --self-test-runner
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The harness command checks fixed inventories, parser/refusal behavior,
+symlink-safe fixture output, sanitizer reports/instrumentation and causal
+runner/RAM/video/input/audio/boot/game controls. CTest executes the exact fourteen-test
+native inventory, including installed and relocated public consumers. The
+canonical check remains required for fixture provenance, package evidence and
+sanitizer runs.
+
+## Exact evidence inventory
+
+The normal evidence inventory is fixed independently from observed output. It
+contains exactly 80 records for the qualified diagnostic package; each ID must
+occur once with status `passed`.
+Missing, duplicate, unexpected, skipped or unsupported records fail the
+canonical check. CTest discovery contains exactly these fourteen tests, in
+registration order: `installed.tracer`, `api.contract`, `boot.contract`,
+`game.contract`, `bus.contract`, `harness.contract`, `vdp.contract`,
+`input.contract`, `psg.contract`, `replay.contract`, `state.contract`,
+`vdp.work`, `vdp.work_naive`, `cartridge.contract`.
+
+| ID | Evidence source |
+| --- | --- |
+| `package.installed` | Independent consumer linked to the installed package |
+| `package.relocated` | Same consumer after moving the install prefix |
+| `package.data_installed` | Six diagnostic consumers use admitted data from the installed prefix |
+| `package.data_relocated` | The six consumers repeat after the prefix moves and package data is rediscovered |
+| `package.version_exact` | Unversioned and exact 0.2.0 discovery succeeds; 0.1.1 and 0.2.1 requests are refused |
+| `package.provenance` | Installed source records, notices, build identity and data match checked expectations |
+| `control.package_integrity` | Each of 12 named package corruptions, including a boot image digest and boot consumer source, is refused before guest execution |
+| `package.archive_roundtrip` | The exact qualified prefix archive passes bounded preflight and byte/hash checks, six extracted refusal controls, and actual boot/game/A/V proof |
+| `benchmark.correctness` | Installed Release benchmark passes literal/replay correctness, work/storage bounds and finite ordered measurements |
+| `boot.synthetic_reset` | CPU fetches the original synthetic reset vector |
+| `ram.diagnostic` | Consumer reads literal instruction-derived RAM results |
+| `advance.halt_budget` | Exact bounded work and HALT continuation remain separate |
+| `source.admission` | Pinned CPU source commit, digest and notice check |
+| `api.lifecycle` | Create, advance refusal and output postconditions |
+| `api.identities` | Profile, route, capability and device identities |
+| `api.copy_reset_replace` | Copied cartridge, reset preservation and replacement session |
+| `api.isolation_continuation` | Per-machine state and split-advance continuation |
+| `bus.memory_map` | Memory-region edges, RAM aliases and ignored writes |
+| `bus.io_decode` | I/O windows, directions, low-byte decode and mirrors |
+| `cpu.reset` | Real reset fetch order through the synthetic shim |
+| `cpu.read_write_io` | Selected CPU reads, writes and port cycles through the adapter |
+| `cpu.wait_once` | Held transaction, preserved read value and once-only dispatch |
+| `cpu.nmi` | Isolated injected NMI fetches `$0066`, reaches the RAM handler and returns |
+| `cpu.halt_continuation` | HALT and split-call CPU continuation |
+| `timing.provisional_m1` | Isolated one-extra-wait-per-M1 model assumption |
+| `api.refusal_transaction` | Invalid operations preserve caller outputs and live state |
+| `advance.boundaries_overflow` | Accepted budget edges and refused cumulative overflow |
+| `boot.firmware_refusals` | Invalid normal firmware admission is refused without diagnostic shim fallback |
+| `boot.normal_copy` | Public API creates a machine from the exact original firmware fixture |
+| `boot.installed` | Installed package proves positive and negative firmware/header boot routes |
+| `boot.relocated` | Relocated package repeats the exact firmware/header boot inventory |
+| `game.contract` | Source-built guest proves all 21 scenarios, complete state/pixels/audio and public counter rollover |
+| `game.installed` | Installed game consumer repeats the admitted scenarios and complete media checks |
+| `game.relocated` | Relocated package repeats the same installed game proof |
+| `game.replay` | All 21 scripts pass fresh, repeat, split and interleaved captures with exact indexed PCM and full-frame comparisons |
+| `guest.exhaustion` | Bounded loop/HALT are not mistaken for guest completion |
+| `control.wrong_oracle` | Installed consumer rejects a wrong RAM literal |
+| `control.missing_output` | Installed consumer rejects omitted required success output |
+| `control.wrong_boot_oracle` | Wrong expected header entry is rejected at the guest RAM literal |
+| `control.missing_boot_output` | Successful child with a missing boot result is rejected by the closed inventory |
+| `control.game_wrong_state` | Mutated guest state fails at the named scenario and input epoch |
+| `control.game_wrong_input` | Altered logical direction input fails the independent game-state assertion |
+| `control.game_wrong_pixel` | Mutated expected pixel fails the complete-frame comparison |
+| `control.game_wrong_audio` | Mutated expected PCM fails the independent audio assertion |
+| `control.game_missing_proof` | A successful child without the complete game proof is rejected |
+| `control.runner_failure` | Nonzero child runner cannot become success evidence |
+| `control.inventory` | Missing, duplicate, unknown or skipped evidence and missing CTest fail |
+| `vdp.contract` | CPU ports, raster timing, F/NMI edge behavior and field lifecycle |
+| `video.installed` | Installed public consumer proves frame pixels, metadata and VDP NMI RAM |
+| `video.relocated` | Relocated package independently proves the same public video contract |
+| `control.wrong_pixel` | Wrong literal pixel is rejected after package and fixture setup succeeds |
+| `control.missing_frame` | A false-ready expectation at tick 59735 detects `VIDEO_NOT_READY` |
+| `input.contract` | CPU scans, mask validation, selector aliases, held reads, lifecycle and guest strobe timing |
+| `input.installed` | Installed consumer proves 44 controls, setter promises, raw scans and full pixels |
+| `input.relocated` | Relocated package independently proves the complete controller contract |
+| `control.wrong_input` | A changed P1 joystick byte fails with a port/mode/expected/actual diagnostic |
+| `control.missing_input` | A valid structured result without the proof marker is rejected |
+| `psg.contract` | Literal tone/noise/gain/PCM vectors, register latches and READY edge behavior |
+| `replay.contract` | Five same-machine timelines, CPU/VDP/NMI WAIT boundary and complete indexed PCM oracle |
+| `audio.installed` | Installed package passes public audio lifecycle and five-run replay proof |
+| `audio.relocated` | Relocated package independently passes public audio lifecycle and replay |
+| `control.wrong_audio` | One wrong literal PCM sample fails at its named sample/tick expectation |
+| `control.missing_audio` | Valid structured results without the audio/replay proof are rejected |
+| `state.contract` | Single-list state visitor round-trip, refusal, poison, coverage, reset-completeness and field-wise comparison |
+| `vdp.work` | Frozen sprite-stress normal, display-off and terminator work counters and totals |
+| `vdp.work_naive` | Must-fail per-pixel control: frozen naive counters, exact SAT-scan attribution and the frozen margin |
+| `vdp.graphics_ii` | Graphics II block-boundary rows, table bases, masks and name extent match the frozen oracle |
+| `vdp.sprites` | Sprite placement, size, magnification, priority and terminator behavior match the frozen oracle |
+| `vdp.fifth_sprite_status` | Fifth-sprite 5S/FS latch and persistence match the frozen status oracle |
+| `vdp.collision` | Pattern-bit collision C latching, transparency and persistence match the frozen oracle |
+| `cartridge.admission` | Exactly 8,192, 16,384, 24,576 and 32,768 bytes are admitted; every other size is refused |
+| `cartridge.extent` | Reads at or above `$8000 + size` return `$FF`, including the 24 KiB `$E000`/`$FFFF` boundaries |
+| `cartridge.refusal` | A refused replacement preserves RAM, ticks, VDP, PSG, controller and profile state |
+| `cartridge.capability` | Bits 5–8 and the trailing `cartridge_size_bytes` are reported without changing bits 0–4 |
+| `cartridge.installed` | Installed consumer proves four-size admission, extent and refusal through the public API |
+| `cartridge.relocated` | Relocated package independently proves the same four-size cartridge contract |
+| `video.modes_installed` | Installed video consumer proves sprite 5S/C status and six Graphics II row literals |
+| `video.modes_relocated` | Relocated package independently proves the same sprite and Graphics II scenes |
+| `control.cartridge_wrong_extent` | Mutated above-extent expectation fails at the named cartridge extent comparison |
+| `control.cartridge_wrong_size` | Mutated 16 KiB profile size expectation fails at the named cartridge size comparison |
+
+The exact 80 IDs are also maintained in `tests/inventory.json`; result text is
+not substituted for an executed assertion. Fourteen CTest cases remain a separate
+exact inventory. ASan and UBSan are separate runs of eleven native contracts
+(`api`, `boot`, `game`, `bus`, `vdp`, `input`, `psg`, `replay`, `state`,
+`vdp.work` and `cartridge.contract`); the installed
+benchmark is not built or repeated in sanitizer lanes.
+
+## State visitor boundary
+
+The VDP state visitor (`CV_VDP_STATE_FIELDS(X)` in `src/internal.h` and
+`tests/state_support.c`) is a test-only seam in v1.2. It is compiled only into
+test targets, has no declaration in `include/colecoloco.h`, and is not part of
+the installed package; no public snapshot export or import exists. The single
+field list drives export, import, comparison, coverage and reset-completeness.
+Import validates the magic, schema version, field count, per-field and total
+lengths, boolean bytes and the `draw_index`, `completed_index` and
+`mode_latched` ranges into a temporary state and commits only after success, so
+a refused buffer leaves the live machine byte-identical. The exact evidence,
+CTest and sanitizer inventories include `state.contract` and
+`cartridge.contract`.
+
+## Deterministic renderer work gate
+
+`tools/vdp_oracle.py` derives four independent frozen manifests. The Graphics I
+manifest (`tests/fixtures/vdp-oracle-v1.json`) freezes literal pixels, rows and
+status facts. The sprite manifest (`tests/fixtures/sprite-oracle-v1.json`) freezes
+independent sprite frames, placements and fifth-sprite/collision facts. The
+sprite-stress manifest (`tests/fixtures/sprite-stress-v1.json`) freezes named
+renderer work counters and totals for a documented recipe. The Graphics II
+manifest (`tests/fixtures/graphics-ii-oracle-v1.json`) freezes block-boundary,
+table-base, mask, name-extent, display-off and sprite-composite literals plus
+refusal and status facts. None of the manifests
+is produced from the C renderer or an emulator capture, and none is part of the
+installed payload. The canonical check runs `--check` on all four and requires
+each to match its recomputed manifest byte-for-byte, naming the manifest and
+first differing case on failure.
+
+The work counters are `sat_scans`, `sprite_pattern_bytes`, `occupancy_tests`,
+`background_samples` and `composite_slots`; the total is their sum. The
+`vdp.work` CTest seeds the normal, display-off and terminator recipes directly
+from the frozen manifest and compares every counter and the total after exactly
+one field. The normal recipe has 32 SAT entries with no `$D0` terminator, so it
+reports 6,144 `sat_scans`, 32 `sprite_pattern_bytes`, 128 `occupancy_tests`,
+49,152 `background_samples`, 49,152 `composite_slots` and 104,608 total, and the
+field publishes. The display-off recipe reports zero for every counter and
+publishes a backdrop frame. The terminator recipe reports 192 `sat_scans` and
+98,496 total and publishes a supported frame, proving the scan stops at `$D0`.
+The Phase 10 delta is recorded in the manifest: sprite pattern bytes and
+occupancy tests enter the counted path while the five-counter schema and the
+recipe stay unchanged. Phase 11 corrected the `background_samples` definition
+text to name the latched mode's sampler (Graphics I or Graphics II) and
+re-emitted all four manifests; the numeric counters and totals did not change.
+
+The `vdp.work_naive` CTest is the must-fail control. A test-only seam skips the
+per-line prepass and scans up to 32 SAT entries at every active display pixel.
+It reports 1,572,864 `sat_scans` and 1,671,168 total, while its background and
+composite counters stay equal to the normal values; the entire excess is
+therefore attributed to `sat_scans`, and the total clears the frozen 15x margin
+(15.975x the normal total, 1,671,168 / 104,608). The seam is a work-only
+control: it publishes a field rather than refusing, and it is not used for
+rendered-pixel evidence. Because the seam skips the per-line prepass, it also
+skips sprite rendering and collision latching, so `sprite_pattern_bytes` and
+`occupancy_tests` stay zero; the control asserts counters and total only and
+never asserts refusal.
+
+If a later phase changes counted work for the same workload, the manifest is
+re-frozen deliberately with the delta recorded; it is never loosened, widened or
+silently replaced. Wall time and any fields-per-second rate are observations for
+a host, never a pass threshold; the deterministic exact count is the only work
+gate.
+
+## Installed benchmark and artifact observations
+
+The canonical check runs the optional public-header-only benchmark once against
+the installed Release package. The benchmark is not part of the six positive
+diagnostic consumers, relocated repetitions, archive round-trip or sanitizer
+runs. It performs one warm-up and three fresh measured runs; each run uses four
+119,472-T-state epochs (477,888 guest ticks). All runs together are bounded to
+5,000,000 guest ticks, at most 1 MiB of owned PCM sample storage, and a 30-second
+child deadline. It reuses fixed buffers, validates RAM/input/full pixels/frame
+and NMI, setup/sound/status, every indexed PCM sample and fresh replay outside
+the timed section. Only `cv_machine_advance` calls are timed with a monotonic
+host clock.
+
+`build/qualification/benchmark.json` is generated local evidence. Its throughput
+and p50/p95/maximum advance-call latency are observations for that host, with
+finite/ordering/sanity checks and no speed threshold. The process peak RSS is
+reported in bytes when the host's `ru_maxrss` units are qualified. If the query
+fails, returns no positive value, or uses unqualified units, the result records a
+closed unavailable reason instead of failing otherwise-valid benchmark evidence.
+RSS remains distinct from the benchmark's owned PCM sample bytes. The JSON records
+the installed package/tool/target and fixture/source identity so results can be
+interpreted with their inputs. These figures do not establish a cross-platform
+performance guarantee.
+
+The schema-2 archive report in `build/qualification/package.json` points to the
+current content-addressed `.tar` under `build/qualification/` and records its
+SHA-256, byte count, software version, observed target, closed payload and
+round-trip result. That result retains parsed `boot_result`, `game_result` and
+`av_result` values labelled for the archive, the six named refusal outcomes,
+and a finite positive `duration_seconds` measurement. Boot records close the
+normal-firmware groups and 8,192-tick controls; game records close all 21
+scenarios, 105 replays, 21 groups and the seeded `FFFC → FFFE → FFFF → 0000`
+poll-counter rollover; A/V records retain coordinated frame and audio replay
+fields. The checker reopens the report and archive, checks the current target,
+hash, size and payload, then validates every nested proof field. Status markers
+or copied installed results cannot substitute for extracted execution.
+
+The extracted path uses only data and copied consumer sources from the private
+archive extraction. Before its one configure/build of the six default consumer
+targets, it separately removes or changes `gem-grid.bin`, the admitted
+`tests/consumer/game.c` oracle and `docs/gem-grid.md`. Each mutation must fail
+the expected admission check before a consumer launch; the exact saved bytes
+are restored and the full payload is readmitted before the positive run. The
+closed names are also required by `tests/inventory.json`. An exact owned
+schema-1 AV-only report with its matching archive may authorize atomic pointer
+replacement after legacy-shape, target and payload checks, but cannot satisfy
+schema-2 boot/game proof. Unknown, malformed or foreign files remain untouched.
+
+A later build may produce different library bytes and therefore a different
+archive digest; the report is an identity for that qualification, not a
+bit-reproducible-build claim or permission to redistribute the archive.
+
+For the qualification dated 2026-11-10, the locally observed source/build
+environment was CMake 4.4.3, AppleClang 21.0.0.21000101, Unix Makefiles,
+Release, Darwin arm64 and Python 3.14.4. These are observations, not source
+minimums or qualification of another platform. Source generation/build floors
+are CMake 3.21, a C11 compiler and Python 3.10; an installed library consumer
+needs CMake and C only.
+
+The canonical `tools/check.py` runner requires POSIX process-group supervision
+to enforce bounded output and clean up timed-out subprocesses. This qualification
+harness restriction is separate from the portable C11 core and CMake build floors.
+
+## Prepared manual workflow
+
+`.github/workflows/check.yml` has only the `workflow_dispatch` trigger and one
+`macos-26` arm64 job with a 10-minute limit and `contents: read`. It checks out using
+the verified immutable `actions/checkout` v7.0.1 commit pin with credential
+persistence disabled, then runs exactly `python3 tools/check.py`. The workflow
+does not install project dependencies or add cache, upload, matrix or release
+steps. The pin and local lint are mitigations for the external action/hosted
+runner boundary; no hosted run has been observed. The checked-in workflow
+passes local `actionlint` 1.7.12. Run `actionlint` locally when changing the
+workflow, and verify any action version update against its public release and
+commit before changing the immutable pin.
+
+References: [GitHub's `workflow_dispatch` event](https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#workflow_dispatch),
+[workflow token permissions](https://docs.github.com/en/actions/security-for-github-actions/security-guides/automatic-token-authentication),
+and [actions/checkout v7.0.1](https://github.com/actions/checkout/releases/tag/v7.0.1).
+
+## Installed package and relocation proof
+
+Before positive guest runs, the checker verifies the closed installed data
+payload against checked expectations for image sizes and hashes, fixture
+recipes, generated metadata, CPU provenance and retained notices. Consumers
+discover the data directory from `ColecoLoco_DIAGNOSTIC_DIR` in the installed
+CMake config; they do not guess the default
+`share/colecoloco/diagnostic` path. Six independent consumers use only
+allowlisted consumer sources and data inside the installed prefix. The whole
+prefix is moved, the relocated CMake config resolves the data again, and the
+same six consumers run from that package. The checker then creates and extracts
+one normalized package archive, admits the same source and data bytes, runs the
+six extracted refusal controls and executes the default consumer set once. All
+three package locations use installed-prefix discovery and allowlisted copied
+consumer sources; original source/build fixture paths are unavailable during
+guest runs. This establishes content admission and repeatable API-controlled
+boot/play for the declared original fixtures, not broader hardware accuracy,
+stock firmware or retail-title compatibility, hosted CI, physical hardware,
+or redistribution rights.
+
+`sanitizer.asan` and `sanitizer.ubsan` are reported separately from those 80
+normal records. When supported, each instrumented build checks sanitizer flags
+in the compile database for `src/core.c`, `src/psg.c`, `tests/test_api.c`,
+`tests/consumer/boot.c`, `tests/consumer/game.c`, `tests/test_cartridge.c`,
+`tests/test_psg.c`,
+`tests/test_replay.c`, `tests/test_state.c`, `tests/state_support.c`, and
+`tests/test_vdp_work.c`, and in
+the link commands for `test_api`, `test_boot`, `test_game`, `test_cartridge`,
+`test_psg`, `test_replay`, `test_state`, and `test_vdp_work`. It then executes
+`api.contract`,
+`boot.contract`, `game.contract`, `bus.contract`, `vdp.contract`,
+`input.contract`, `psg.contract`, `replay.contract`, `state.contract`,
+`vdp.work`, and `cartridge.contract` in
+registration order. A minimal compiler or
+runtime probe that cannot execute produces an `unsupported` record with a
+reason; it is not counted as a pass. UBSan also runs a signed-overflow fault
+control and rejects recoverable runtime diagnostics. A failure in an enabled
+project contract blocks the canonical check.
+
+The video consumer uses the installed public header and imported CMake target.
+It checks capability/constants, not-ready timing, exact and oversized copies,
+canaries, null/overlap/short refusals, immutable caller storage, reset and
+replacement behavior, unsupported-field refusal and recovery, split replay,
+two-handle isolation, the complete literal pixel image and guest NMI RAM
+progress. The checker requires one structured video result and one semantic
+proof from each package run, and rejects runtime stderr even if the process
+printed a success marker.
+
+The input consumer uses only the installed public header and imported CMake
+target. It checks all eight directions, both fires and twelve keypad keys on
+each port through press, unchanged hold and release; two combined-input
+scenarios; copied ownership, atomic refusals, lifecycle, read sampling and two
+machine isolation; four literal guest RAM bytes; and all 49,152 pixels. Each
+package run stays within a 25,000,000 guest T-state aggregate bound. The
+wrong-input control mutates one
+expected scan byte after setup; the missing-input control removes only the
+proof line after the full consumer returns a valid structured result.
+
+The installed A/V consumer checks PCM capability and units; initial
+unavailability; valid empty output and silence; full-block literal boot-tone,
+tone-continuation, periodic-noise, white-noise and tone-mute probes; exact rate,
+sample indexes and guest-tick intervals; metadata padding, sample capacity,
+null/overlap/canary behavior; latest-block overwrite and repeat-copy side
+effects; reset, replacement, refusal and independent-handle continuation. Its
+`literal_cases` count is derived from those five named groups after each full
+oracle passes; the positive-length reset-silence probe is an extra case. It then
+runs the same original
+`av.bin` through five fresh, split and two-handle interleaved timelines, each
+with four 119,472-T-state input epochs and 6,408 samples through tick 477,888.
+At each epoch it checks four literal controller RAM bytes, complete indexed
+pixels, frame metadata and real guest NMI/scan progress. Every indexed PCM
+sample is compared with a separate literal tone oracle. Different advance
+block boundaries are allowed; the concatenated samples and indexes must
+match. Each package consumer has a 10,000,000-T-state work limit, a 60-second
+process deadline and a 1-MiB owned-sample corpus limit. The checker requires a
+single exact `AUDIO_RESULT` and `AUDIO_PROOF` from both installed and relocated
+package runs. Its wrong-audio control changes one independent sample value;
+its missing-audio control removes only the final proof after all assertions.
+
+The installed boot consumer uses the original 8 KiB firmware route. It checks
+the `$55AA` header signature at `$8000`, reads the little-endian pointer at
+`$800A`, accepts the `$8000`–`$FFFF` range, and proves separate `$8120` and
+`$8350` entries. Four admitted controls reject a bad signature, `$7FFF`
+pointer, looping cartridge entry and looping firmware. Their independent RAM
+oracles require the `$A1` firmware marker and `$E1`/`$E2` error marker at
+`$6004` for the two header errors, startup without entry for the looping
+cartridge, and no startup for reset-loop firmware. No failure may set the
+`$A5` completion marker. The `$6004` address matches the existing firmware
+image and manifest; the image bytes remain unchanged.
+
+The closed boot output contains 13 `BOOT_RESULT` groups and 16 `BOOT_TICKS`
+records: each failure route is observed fresh, after reset, after replacement,
+and alongside a separate positive handle. Each negative attempt consumes
+exactly 8,192 guest ticks in 256-tick API slices. `CV_STATUS_OK` means the API
+accepted the bounded advance, and `CV_ADVANCE_BUDGET_EXHAUSTED` means that
+slice's allowance ended; neither is treated as guest completion. Literal RAM
+state decides whether boot succeeded. The causal wrong-oracle control changes
+the expected header-entry marker and must fail at that RAM comparison; the
+missing-output control leaves the guest process successful but removes one
+named result, which the checker must reject.
+
+## Fixture and CPU provenance
+
+`fixtures/emit.py` is original project-authored source. The checker regenerates
+the artifacts and validates source, recipe, exact sizes and SHA-256 digests
+against `fixtures/manifest.json`.
+
+`tools/vdp_oracle.py` is an independent standard-library model of Graphics I and
+Graphics II name/pattern/color addressing, the declared status facts and the
+deterministic
+renderer work counters, derived from the TI data manual and the documented
+counter rules rather than the C renderer or emulator captures. The canonical
+check runs `--check` and requires all four of
+`tests/fixtures/vdp-oracle-v1.json`, `tests/fixtures/sprite-oracle-v1.json`,
+`tests/fixtures/sprite-stress-v1.json` and
+`tests/fixtures/graphics-ii-oracle-v1.json` to match their recomputed manifests
+byte-for-byte, naming the first differing case on failure. The frozen literals
+and counts are committed before the corresponding renderer changes, and all four
+manifests are test-only, so they are not part of the installed payload.
+
+| Artifact | Size | SHA-256 |
+| --- | ---: | --- |
+| `fixtures/emit.py` | Source | `3a2e0681bd03d65f89cfd0ee0172ac69430329dcd28934b492b217bdb89f622e` |
+| `shim.bin` | 8192 bytes | `b7ae87171c8c3170545301326e0ab2296ac1c9a3250fe1151038dd2c24f8753f` |
+| `cartridge.bin` | 32768 bytes | `eaae50dd35642fe2fec25bbdb09fb257608785a0241c672d505d485abb550cc8` |
+| `cartridge-8k.bin` | 8192 bytes | `6f49d6a11cf1441a5d8d4adb98dbde1e933999217590347b419ff4154aaacea1` |
+| `cartridge-16k.bin` | 16384 bytes | `bde2e5a776c30905a6b765fb5f1673789b9f05f8122388df56837b7ab3e4a567` |
+| `cartridge-24k.bin` | 24576 bytes | `10aa796447658ec8f6161d15ed16522e45c143d88a03078aedecdc3bc1395cc5` |
+| `video.bin` | 32768 bytes | `ce54d978ad24a5bb0ab6bc14c967aa853a5d961437410c2a90f6016a4f792528` |
+| `video-sprites.bin` | 32768 bytes | `cc9fc598d15953248bc85c76fd731fae4c86f04b0d3e527a3219253999edae5a` |
+| `video-graphics-ii.bin` | 32768 bytes | `43256b8fad25532efc7c68ea2c44c4fbbf49734e9fec9f4a63f0f081110b2f4c` |
+| `input.bin` | 32768 bytes | `04d59d643cdfec41d838a252d1979be3f2b9fcffa3e1e6f5f6ec490c62f80f9d` |
+| `av.bin` | 32768 bytes | `9367408e3948eaaf04e8b15c83324e6e9bea85be19d077318bd4e41455360bbd` |
+| `gem-grid.bin` | 32768 bytes | `c926aaac8c3b75651e9352c3817457115bc786a0b6cf15387289393a53f05a47` |
+| `gem-grid-counter-wrap.bin` | 32768 bytes | `152c1d22a0351673f68ff803b30c042ea41b9f30230541c8b5882c208fcf0c0f` |
+
+The original RAM fixture remains byte-for-byte unchanged: its `$6080=$37`,
+`$6081=$C4` (also visible at `$7C81` through the RAM mirror), `$6082=$6D`,
+and `$60FF=$A5` expectations derive from its emitted Z80 instructions.
+`video.bin` is a separate original guest. It initializes Graphics I registers,
+768 name bytes selecting pattern zero, eight `$F0` pattern rows, color byte
+`$24`, and a sprite attribute table whose first Y byte is `$D0`. Its RAM NMI
+handler at `$6000` reads status port
+`$A1` and increments `$6080`. The second-field oracle is index 2 for x modulo
+8 below 4, index 4 otherwise, for all 192 rows. Both pixel and RAM expectations
+are derived from the fixture recipe and hardware protocol, not emulator output.
+
+The three sized cartridge guests use the deterministic filler
+`(index * 37 + (size >> 8) + $5A) & $FF`, a `JP $8010` entry, and literal Z80
+reads of `$8000`, the last admitted address and one address above the extent.
+The 24 KiB guest also reads `$DFFF`, `$E000` and `$FFFF`. The last-byte oracle
+is `$55`, `$75` and `$95` for 8, 16 and 24 KiB; `$6082` is `$FF` for all three,
+and `$6083`/`$6084`/`$6085` are `$95`/`$FF`/`$FF`. `video-sprites.bin` sets
+Graphics I background pattern zero, five solid sprite patterns at `$1000`, and
+five SAT entries at `$1B00` with Y `$1F`; entries 0 and 1 overlap at x=4..7.
+The guest polls `$A1` and stores the first `$64` (5S+C+FS 4) and second `$04`
+(FS preserved) status bytes. Row 32 is colors 10, 12, 4, 13, 14, 4 across
+x=0..39 and index 4 elsewhere. `video-graphics-ii.bin` writes six
+block-boundary pattern/color rows and enables display last; rows 0, 63, 64,
+127, 128 and 191 are the six independent literals `2`, `10`, `(x&7)<4 ? 3 : 4`,
+`7`, `(x&7)<4 ? 6 : 5` and `11`.
+
+`input.bin` is an original guest that strobes both modes, reads both ports,
+stores four raw bytes at `$6080–$6083`, updates four Graphics I patterns and
+increments scan progress at `$6084/$6085`. Ten NOPs (40 nominal guest
+T-states) follow each strobe; the native contract checks recorded CPU bus
+timestamps. For every input transition, the independent image oracle derives
+the four raw bytes from the submitted logical vector and documented active-low
+table, then applies the fixed pattern/name/color layout. It does not derive
+expected values from guest RAM or emulator pixels. The complete recipe is in
+`fixtures/README.md` and `fixtures/manifest.json`.
+
+`av.bin` is the coordinated original guest. Its first CPU PSG writes are
+`$3F,$84,$03,$90`, independently scheduled at guest ticks `38,87,136,185`.
+The sample oracle follows the declared period-52 tone and gain model: the
+first two rational 48-kHz boundaries are zero, samples at ticks 224 through
+821 are `-4096`, and samples at 895 and 970 are `+4096`. The manifest also
+records the tone continuation and noise/mute probe recipes, literal expected
+results, and the four epoch input vectors. These are model-derived digital
+expectations, not recordings or measurements from a console.
+
+The shim, RAM, video, input and A/V guests use original project-authored code
+and generated bytes under the Apache License, Version 2.0. No protected
+firmware, game bytes or external assets are included. The manifest records the
+Apache-2.0 rights.
+
+The CPU adapter uses the unchanged `floooh/chips` Z80 header from commit
+[`7ef8776f637a6424ac615da64de6b968b06de791`](https://github.com/floooh/chips/blob/7ef8776f637a6424ac615da64de6b968b06de791/chips/z80.h).
+Its SHA-256 is
+`6ca70ffd91b1bdbaf00f7a41e7092b326145fd1c95dcdd7bb01183370de734f3`; the
+upstream zlib/libpng notice remains in the header. CPU internals and injected
+NMI test seams are private and not installed.
+
+## Timing sources and qualification limits
+
+The [TI TMS9918A/TMS9928A/TMS9929A data
+manual](https://www.bitsavers.org/components/ti/TMS9900/TMS9918A_TMS9928A_TMS9929A_Video_Display_Processors_Data_Manual_Nov82.pdf)
+documents the port protocol, Graphics I name/pattern/color addressing, palette,
+and nominal VDP clock/raster counts. The [ColecoVision technical
+manual](https://www.colecovisionaddict.com/manuals/Colecovision_Technical_Manual.pdf)
+describes the VDP interrupt path to Z80 NMI. The [available console
+schematic](https://www.colecovisionadam.com/Coleco/adam/Documents/Manual/Console-Schematic.pdf)
+is an unattributed redraw, not the original sheet. The pinned [MAME ColecoVision
+driver](https://github.com/mamedev/mame/blob/ca22ea616c031b9afeb5dad5533d419278c90c43/src/mame/coleco/coleco.cpp)
+is an implementation cross-check, not hardware qualification. The [Zilog Z80
+User Manual](https://www.zilog.com/docs/z80/z80cpu_um.pdf) supports selected
+CPU bus behavior but does not establish Coleco board wiring. The [TI
+SN76489AN manual](https://ftp.whtech.com/datasheets%20and%20manuals/Datasheets%20-%20TI/SN76489.pdf)
+documents its tone divider, attenuation and noise-control register protocol.
+Coleco's technical manual identifies the platform clock and audio circuit.
+The console sheet is the available evidence for the write decoder and READY
+connection, while MAME's `$E4`-based write mirror differs from the model's
+`$E0–$FF` range. That range, 10-bit zero-period alias, deterministic reset
+phase, gain table, LFSR seed/taps/output polarity, and exact 32-edge READY
+release are documented model policies where the manuals or surviving schematic
+do not establish the detail. Noise feedback is cross-checked against the
+[SMS Power SN76489 analysis](https://www.smspower.org/Development/SN76489?from=Development.PSG),
+an implementation-oriented secondary source rather than primary silicon
+qualification.
+
+The emulator's declared model uses a nominal 10.738635 MHz VDP master, 3:1
+master-to-CPU ratio and master/2 pixel events. It models 342 dot positions per
+line, 262 lines per field, 228 CPU ticks per line and a reset origin at pixel
+`(0,0)`. CPU/bus service precedes three VDP master ticks in each CPU T-state;
+the measured test guest's active-raster data OUT was serviced at tick 21899.
+F occurs at tick 43776 and then every 59736 ticks; full fields publish at
+59736, 119472 and later field boundaries. These are source-supported nominal
+counts and deterministic project phase/order policies, not measurements of
+board-level fetch arbitration or reset phase.
+
+Qualified video is Graphics I or Graphics II with external video off when display
+is enabled, including Graphics I sprites, fifth-sprite status, pattern-bit
+collision and the Graphics II background composite; a supported display-off field
+publishes the backdrop. Text (R1 bit 4), Multicolor (R1 bit 3), external video
+(R0 bit 0), 4 KiB VRAM (R1 bit 7) and mixed or illegal mode bits remain refused.
+Physical fetch/reset timing, RGB/presentation, ordinary BIOS boot, physical
+controller wiring, analog sound quality, other boards/profiles and commercial
+software are outside this evidence. The PCM
+tests qualify only the declared integer digital PSG model. The isolated CPU
+NMI tests continue to use a private injection seam; installed video evidence
+separately observes a real VDP F/IE level, CPU `$0066` handler and status
+acknowledgement.

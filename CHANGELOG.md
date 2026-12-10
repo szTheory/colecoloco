@@ -1,0 +1,18 @@
+# Changelog
+
+## 0.2.0-preview.1 — 2026-12-10
+
+First public Linux x86_64 libretro preview.
+
+- Deterministic C11 core: vendored Z80A, 1 KiB RAM, Graphics I and II, sprites
+  with fifth-sprite and collision status, declared PSG/PCM, two standard
+  logical controllers and flat 8/16/24/32 KiB cartridges.
+- Libretro adapter: RGB565 video from the core's index-8 frame, S16 mono to
+  stereo audio, keyboard and gamepad controller/keypad mapping, and honest
+  black-frame refusals for unsupported modes.
+- Headless adapter smoke test: four fields, 3,204 audio frames, non-black
+  TITLE, no RetroArch or display required.
+- Requires an exactly 8,192-byte ColecoVision BIOS supplied by the user. No
+  BIOS, retail cartridge or save bytes are included.
+- No save states. No retail compatibility, stock-BIOS, physical-hardware,
+  analog-audio or A/V-sync claim.

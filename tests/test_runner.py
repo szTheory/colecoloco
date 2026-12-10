@@ -1,0 +1,2621 @@
+#!/usr/bin/env python3
+"""Focused fault injection for the canonical result and consumer paths."""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tarfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT))
+
+from tools import check  # noqa: E402
+
+
+EXPECTED_IDS = (
+    "package.installed",
+    "package.relocated",
+    "package.data_installed",
+    "package.data_relocated",
+    "package.version_exact",
+    "package.provenance",
+    "control.package_integrity",
+    "package.archive_roundtrip",
+    "boot.synthetic_reset",
+    "ram.diagnostic",
+    "advance.halt_budget",
+    "source.admission",
+    "api.lifecycle",
+    "api.identities",
+    "api.copy_reset_replace",
+    "api.isolation_continuation",
+    "bus.memory_map",
+    "bus.io_decode",
+    "cpu.reset",
+    "cpu.read_write_io",
+    "cpu.wait_once",
+    "cpu.nmi",
+    "cpu.halt_continuation",
+    "timing.provisional_m1",
+    "api.refusal_transaction",
+    "advance.boundaries_overflow",
+    "boot.firmware_refusals",
+    "boot.normal_copy",
+    "boot.installed",
+    "boot.relocated",
+    "game.contract",
+    "game.installed",
+    "game.relocated",
+    "game.replay",
+    "guest.exhaustion",
+    "control.wrong_oracle",
+    "control.missing_output",
+    "control.runner_failure",
+    "control.inventory",
+    "vdp.contract",
+    "video.installed",
+    "video.relocated",
+    "control.wrong_pixel",
+    "control.missing_frame",
+    "input.contract",
+    "input.installed",
+    "input.relocated",
+    "control.wrong_input",
+    "control.missing_input",
+    "psg.contract",
+    "replay.contract",
+    "audio.installed",
+    "audio.relocated",
+    "control.wrong_audio",
+    "control.missing_audio",
+    "control.wrong_boot_oracle",
+    "control.missing_boot_output",
+    "control.game_wrong_state",
+    "control.game_wrong_input",
+    "control.game_wrong_pixel",
+    "control.game_wrong_audio",
+    "control.game_missing_proof",
+    "benchmark.correctness",
+    "state.contract",
+    "vdp.work",
+    "vdp.work_naive",
+    "cartridge.admission",
+    "cartridge.extent",
+    "cartridge.refusal",
+    "cartridge.capability",
+    "vdp.graphics_ii",
+    "vdp.sprites",
+    "vdp.fifth_sprite_status",
+    "vdp.collision",
+    "cartridge.installed",
+    "cartridge.relocated",
+    "video.modes_installed",
+    "video.modes_relocated",
+    "control.cartridge_wrong_extent",
+    "control.cartridge_wrong_size",
+)
+EXPECTED_CTEST = (
+    "installed.tracer", "api.contract", "boot.contract", "game.contract", "bus.contract", "harness.contract",
+    "vdp.contract", "input.contract", "psg.contract", "replay.contract", "state.contract", "vdp.work",
+    "vdp.work_naive", "cartridge.contract",
+)
+EXPECTED_GAME_SCENARIOS = tuple(
+    {"name": name, "script": script, "epochs": len(script)}
+    for name, script in check.GAME_SCENARIO_CONTRACTS
+)
+EXPECTED_GAME_REPLAY_SCENARIOS = tuple(name for name, _ in check.GAME_SCENARIO_CONTRACTS)
+EXPECTED_GAME_REPLAY_SCHEDULES = (
+    "fresh", "fresh_repeat", "split", "interleaved_primary", "interleaved_survivor",
+)
+EXPECTED_GAME_CONTROL_CASES = (
+    "wrong_state", "wrong_input", "wrong_pixel", "wrong_audio", "missing_proof",
+)
+EXPECTED_PACKAGE_ARCHIVE_CONTROL_CASES = (
+    "missing_image", "changed_image", "missing_game_oracle", "changed_game_oracle",
+    "missing_game_rules", "changed_game_rules",
+)
+EXPECTED_PACKAGE_INTEGRITY_CASES = (
+    "missing_image", "changed_image", "changed_boot_image", "missing_boot_consumer_source",
+    "missing_checked_manifest",
+    "changed_checked_manifest", "missing_generated_manifest",
+    "changed_generated_manifest", "altered_notice", "altered_cpu_provenance",
+    "unexpected_payload", "diagnostic_symlink",
+)
+EXPECTED_BENCHMARK_SUBCASES = (
+    "literal_ram", "literal_input", "literal_pixels", "frame_metadata",
+    "nmi_status", "setup_sound", "audio_formula", "fresh_replay", "bounds", "timing",
+)
+EXPECTED_INCREMENTAL_SOURCE_FILES = (
+    "CMakeLists.txt", "cmake/ColecoLocoConfig.cmake.in", "cmake/build-identity.json.in",
+    "docs/gem-grid.md", "fixtures/emit.py", "tests/consumer/av.c", "tests/consumer/boot.c",
+    "tests/consumer/game.c", "src/core.c", "src/cpu_bus.c",
+    "src/vdp.c", "src/input.c", "src/psg.c",
+)
+EXPECTED_BENCHMARK_CHECKS = (
+    "literal_ram", "literal_input", "literal_pixels", "frame_metadata",
+    "nmi_status", "setup_sound", "audio_formula", "fresh_replay", "bounds", "timing",
+)
+EXPECTED_BENCHMARK_PCM_SHA256 = (
+    "afc2a91cacfc4a5867f608331ae35854503723c2b9e0bda905c90d0e76542b32"
+)
+
+
+def valid_benchmark_result() -> dict:
+    raw_epochs = (
+        (0x7F, 0x7F, 0x7F, 0x7F),
+        (0x3E, 0x73, 0x7D, 0x36),
+        (0x3C, 0x36, 0x3A, 0x31),
+        (0x7F, 0x7F, 0x7F, 0x7F),
+    )
+    epochs = [
+        {
+            "raw_input": list(raw),
+            "scan_count": 2 * (index + 1),
+            "nmi_count": 2 * (index + 1),
+            "status": 128,
+            "sound_marker": 52,
+            "setup_marker": 165,
+            "frame_number": 2 * (index + 1),
+            "tick": 119472 * (index + 1),
+            "pixel_bytes": 49152,
+        }
+        for index, raw in enumerate(raw_epochs)
+    ]
+    executions = [
+        {
+            "name": name,
+            "epochs": [dict(epoch) for epoch in epochs],
+            "audio_sample_count": 6408,
+            "audio_sha256": EXPECTED_BENCHMARK_PCM_SHA256,
+        }
+        for name in ("warmup", "measured-1", "measured-2", "measured-3")
+    ]
+    return {
+        "schema": "colecoloco.benchmark.v1",
+        "execution": {
+            "warmup_runs": 1,
+            "measured_runs": 3,
+            "fresh_replay_comparisons": 3,
+            "epochs_per_run": 4,
+            "epoch_ticks": 119472,
+            "measured_ticks": 1433664,
+            "aggregate_guest_ticks": 1911552,
+            "advance_calls_total": 16,
+            "measured_advance_calls": 12,
+            "sample_bytes": 52452,
+            "sample_corpus_bytes": 25632,
+            "sample_bytes_limit": 1048576,
+            "sample_count_per_run": 6408,
+            "deadline_ms": 30000,
+        },
+        "checks": {name: True for name in EXPECTED_BENCHMARK_CHECKS},
+        "semantic": {
+            "sample_encoding": "little-endian-s16",
+            "executions": executions,
+            "fresh_replay": {
+                "matching_measured_runs": 3,
+                "audio_sample_count": 6408,
+                "audio_sha256": EXPECTED_BENCHMARK_PCM_SHA256,
+                "equal": True,
+            },
+        },
+        "advance_timing": {
+            "scope": "cv_machine_advance only",
+            "total_seconds": 0.01,
+            "throughput_tstates_per_second": 143366400.0,
+            "latency_p50_seconds": 0.001,
+            "latency_p95_seconds": 0.002,
+            "latency_max_seconds": 0.002,
+            "latency_samples": 12,
+            "percentile_method": "nearest-rank",
+        },
+        "process_peak_rss": {"value": 2621440, "unit": "bytes"},
+        "owned_storage_bytes": 330980,
+    }
+
+
+def benchmark_output(payload: dict) -> str:
+    return check.BENCHMARK_RESULT_PREFIX + json.dumps(payload, separators=(",", ":")) + "\n"
+EXPECTED_UNIT_TESTS = (
+    ("BuildSafetyControls", "test_existing_nonowned_build_tree_is_rejected_before_checker_writes"),
+    ("BuildSafetyControls", "test_existing_nonowned_prefix_is_preserved_and_rejected"),
+    ("BuildSafetyControls", "test_repository_root_and_planning_prefix_are_rejected_without_writes"),
+    ("BuildSafetyControls", "test_symlink_prefix_is_preserved_and_rejected"),
+    ("BuildIdentityControls", "test_generated_identity_matches_debug_and_release_configurations"),
+    ("ChildRunnerFaultControl", "test_nonzero_runner_child_is_not_successful_evidence"),
+    ("ChildRunnerFaultControl", "test_runner_bounds_output_and_separates_timeout_and_launch_failures"),
+    ("ChildRunnerFaultControl", "test_non_posix_process_supervision_refuses_before_launch"),
+    ("FixtureOutputSafetyControls", "test_emitter_file_symlinks_are_rejected_without_writing_sentinels"),
+    ("FixtureOutputSafetyControls", "test_generated_directory_symlinks_are_rejected_without_writing_sentinels"),
+    ("FixtureOutputSafetyControls", "test_fixture_quarantine_restores_originals_after_failure"),
+    ("InstalledDataAdmissionControls", "test_malformed_installed_metadata_json_is_rejected"),
+    ("InstalledDataAdmissionControls", "test_oversized_installed_metadata_and_notice_are_rejected"),
+    ("InstalledDataAdmissionControls", "test_incremental_source_copy_allowlist_is_closed"),
+    ("InstalledDataAdmissionControls", "test_altered_installed_game_rules_are_rejected"),
+    ("PackageArchiveControls", "test_normalized_archive_roundtrip_preserves_exact_payload"),
+    ("PackageArchiveControls", "test_archive_roundtrip_retains_actual_boot_game_and_av_results"),
+    ("PackageArchiveControls", "test_archive_roundtrip_validator_rejects_nested_tampering_and_bad_duration"),
+    ("PackageArchiveControls", "test_archive_roundtrip_validator_is_version_aware"),
+    ("PackageArchiveControls", "test_extracted_archive_refusal_controls_restore_and_readmit_bytes"),
+    ("PackageArchiveControls", "test_owned_schema1_archive_is_replaceable_only_with_valid_av_proof"),
+    ("PackageArchiveControls", "test_prior_version_report_is_replaceable_by_current_version"),
+    ("PackageArchiveControls", "test_admitted_report_replacement_refuses_inode_and_content_races"),
+    ("PackageArchiveControls", "test_duplicate_json_keys_are_rejected_for_package_reports_and_metadata"),
+    ("PackageArchiveControls", "test_unsafe_archive_names_are_rejected_before_extraction_writes"),
+    ("PackageArchiveControls", "test_duplicate_links_and_special_members_are_rejected"),
+    ("PackageArchiveControls", "test_unexpected_changed_and_non_normalized_members_are_rejected"),
+    ("PackageArchiveControls", "test_archive_entry_file_and_aggregate_bounds_are_enforced"),
+    ("PackageArchiveControls", "test_existing_qualification_file_is_never_replaced"),
+    ("PackageArchiveControls", "test_malformed_package_report_is_preserved_and_rejected"),
+    ("InstalledConsumerOutputControls", "test_success_records_do_not_hide_assertion_stderr"),
+    ("BootLifecycleOutputControls", "test_boot_output_requires_the_closed_lifecycle_group_set"),
+    ("InstalledConsumerOutputControls", "test_video_success_marker_does_not_hide_missing_proof"),
+    ("InstalledConsumerOutputControls", "test_video_proof_does_not_hide_assertion_stderr"),
+    ("InstalledConsumerOutputControls", "test_input_success_marker_does_not_hide_missing_proof"),
+    ("InstalledConsumerOutputControls", "test_input_proof_does_not_hide_assertion_stderr"),
+    ("InstalledConsumerOutputControls", "test_input_structured_result_requires_exact_single_record"),
+    ("InstalledConsumerOutputControls", "test_input_aggregate_work_is_bounded"),
+    ("InstalledConsumerOutputControls", "test_av_success_marker_does_not_hide_missing_proof"),
+    ("InstalledConsumerOutputControls", "test_av_proof_does_not_hide_assertion_stderr"),
+    ("InstalledConsumerOutputControls", "test_av_structured_result_requires_exact_single_record"),
+    ("InstalledConsumerOutputControls", "test_av_audio_success_requires_one_proof"),
+    ("InstalledConsumerOutputControls", "test_av_audio_result_requires_exact_single_record"),
+    ("InstalledConsumerOutputControls", "test_av_audio_work_and_corpus_are_bounded"),
+    ("InstalledConsumerOutputControls", "test_game_success_marker_does_not_hide_missing_proof"),
+    ("InstalledConsumerOutputControls", "test_game_result_requires_exact_single_record"),
+    ("ConsumerFaultTargetControls", "test_fault_controls_select_only_the_mutated_diagnostic_target"),
+    ("DocsContractControls", "test_installed_docs_claims_are_current"),
+    ("InstalledConsumerSelectionControls", "test_selected_target_builds_and_launches_only_it"),
+    ("InstalledConsumerSelectionControls", "test_default_positive_builds_and_launches_all_six"),
+    ("InstalledConsumerSelectionControls", "test_unknown_target_refuses_before_discovery_or_commands"),
+    ("InstalledLayoutControls", "test_custom_gnu_install_dirs_are_used_for_package_surface"),
+    ("FirmwareAdmissionControls", "test_public_firmware_size_constant_is_8192"),
+    ("InventoryFaultControls", "test_empty_or_dropped_ctest_registration_is_rejected"),
+    ("InventoryFaultControls", "test_missing_duplicate_and_unknown_required_ids_are_rejected"),
+    ("InventoryFaultControls", "test_missing_duplicate_unexpected_and_skipped_evidence_fail_closed"),
+    ("InventoryFaultControls", "test_ctest_prefixed_evidence_lines_are_parsed_exactly"),
+    ("InventoryFaultControls", "test_repository_inventory_matches_independent_contract"),
+    ("InventoryFaultControls", "test_package_integrity_subcase_inventory_is_closed"),
+    ("InventoryFaultControls", "test_package_archive_control_inventory_is_closed"),
+    ("InventoryFaultControls", "test_benchmark_correctness_is_required_by_inventory"),
+    ("InventoryFaultControls", "test_benchmark_subcase_inventory_is_closed"),
+    ("BenchmarkResultControls", "test_valid_benchmark_result_matches_literal_contract"),
+    ("BenchmarkResultControls", "test_benchmark_parser_accepts_only_closed_unavailable_rss_forms"),
+    ("BenchmarkResultControls", "test_benchmark_parser_rejects_missing_duplicate_and_malformed_results"),
+    ("BenchmarkResultControls", "test_benchmark_parser_rejects_nonfinite_and_inconsistent_timing"),
+    ("BenchmarkResultControls", "test_benchmark_parser_rejects_false_semantics_and_bounds"),
+    ("BenchmarkResultControls", "test_benchmark_source_copy_allowlist_is_separate_and_closed"),
+    ("SanitizerControls", "test_missing_audio_sanitizer_instrumentation_is_rejected"),
+    ("SanitizerControls", "test_missing_game_sanitizer_instrumentation_is_rejected"),
+    ("SanitizerControls", "test_recoverable_ubsan_diagnostic_in_successful_ctest_is_rejected"),
+    ("SanitizerControls", "test_instrumented_report_missing_vdp_contract_is_rejected"),
+    ("SanitizerControls", "test_instrumented_report_missing_input_contract_is_rejected"),
+    ("SanitizerControls", "test_instrumented_report_missing_psg_contract_is_rejected"),
+    ("SanitizerControls", "test_instrumented_report_missing_replay_contract_is_rejected"),
+    ("SanitizerControls", "test_instrumented_report_missing_or_skipped_boot_contract_is_rejected"),
+)
+
+
+def _write_project_cache(build_dir: Path, source_dir: Path) -> None:
+    build_dir.mkdir(parents=True)
+    (build_dir / "CMakeCache.txt").write_text(
+        f"CMAKE_HOME_DIRECTORY:INTERNAL={source_dir}\n"
+        "CMAKE_INSTALL_INCLUDEDIR:PATH=include/custom\n"
+        "CMAKE_INSTALL_LIBDIR:PATH=lib64\n",
+        encoding="utf-8")
+
+
+class BuildSafetyControls(unittest.TestCase):
+    def test_repository_root_and_planning_prefix_are_rejected_without_writes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-source-root-control-") as temp_name:
+            root = Path(temp_name) / "checkout"
+            planning = root / ".planning"
+            planning.mkdir(parents=True)
+            sentinel = planning / "sentinel.txt"
+            sentinel.write_text("preserve", encoding="utf-8")
+            with mock.patch.object(check, "ROOT", root), \
+                    mock.patch.object(check, "run") as run_command:
+                with self.assertRaisesRegex(check.CheckFailure, "source tree or one of its ancestors"):
+                    check.installed_tracer(root, planning, Path("missing-fixture"),
+                                           Path("missing-consumer"), None)
+            run_command.assert_not_called()
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "preserve")
+
+    def test_existing_nonowned_build_tree_is_rejected_before_checker_writes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-nonowned-build-control-") as temp_name:
+            temp = Path(temp_name)
+            root = temp / "checkout"
+            root.mkdir()
+            foreign_build = temp / "foreign-build"
+            foreign_build.mkdir()
+            sentinel = foreign_build / "sentinel.txt"
+            sentinel.write_text("preserve", encoding="utf-8")
+            with mock.patch.object(check, "ROOT", root), \
+                    mock.patch.object(check, "run") as run_command, \
+                    mock.patch.object(check, "generate_and_verify_fixtures") as generate:
+                with self.assertRaisesRegex(check.CheckFailure, "not an existing CMake build tree"):
+                    check.canonical_check(foreign_build)
+            run_command.assert_not_called()
+            generate.assert_not_called()
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "preserve")
+
+    def test_existing_nonowned_prefix_is_preserved_and_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-prefix-control-") as temp_name:
+            temp = Path(temp_name)
+            root = temp / "checkout"
+            root.mkdir()
+            build = temp / "build"
+            _write_project_cache(build, root)
+            prefix = build / "caller-prefix"
+            prefix.mkdir()
+            sentinel = prefix / "sentinel.txt"
+            sentinel.write_text("preserve", encoding="utf-8")
+            with mock.patch.object(check, "ROOT", root), mock.patch.object(check, "run") as run_command:
+                with self.assertRaisesRegex(check.CheckFailure, "existing caller-owned prefix"):
+                    check.installed_tracer(build, prefix, Path("missing-fixture"),
+                                           Path("missing-consumer"), None)
+            run_command.assert_not_called()
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "preserve")
+
+    def test_symlink_prefix_is_preserved_and_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-symlink-prefix-control-") as temp_name:
+            temp = Path(temp_name)
+            root = temp / "checkout"
+            root.mkdir()
+            build = temp / "build"
+            _write_project_cache(build, root)
+            destination = temp / "outside-prefix"
+            destination.mkdir()
+            sentinel = destination / "sentinel.txt"
+            sentinel.write_text("preserve", encoding="utf-8")
+            prefix = build / "prefix-link"
+            prefix.symlink_to(destination, target_is_directory=True)
+            with mock.patch.object(check, "ROOT", root), mock.patch.object(check, "run") as run_command:
+                with self.assertRaisesRegex(check.CheckFailure, "is a symlink"):
+                    check.installed_tracer(build, prefix, Path("missing-fixture"),
+                                           Path("missing-consumer"), None)
+            run_command.assert_not_called()
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "preserve")
+
+
+class BuildIdentityControls(unittest.TestCase):
+    def _configure_identity(self, build_dir: Path, configuration: str) -> dict:
+        command = ["cmake", "-S", str(ROOT), "-B", str(build_dir),
+                   "-DBUILD_TESTING=OFF"]
+        command.append(f"-DCMAKE_BUILD_TYPE={configuration}")
+        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
+                                timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        identity_path = build_dir / "generated" / configuration / "build-identity.json"
+        self.assertTrue(identity_path.is_file(), f"missing generated identity: {identity_path}")
+        identity = json.loads(identity_path.read_text(encoding="utf-8"))
+        self.assertEqual(identity["project"], "ColecoLoco")
+        self.assertEqual(identity["version"], "0.2.0")
+        self.assertEqual(identity["configuration"], configuration)
+        return identity
+
+    def test_generated_identity_matches_debug_and_release_configurations(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-build-identity-control-") as temp_name:
+            root = Path(temp_name)
+            for configuration in ("Debug", "Release"):
+                with self.subTest(generator="default", configuration=configuration):
+                    self._configure_identity(root / f"single-{configuration}", configuration)
+
+            cmake_help = subprocess.run(["cmake", "--help"], capture_output=True,
+                                        text=True, timeout=30, check=True).stdout
+            if "Ninja Multi-Config" in cmake_help and shutil.which("ninja"):
+                multi_build = root / "multi-config"
+                result = subprocess.run(
+                    ["cmake", "-S", str(ROOT), "-B", str(multi_build),
+                     "-G", "Ninja Multi-Config", "-DBUILD_TESTING=OFF"],
+                    cwd=ROOT, capture_output=True, text=True, timeout=60, check=False)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                for configuration in ("Debug", "Release"):
+                    with self.subTest(generator="Ninja Multi-Config", configuration=configuration):
+                        identity_path = (multi_build / "generated" / configuration /
+                                         "build-identity.json")
+                        self.assertTrue(identity_path.is_file(),
+                                        f"missing generated identity: {identity_path}")
+                        identity = json.loads(identity_path.read_text(encoding="utf-8"))
+                        self.assertEqual(identity["project"], "ColecoLoco")
+                        self.assertEqual(identity["version"], "0.2.0")
+                        self.assertEqual(identity["configuration"], configuration)
+
+
+class FixtureOutputSafetyControls(unittest.TestCase):
+    def _assert_symlink_rejected(self, relative_output: str, *, directory: bool) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-emitter-symlink-control-") as temp_name:
+            temp = Path(temp_name)
+            build = temp / "build"
+            outside = temp / "outside"
+            outside.mkdir()
+            output = build / relative_output
+            if directory:
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.symlink_to(outside, target_is_directory=True)
+                targets = [outside / name for name in (
+                    "shim.inc", "shim.bin", "cartridge.bin", "manifest.generated.json")]
+                if relative_output == "generated":
+                    targets = [outside / "shim.inc"] + [
+                        outside / "fixtures" / name for name in (
+                            "shim.bin", "cartridge.bin", "video.bin", "input.bin",
+                            "av.bin", "gem-grid.bin", "gem-grid-counter-wrap.bin",
+                            "firmware.bin", "firmware-alt.bin", "boot-a.bin",
+                            "boot-b.bin", "firmware-loop.bin", "boot-bad-signature.bin",
+                            "boot-bad-pointer.bin", "boot-loop-entry.bin", "manifest.generated.json")]
+            else:
+                output.parent.mkdir(parents=True, exist_ok=True)
+                targets = [outside / output.name]
+                output.symlink_to(targets[0])
+            for target in targets:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("preserve", encoding="utf-8")
+
+            with mock.patch.object(check, "run") as emitter:
+                with self.assertRaisesRegex(check.CheckFailure, "symlink"):
+                    check.generate_and_verify_fixtures(build)
+            emitter.assert_not_called()
+            for target in targets:
+                self.assertEqual(target.read_text(encoding="utf-8"), "preserve")
+
+    def test_generated_directory_symlinks_are_rejected_without_writing_sentinels(self) -> None:
+        for relative_output in ("generated", "generated/fixtures"):
+            with self.subTest(path=relative_output):
+                self._assert_symlink_rejected(relative_output, directory=True)
+
+    def test_fixture_quarantine_restores_originals_after_failure(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-fixture-quarantine-control-") as temp_name:
+            build = Path(temp_name)
+            source = build / "generated/fixtures"
+            source.mkdir(parents=True)
+            image = source / "av.bin"
+            image.write_bytes(b"original fixture bytes")
+            with self.assertRaisesRegex(RuntimeError, "injected runtime failure"):
+                with check.quarantine_generated_fixtures(build):
+                    self.assertFalse(source.exists())
+                    raise RuntimeError("injected runtime failure")
+            self.assertEqual(image.read_bytes(), b"original fixture bytes")
+            self.assertEqual(list(source.parent.iterdir()), [source])
+
+    def test_emitter_file_symlinks_are_rejected_without_writing_sentinels(self) -> None:
+        for relative_output in (
+            "generated/shim.inc",
+            "generated/fixtures/shim.bin",
+            "generated/fixtures/cartridge.bin",
+            "generated/fixtures/video.bin",
+            "generated/fixtures/input.bin",
+            "generated/fixtures/av.bin",
+            "generated/fixtures/gem-grid.bin",
+            "generated/fixtures/gem-grid-counter-wrap.bin",
+            "generated/fixtures/firmware.bin",
+            "generated/fixtures/firmware-alt.bin",
+            "generated/fixtures/boot-a.bin",
+            "generated/fixtures/boot-b.bin",
+            "generated/fixtures/firmware-loop.bin",
+            "generated/fixtures/boot-bad-signature.bin",
+            "generated/fixtures/boot-bad-pointer.bin",
+            "generated/fixtures/boot-loop-entry.bin",
+            "generated/fixtures/manifest.generated.json",
+        ):
+            with self.subTest(path=relative_output):
+                self._assert_symlink_rejected(relative_output, directory=False)
+
+
+class InventoryFaultControls(unittest.TestCase):
+    def test_repository_inventory_matches_independent_contract(self) -> None:
+        inventory = check.load_json(ROOT / "tests/inventory.json")
+        self.assertEqual(inventory.get("required_ids"), list(EXPECTED_IDS))
+        self.assertEqual(inventory.get("required_ctest"), list(EXPECTED_CTEST))
+        self.assertEqual(inventory.get("boot_result_groups"), list(check.BOOT_RESULT_NAMES))
+        self.assertEqual(inventory.get("boot_tick_cases"), list(check.BOOT_TICK_CASES))
+        self.assertEqual(inventory.get("game_result_groups"), list(check.GAME_RESULT_NAMES))
+        self.assertEqual(inventory.get("game_scenarios"), list(EXPECTED_GAME_SCENARIOS))
+        self.assertEqual(inventory.get("game_replay_scenarios"),
+                         list(EXPECTED_GAME_REPLAY_SCENARIOS))
+        self.assertEqual(inventory.get("game_replay_schedules"),
+                         list(EXPECTED_GAME_REPLAY_SCHEDULES))
+        self.assertEqual(inventory.get("game_control_cases"),
+                         list(EXPECTED_GAME_CONTROL_CASES))
+        self.assertEqual(inventory.get("package_integrity_cases"), list(EXPECTED_PACKAGE_INTEGRITY_CASES))
+        self.assertEqual(inventory.get("package_archive_control_cases"),
+                         list(EXPECTED_PACKAGE_ARCHIVE_CONTROL_CASES))
+        self.assertEqual(inventory.get("benchmark_subcases"), list(EXPECTED_BENCHMARK_SUBCASES))
+        check.validate_inventory_contract(inventory)
+
+    def test_benchmark_correctness_is_required_by_inventory(self) -> None:
+        inventory = check.load_json(ROOT / "tests/inventory.json")
+        self.assertIn("benchmark.correctness", inventory.get("required_ids", []))
+
+    def test_benchmark_subcase_inventory_is_closed(self) -> None:
+        inventory = check.load_json(ROOT / "tests/inventory.json")
+        self.assertEqual(inventory.get("benchmark_subcases"), list(EXPECTED_BENCHMARK_SUBCASES))
+        for mutated in (
+            list(EXPECTED_BENCHMARK_SUBCASES[:-1]),
+            list(EXPECTED_BENCHMARK_SUBCASES) + ["unexpected"],
+            list(reversed(EXPECTED_BENCHMARK_SUBCASES)),
+        ):
+            with self.subTest(cases=mutated):
+                candidate = dict(inventory)
+                candidate["benchmark_subcases"] = mutated
+                with self.assertRaisesRegex(check.CheckFailure, "benchmark subcases"):
+                    check.validate_inventory_contract(candidate)
+
+    def test_missing_duplicate_and_unknown_required_ids_are_rejected(self) -> None:
+        good = {"required_ids": list(EXPECTED_IDS), "required_ctest": list(EXPECTED_CTEST),
+                "boot_result_groups": list(check.BOOT_RESULT_NAMES),
+                "boot_tick_cases": list(check.BOOT_TICK_CASES),
+                "game_result_groups": list(check.GAME_RESULT_NAMES),
+                "game_scenarios": list(EXPECTED_GAME_SCENARIOS),
+                "game_replay_scenarios": list(EXPECTED_GAME_REPLAY_SCENARIOS),
+                "game_replay_schedules": list(EXPECTED_GAME_REPLAY_SCHEDULES),
+                "game_control_cases": list(EXPECTED_GAME_CONTROL_CASES),
+                "package_integrity_cases": list(EXPECTED_PACKAGE_INTEGRITY_CASES),
+                "package_archive_control_cases": list(EXPECTED_PACKAGE_ARCHIVE_CONTROL_CASES),
+                "benchmark_subcases": list(EXPECTED_BENCHMARK_SUBCASES)}
+        for mutated in (
+            {"required_ids": list(EXPECTED_IDS[:-1]), "required_ctest": list(EXPECTED_CTEST),
+             "boot_result_groups": list(check.BOOT_RESULT_NAMES),
+             "boot_tick_cases": list(check.BOOT_TICK_CASES),
+             "game_result_groups": list(check.GAME_RESULT_NAMES),
+             "game_scenarios": list(EXPECTED_GAME_SCENARIOS),
+             "game_replay_scenarios": list(EXPECTED_GAME_REPLAY_SCENARIOS),
+             "game_replay_schedules": list(EXPECTED_GAME_REPLAY_SCHEDULES),
+             "game_control_cases": list(EXPECTED_GAME_CONTROL_CASES),
+             "package_integrity_cases": list(EXPECTED_PACKAGE_INTEGRITY_CASES),
+             "package_archive_control_cases": list(EXPECTED_PACKAGE_ARCHIVE_CONTROL_CASES),
+             "benchmark_subcases": list(EXPECTED_BENCHMARK_SUBCASES)},
+            {"required_ids": list(EXPECTED_IDS) + [EXPECTED_IDS[0]],
+             "required_ctest": list(EXPECTED_CTEST),
+             "boot_result_groups": list(check.BOOT_RESULT_NAMES),
+             "boot_tick_cases": list(check.BOOT_TICK_CASES),
+             "game_result_groups": list(check.GAME_RESULT_NAMES),
+             "game_scenarios": list(EXPECTED_GAME_SCENARIOS),
+             "game_replay_scenarios": list(EXPECTED_GAME_REPLAY_SCENARIOS),
+             "game_replay_schedules": list(EXPECTED_GAME_REPLAY_SCHEDULES),
+             "game_control_cases": list(EXPECTED_GAME_CONTROL_CASES),
+             "package_integrity_cases": list(EXPECTED_PACKAGE_INTEGRITY_CASES),
+             "package_archive_control_cases": list(EXPECTED_PACKAGE_ARCHIVE_CONTROL_CASES),
+             "benchmark_subcases": list(EXPECTED_BENCHMARK_SUBCASES)},
+            {"required_ids": list(EXPECTED_IDS) + ["control.unknown"],
+             "required_ctest": list(EXPECTED_CTEST),
+             "boot_result_groups": list(check.BOOT_RESULT_NAMES),
+             "boot_tick_cases": list(check.BOOT_TICK_CASES),
+             "game_result_groups": list(check.GAME_RESULT_NAMES),
+             "game_scenarios": list(EXPECTED_GAME_SCENARIOS),
+             "game_replay_scenarios": list(EXPECTED_GAME_REPLAY_SCENARIOS),
+             "game_replay_schedules": list(EXPECTED_GAME_REPLAY_SCHEDULES),
+             "game_control_cases": list(EXPECTED_GAME_CONTROL_CASES),
+             "package_integrity_cases": list(EXPECTED_PACKAGE_INTEGRITY_CASES),
+             "package_archive_control_cases": list(EXPECTED_PACKAGE_ARCHIVE_CONTROL_CASES),
+             "benchmark_subcases": list(EXPECTED_BENCHMARK_SUBCASES)},
+        ):
+            with self.subTest(ids=mutated["required_ids"][-2:]):
+                with self.assertRaises(check.CheckFailure):
+                    check.validate_inventory_contract(mutated)
+        check.validate_inventory_contract(good)
+
+    def test_package_integrity_subcase_inventory_is_closed(self) -> None:
+        inventory = check.load_json(ROOT / "tests/inventory.json")
+        self.assertEqual(inventory["package_integrity_cases"], list(EXPECTED_PACKAGE_INTEGRITY_CASES))
+        for mutated in (
+            list(EXPECTED_PACKAGE_INTEGRITY_CASES[:-1]),
+            list(EXPECTED_PACKAGE_INTEGRITY_CASES) + ["unexpected"],
+            list(reversed(EXPECTED_PACKAGE_INTEGRITY_CASES)),
+        ):
+            with self.subTest(cases=mutated):
+                inventory["package_integrity_cases"] = mutated
+                with self.assertRaisesRegex(check.CheckFailure, "closed twelve-case"):
+                    check.validate_inventory_contract(inventory)
+
+    def test_package_archive_control_inventory_is_closed(self) -> None:
+        inventory = check.load_json(ROOT / "tests/inventory.json")
+        self.assertEqual(inventory["package_archive_control_cases"],
+                         list(EXPECTED_PACKAGE_ARCHIVE_CONTROL_CASES))
+        for mutated in (
+            list(EXPECTED_PACKAGE_ARCHIVE_CONTROL_CASES[:-1]),
+            list(EXPECTED_PACKAGE_ARCHIVE_CONTROL_CASES) + ["unexpected"],
+            list(reversed(EXPECTED_PACKAGE_ARCHIVE_CONTROL_CASES)),
+        ):
+            with self.subTest(cases=mutated):
+                candidate = dict(inventory)
+                candidate["package_archive_control_cases"] = mutated
+                with self.assertRaisesRegex(check.CheckFailure, "package archive controls"):
+                    check.validate_inventory_contract(candidate)
+
+    def test_missing_duplicate_unexpected_and_skipped_evidence_fail_closed(self) -> None:
+        valid = [{"id": evidence_id, "status": "passed"} for evidence_id in EXPECTED_IDS]
+        check.validate_evidence_records(valid, EXPECTED_IDS)
+
+        missing = valid[:-1]
+        with self.assertRaisesRegex(check.CheckFailure, "evidence inventory mismatch"):
+            check.validate_evidence_records(missing, EXPECTED_IDS)
+
+        duplicate = valid + [valid[0]]
+        with self.assertRaisesRegex(check.CheckFailure, "duplicate IDs"):
+            check.validate_evidence_records(duplicate, EXPECTED_IDS)
+
+        unexpected = valid + [{"id": "control.unexpected", "status": "passed"}]
+        with self.assertRaisesRegex(check.CheckFailure, "evidence inventory mismatch"):
+            check.validate_evidence_records(unexpected, EXPECTED_IDS)
+
+        skipped = [dict(record) for record in valid]
+        skipped[0]["status"] = "skipped"
+        with self.assertRaisesRegex(check.CheckFailure, "skipped"):
+            check.validate_evidence_records(skipped, EXPECTED_IDS)
+
+    def test_empty_or_dropped_ctest_registration_is_rejected(self) -> None:
+        check.validate_ctest_names(list(EXPECTED_CTEST), EXPECTED_CTEST)
+        with self.assertRaisesRegex(check.CheckFailure, "empty"):
+            check.validate_ctest_names([], EXPECTED_CTEST)
+        with self.assertRaisesRegex(check.CheckFailure, "CTest inventory mismatch"):
+            check.validate_ctest_names(list(EXPECTED_CTEST[:-1]), EXPECTED_CTEST)
+        with self.assertRaisesRegex(check.CheckFailure, "CTest inventory mismatch"):
+            check.validate_ctest_names(list(EXPECTED_CTEST) + ["harness.extra"], EXPECTED_CTEST)
+        with self.assertRaisesRegex(check.CheckFailure, "CTest inventory mismatch"):
+            check.validate_ctest_names(list(EXPECTED_CTEST) + ["api.contract"], EXPECTED_CTEST)
+
+    def test_ctest_prefixed_evidence_lines_are_parsed_exactly(self) -> None:
+        parsed = check.parse_evidence_records(
+            "1: EVIDENCE api.lifecycle:passed\n"
+            "EVIDENCE control.runner_failure:passed\n"
+            "1: regular chatter mentioning EVIDENCE api.fake:passed\n"
+        )
+        self.assertEqual(parsed, [
+            {"id": "api.lifecycle", "status": "passed"},
+            {"id": "control.runner_failure", "status": "passed"},
+        ])
+
+
+class ChildRunnerFaultControl(unittest.TestCase):
+    def test_nonzero_runner_child_is_not_successful_evidence(self) -> None:
+        with self.assertRaises(check.CheckFailure) as raised:
+            check.run([sys.executable, str(Path(__file__)), "--child-failure"], cwd=ROOT)
+        message = str(raised.exception)
+        self.assertIn("command exited 37", message)
+        self.assertIn("injected child exited before emitting evidence", message)
+        self.assertNotIn("exceeded", message)
+
+    def test_runner_bounds_output_and_separates_timeout_and_launch_failures(self) -> None:
+        flood = (
+            "import sys, time; sys.stdout.buffer.write(b'x' * 8192); "
+            "sys.stdout.flush(); time.sleep(30)"
+        )
+        with mock.patch.object(check, "MAX_SUBPROCESS_OUTPUT_BYTES", 1024):
+            with self.assertRaisesRegex(check.CheckFailure, "output bound of 1024 bytes"):
+                check.run([sys.executable, "-c", flood], cwd=ROOT, timeout=5)
+
+        with self.assertRaisesRegex(check.CheckFailure, "timed out after 0.1s"):
+            check.run([sys.executable, "-c", "import time; time.sleep(30)"],
+                      cwd=ROOT, timeout=0.1)
+
+        with tempfile.TemporaryDirectory(prefix="colecoloco-missing-command-") as temp_name:
+            missing = Path(temp_name) / "not-installed-command"
+            with self.assertRaisesRegex(check.CheckFailure, "command could not launch"):
+                check.run([str(missing)], cwd=ROOT, timeout=1)
+
+    def test_non_posix_process_supervision_refuses_before_launch(self) -> None:
+        with mock.patch.object(check.os, "name", "nt"), \
+                mock.patch.object(check.subprocess, "Popen") as launch:
+            with self.assertRaisesRegex(check.CheckFailure, "requires POSIX process-group supervision"):
+                check.capture_process([sys.executable, "-c", "pass"], cwd=ROOT)
+        launch.assert_not_called()
+
+
+class InstalledLayoutControls(unittest.TestCase):
+    def test_custom_gnu_install_dirs_are_used_for_package_surface(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-custom-layout-control-") as temp_name:
+            prefix = Path(temp_name)
+            header = prefix / "include/custom/colecoloco.h"
+            header.parent.mkdir(parents=True)
+            header.write_text("/* public API */\n", encoding="utf-8")
+            config = prefix / "lib64/cmake/ColecoLoco/ColecoLocoConfig.cmake"
+            config.parent.mkdir(parents=True)
+            config.write_text("include(ColecoLocoTargets.cmake)\n", encoding="utf-8")
+            check.verify_installed_public_surface(prefix, Path("include/custom"), Path("lib64"))
+            self.assertEqual(check.relative_install_dir("data/vendor", "CMAKE_INSTALL_DATADIR", prefix),
+                             Path("data/vendor"))
+            for unsafe in ("/outside/include", "../outside", "lib/../../outside", "C:\\outside"):
+                with self.subTest(install_dir=unsafe):
+                    with self.assertRaisesRegex(check.CheckFailure, "stay inside"):
+                        check.relative_install_dir(unsafe, "CMAKE_INSTALL_LIBDIR", prefix)
+            outside = Path(temp_name) / "outside"
+            outside.mkdir()
+            (prefix / "linked").symlink_to(outside, target_is_directory=True)
+            with self.assertRaisesRegex(check.CheckFailure, "symlink"):
+                check.relative_install_dir("linked/data", "CMAKE_INSTALL_DATADIR", prefix)
+
+
+class FirmwareAdmissionControls(unittest.TestCase):
+    def test_public_firmware_size_constant_is_8192(self) -> None:
+        header = (ROOT / "include/colecoloco.h").read_text(encoding="utf-8")
+        values = re.findall(r"\bCV_FIRMWARE_SIZE_BYTES\s*=\s*(\d+)\b", header)
+        self.assertEqual(values, ["8192"], "public normal firmware extent must be exactly 8192 bytes")
+
+
+class InstalledDataAdmissionControls(unittest.TestCase):
+    def test_incremental_source_copy_allowlist_is_closed(self) -> None:
+        self.assertEqual(check.INCREMENTAL_SOURCE_FILES, EXPECTED_INCREMENTAL_SOURCE_FILES)
+
+    def test_altered_installed_game_rules_are_rejected(self) -> None:
+        source = ROOT / "docs/gem-grid.md"
+        original = source.read_bytes()
+        with tempfile.TemporaryDirectory(prefix="colecoloco-altered-game-rules-control-") as temp_name:
+            data_dir = Path(temp_name)
+            docs = data_dir / "docs"
+            docs.mkdir()
+            (docs / "gem-grid.md").write_bytes(original + b"\nchanged")
+            checked_manifest = {
+                "game_oracle": {
+                    "rules": {
+                        "path": "docs/gem-grid.md",
+                        "sha256": check.sha256(original),
+                    },
+                },
+            }
+            with self.assertRaisesRegex(
+                    check.CheckFailure,
+                    "installed source recipe differs from its admitted source: docs/gem-grid.md"):
+                check.verify_installed_game_rules(data_dir, checked_manifest)
+
+    def test_malformed_installed_metadata_json_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-malformed-metadata-control-") as temp_name:
+            metadata = Path(temp_name) / "manifest.json"
+            metadata.write_text("{\"schema\":", encoding="utf-8")
+            with self.assertRaisesRegex(check.CheckFailure, "malformed JSON"):
+                check._load_bounded_json(metadata, "manifest.json")
+
+    def test_oversized_installed_metadata_and_notice_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-oversized-metadata-control-") as temp_name:
+            metadata = Path(temp_name) / "manifest.json"
+            metadata.write_bytes(b"x" * (check.MAX_METADATA_BYTES + 1))
+            with self.assertRaisesRegex(check.CheckFailure, "1048576-byte bound"):
+                check._bounded_bytes(metadata, "manifest.json")
+            notice = Path(temp_name) / "NOTICE.z80"
+            notice.write_bytes(b"n" * (check.MAX_METADATA_BYTES + 1))
+            with self.assertRaisesRegex(check.CheckFailure, "NOTICE.z80 exceeds"):
+                check._bounded_bytes(notice, "NOTICE.z80")
+
+
+class PackageArchiveControls(unittest.TestCase):
+    @staticmethod
+    def _file_record(content: bytes) -> dict[str, object]:
+        return {"type": "file", "size": len(content), "sha256": check.sha256(content)}
+
+    @classmethod
+    def _small_expected(cls, content: bytes = b"fixture") -> dict[str, dict[str, object]]:
+        return {
+            "pkg": {"type": "directory", "size": 0, "sha256": ""},
+            "pkg/data": {"type": "directory", "size": 0, "sha256": ""},
+            "pkg/data/image.bin": cls._file_record(content),
+        }
+
+    @staticmethod
+    def _archive(members: list[tuple[str, str, bytes]]) -> bytes:
+        result = io.BytesIO()
+        with tarfile.open(fileobj=result, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+            for name, kind, content in members:
+                info = tarfile.TarInfo(name)
+                info.uid = 0
+                info.gid = 0
+                info.uname = ""
+                info.gname = ""
+                info.mtime = 0
+                if kind == "directory":
+                    info.type = tarfile.DIRTYPE
+                    info.mode = 0o755
+                elif kind == "symlink":
+                    info.type = tarfile.SYMTYPE
+                    info.mode = 0o777
+                    info.linkname = "target"
+                elif kind == "special":
+                    info.type = tarfile.CHRTYPE
+                    info.mode = 0o600
+                else:
+                    info.type = tarfile.REGTYPE
+                    info.mode = 0o644
+                    info.size = len(content)
+                archive.addfile(info, io.BytesIO(content) if kind == "file" else None)
+        return result.getvalue()
+
+    @staticmethod
+    def _valid_archive_results() -> tuple[dict, dict, dict]:
+        boot_output = "BOOT_PROOF normal-firmware:passed\n" + "".join(
+            f"BOOT_RESULT {name}:passed\n" for name in check.BOOT_RESULT_NAMES
+        ) + "".join(f"BOOT_TICKS {name}:8192\n" for name in check.BOOT_TICK_CASES)
+        boot = check.validate_boot_consumer_output(boot_output, "", "archive")
+        game = check.validate_game_consumer_output(
+            InstalledConsumerOutputControls.game_output(), "", "archive")
+        av_output = (
+            "AV_RESULT samples=1602 frame=2 guest_ticks=119472 scans=2 nmi=2 pixel_bytes=49152\n"
+            + check.AV_CONSUMER_SUCCESS + "\n"
+            + "AUDIO_RESULT rate=48000 format=1 replay_runs=5 samples_per_run=6408 "
+            "final_tick=477888 frame=8 nmi=8 literal_cases=5 public_contracts=1 "
+            "guest_ticks=2816580 corpus_bytes=171360\n"
+            + check.AV_AUDIO_SUCCESS + "\n"
+        )
+        av = check.validate_av_consumer_output(av_output, "", "archive")
+        return boot, game, av
+
+    @classmethod
+    def _valid_legacy_archive_roundtrip(cls) -> dict:
+        boot, game, av = cls._valid_archive_results()
+        return {
+            "status": "passed",
+            "boot_result": boot,
+            "game_result": game,
+            "av_result": av,
+            "controls": {name: "passed" for name in check.PACKAGE_ARCHIVE_CONTROL_NAMES},
+            "duration_seconds": 1.25,
+        }
+
+    @classmethod
+    def _valid_archive_roundtrip(cls) -> dict:
+        roundtrip = cls._valid_legacy_archive_roundtrip()
+        roundtrip["cartridge_result"] = check._expected_archive_cartridge_result()
+        roundtrip["video_modes_result"] = check._expected_archive_video_modes_result()
+        return roundtrip
+
+    def test_normalized_archive_roundtrip_preserves_exact_payload(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-archive-roundtrip-control-") as temp_name:
+            root = Path(temp_name)
+            prefix = root / "prefix"
+            (prefix / "include").mkdir(parents=True)
+            (prefix / "share/data").mkdir(parents=True)
+            (prefix / "include/api.h").write_bytes(b"public header\n")
+            (prefix / "share/data/image.bin").write_bytes(b"fixture bytes")
+            expected = check.package_tree_map(prefix)
+            archive = check.normalized_package_archive(prefix, expected)
+            self.assertEqual(archive, check.normalized_package_archive(prefix, expected))
+            with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
+                for member in tar:
+                    self.assertEqual((member.uid, member.gid, member.uname, member.gname, member.mtime),
+                                     (0, 0, "", "", 0))
+                    self.assertEqual(member.mode, 0o755 if member.isdir() else 0o644)
+            payloads = check.preflight_package_archive(archive, expected)
+            stage = root / "stage"
+            stage.mkdir(mode=0o700)
+            extracted = stage / "prefix"
+            check.extract_preflighted_package(payloads, expected, extracted)
+            self.assertEqual(check.package_tree_map(extracted), expected)
+
+    def test_archive_roundtrip_retains_actual_boot_game_and_av_results(self) -> None:
+        boot, game, av = self._valid_archive_results()
+        cartridge = check._expected_archive_cartridge_result()
+        video_modes = check._expected_archive_video_modes_result()
+        outputs = {"boot_result": boot, "game_result": game, "av_result": av,
+                   "cartridge_result": cartridge, "video_modes_result": video_modes}
+        identity = {
+            "target_os": "Darwin", "target_architecture": "arm64",
+            "compiler_id": "AppleClang", "compiler_version": "21.0.0",
+            "generator": "Unix Makefiles", "configuration": "Release",
+            "cmake_version": "4.4.3",
+        }
+        expected = {"data": {"type": "directory", "size": 0, "sha256": ""}}
+        data_relative = Path("share/colecoloco/diagnostic")
+        with tempfile.TemporaryDirectory(prefix="colecoloco-archive-result-control-") as temp_name:
+            build_dir = Path(temp_name) / "build"
+            build_dir.mkdir()
+            relocated = build_dir / "relocated"
+            relocated.mkdir()
+            consumer = mock.Mock(return_value=outputs)
+            with mock.patch.multiple(
+                    check,
+                    expected_package_tree_map=mock.DEFAULT,
+                    normalized_package_archive=mock.DEFAULT,
+                    preflight_package_archive=mock.DEFAULT,
+                    extract_preflighted_package=mock.DEFAULT,
+                    assert_no_source_build_leak=mock.DEFAULT,
+                    verify_installed_public_surface=mock.DEFAULT,
+                    discover_diagnostic_dir=mock.DEFAULT,
+                    verify_installed_diagnostic=mock.DEFAULT,
+                    extracted_package_refusal_controls=mock.DEFAULT,
+                    configure_and_run_consumer=consumer) as patched:
+                patched["expected_package_tree_map"].return_value = expected
+                patched["normalized_package_archive"].return_value = b"normalized archive"
+                patched["preflight_package_archive"].return_value = {"data": b"fixture"}
+                patched["discover_diagnostic_dir"].side_effect = (
+                    lambda prefix, _work, _label: prefix.resolve() / data_relative)
+                patched["verify_installed_diagnostic"].return_value = {"payload": {}}
+                patched["extracted_package_refusal_controls"].return_value = {
+                    name: "passed" for name in check.PACKAGE_ARCHIVE_CONTROL_NAMES}
+                record = check.package_archive_roundtrip(
+                    build_dir, relocated, Path("include"), Path("lib"), data_relative,
+                    {}, identity, {}, {}, b"generated manifest")
+
+            self.assertEqual(consumer.call_count, 1)
+            self.assertIsNone(consumer.call_args.kwargs.get("selected_target"))
+            self.assertEqual(record["boot_result"], boot)
+            self.assertEqual(record["game_result"], game)
+            self.assertEqual(record["av_result"], av)
+            self.assertEqual(record["cartridge_result"], cartridge)
+            self.assertEqual(record["video_modes_result"], video_modes)
+            report = json.loads((build_dir / "qualification/package.json").read_text())
+            self.assertEqual(report["schema"], 2)
+            self.assertEqual(report["roundtrip"]["boot_result"], boot)
+            self.assertEqual(report["roundtrip"]["game_result"], game)
+            self.assertEqual(report["roundtrip"]["av_result"], av)
+            self.assertEqual(report["roundtrip"]["cartridge_result"], cartridge)
+            self.assertEqual(report["roundtrip"]["video_modes_result"], video_modes)
+            self.assertGreater(report["roundtrip"]["duration_seconds"], 0)
+
+    def test_archive_roundtrip_validator_rejects_nested_tampering_and_bad_duration(self) -> None:
+        check._validate_archive_roundtrip(self._valid_archive_roundtrip(), "0.2.0")
+        mutations = (
+            lambda proof: proof.update(extra="not admitted"),
+            lambda proof: proof["boot_result"]["results"].update(header_boot="failed"),
+            lambda proof: proof["boot_result"]["guest_ticks"].update(bad_signature_fresh=True),
+            lambda proof: proof["game_result"]["scenario_scripts"][0].update(script="F"),
+            lambda proof: proof["game_result"]["replay_results"][0].update(blocks=True),
+            lambda proof: proof["game_result"]["groups"].update(independent_audio="failed"),
+            lambda proof: proof["game_result"]["counter_rollover"].update(field3="fffe"),
+            lambda proof: proof["av_result"]["audio"].update(nmi_count=True),
+            lambda proof: proof["av_result"]["audio"].update(guest_ticks=2816579),
+            lambda proof: proof["av_result"]["audio"].update(corpus_bytes=171359),
+            lambda proof: proof["controls"].update(unlisted="passed"),
+        )
+        for mutate in mutations:
+            with self.subTest(mutate=mutate):
+                proof = json.loads(json.dumps(self._valid_archive_roundtrip()))
+                mutate(proof)
+                with self.assertRaises(check.CheckFailure):
+                    check._validate_archive_roundtrip(proof, "0.2.0")
+        for invalid_duration in (True, "1.25", 0, -1, float("nan"), float("inf")):
+            with self.subTest(duration=invalid_duration):
+                proof = self._valid_archive_roundtrip()
+                proof["duration_seconds"] = invalid_duration
+                with self.assertRaisesRegex(check.CheckFailure, "duration"):
+                    check._validate_archive_roundtrip(proof, "0.2.0")
+
+    def test_extracted_archive_refusal_controls_restore_and_readmit_bytes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-extracted-refusal-control-") as temp_name:
+            root = Path(temp_name)
+            data = root / "prefix/share/colecoloco/diagnostic"
+            data.mkdir(parents=True)
+            originals = {
+                "gem-grid.bin": b"game image",
+                "sources/tests/consumer/game.c": b"oracle source\n",
+                "docs/gem-grid.md": b"rules\n",
+            }
+            for relative, content in originals.items():
+                path = data / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+            admitted = {"admitted": True}
+
+            def admit(data_dir, _prefix, _build, _cache, _generated, _manifest):
+                for relative, original in originals.items():
+                    path = data_dir / relative
+                    if not path.is_file():
+                        raise check.CheckFailure(f"payload inventory mismatch: missing=['{relative}']")
+                    content = path.read_bytes()
+                    if content != original:
+                        if relative == "gem-grid.bin":
+                            raise check.CheckFailure(
+                                "installed diagnostic image differs from independent fixture admission: gem-grid.bin")
+                        raise check.CheckFailure(
+                            f"installed source recipe differs from its admitted source: {relative}")
+                return {"status": "passed", "payload": admitted}
+
+            consumer = mock.Mock(side_effect=AssertionError("refusal control launched a consumer"))
+            with mock.patch.object(check, "verify_installed_diagnostic", side_effect=admit), \
+                    mock.patch.object(check, "configure_and_run_consumer", consumer):
+                outcomes = check.extracted_package_refusal_controls(
+                    data, root / "prefix", root / "build", {}, {}, b"manifest", admitted)
+            self.assertEqual(tuple(outcomes), check.PACKAGE_ARCHIVE_CONTROL_NAMES)
+            self.assertEqual(set(outcomes.values()), {"passed"})
+            consumer.assert_not_called()
+            for relative, original in originals.items():
+                self.assertEqual((data / relative).read_bytes(), original)
+
+    def test_owned_schema1_archive_is_replaceable_only_with_valid_av_proof(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-legacy-report-control-") as temp_name:
+            root = Path(temp_name)
+            prefix = root / "prefix"
+            (prefix / "pkg/data").mkdir(parents=True)
+            (prefix / "pkg/data/image.bin").write_bytes(b"fixture")
+            payload = check.package_tree_map(prefix)
+            archive = check.normalized_package_archive(prefix, payload)
+            digest = check.sha256(archive)
+            target = {
+                "target_os": "Darwin", "target_architecture": "arm64",
+                "compiler_id": "AppleClang", "compiler_version": "21.0.0",
+                "generator": "Unix Makefiles", "configuration": "Release",
+                "cmake_version": "4.4.3",
+            }
+            qualification = root / "qualification"
+            qualification.mkdir()
+            archive_name = check._expected_archive_name(target, digest, "0.1.0")
+            archive_path = qualification / archive_name
+            archive_path.write_bytes(archive)
+            _, _, av = self._valid_archive_results()
+            report_path = qualification / "package.json"
+            report = {
+                "schema": 1, "software_version": "0.1.0", "archive": archive_name,
+                "archive_sha256": digest, "archive_bytes": len(archive),
+                "observed_target": target, "payload": payload,
+                "roundtrip": {"status": "passed", "av_result": av},
+            }
+            report_bytes = (json.dumps(report, sort_keys=True) + "\n").encode()
+            report_path.write_bytes(report_bytes)
+            admission = check.validate_existing_qualification_report(
+                report_path, qualification, target, payload)
+            self.assertIsNotNone(admission)
+            self.assertEqual(archive_path.read_bytes(), archive)
+            self.assertEqual(report_path.read_bytes(), report_bytes)
+
+            report["roundtrip"]["av_result"]["audio"]["nmi_count"] = True
+            report_path.write_text(json.dumps(report), encoding="utf-8")
+            malformed = report_path.read_bytes()
+            with self.assertRaisesRegex(check.CheckFailure, "A/V replay proof"):
+                check.validate_existing_qualification_report(report_path, qualification, target, payload)
+            self.assertEqual(report_path.read_bytes(), malformed)
+            self.assertEqual(archive_path.read_bytes(), archive)
+
+    def test_prior_version_report_is_replaceable_by_current_version(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-prior-version-control-") as temp_name:
+            root = Path(temp_name)
+            prefix = root / "prefix"
+            (prefix / "pkg/data").mkdir(parents=True)
+            (prefix / "pkg/data/image.bin").write_bytes(b"fixture")
+            payload = check.package_tree_map(prefix)
+            archive = check.normalized_package_archive(prefix, payload)
+            digest = check.sha256(archive)
+            target = {
+                "target_os": "Darwin", "target_architecture": "arm64",
+                "compiler_id": "AppleClang", "compiler_version": "21.0.0",
+                "generator": "Unix Makefiles", "configuration": "Release",
+                "cmake_version": "4.4.3",
+            }
+            qualification = root / "qualification"
+            qualification.mkdir()
+            archive_name = check._expected_archive_name(target, digest, "0.1.0")
+            archive_path = qualification / archive_name
+            archive_path.write_bytes(archive)
+            report_path = qualification / "package.json"
+            report = {
+                "schema": 2, "software_version": "0.1.0", "archive": archive_name,
+                "archive_sha256": digest, "archive_bytes": len(archive),
+                "observed_target": target, "payload": payload,
+                "roundtrip": self._valid_legacy_archive_roundtrip(),
+            }
+            report_path.write_bytes((json.dumps(report, sort_keys=True) + "\n").encode())
+
+            expected_payload = dict(payload)
+            expected_payload["pkg/data/cartridge-8k.bin"] = self._file_record(b"8k fixture")
+            admission = check.validate_existing_qualification_report(
+                report_path, qualification, target, expected_payload)
+            self.assertIsNotNone(admission)
+
+            current_archive_name = check._expected_archive_name(target, digest, "0.2.0")
+            (qualification / current_archive_name).write_bytes(archive)
+            current_report = dict(report)
+            current_report["software_version"] = "0.2.0"
+            current_report["archive"] = current_archive_name
+            current_report["roundtrip"] = self._valid_archive_roundtrip()
+            current_bytes = (json.dumps(current_report, sort_keys=True) + "\n").encode()
+            check.atomic_write_report(report_path, current_bytes, replace_admission=admission)
+            self.assertEqual(report_path.read_bytes(), current_bytes)
+
+    def test_archive_roundtrip_validator_is_version_aware(self) -> None:
+        check._validate_archive_roundtrip(self._valid_legacy_archive_roundtrip(), "0.1.0")
+        with self.assertRaisesRegex(check.CheckFailure, "missing, extra, or malformed keys"):
+            check._validate_archive_roundtrip(
+                json.loads(json.dumps(self._valid_legacy_archive_roundtrip())), "0.2.0")
+        with self.assertRaisesRegex(check.CheckFailure, "missing, extra, or malformed keys"):
+            check._validate_archive_roundtrip(
+                json.loads(json.dumps(self._valid_archive_roundtrip())), "0.1.0")
+        with self.assertRaisesRegex(check.CheckFailure, "not admitted"):
+            check._validate_archive_roundtrip(
+                json.loads(json.dumps(self._valid_archive_roundtrip())), "0.3.0")
+
+    def test_unsafe_archive_names_are_rejected_before_extraction_writes(self) -> None:
+        expected = self._small_expected()
+        for name in ("../escape", "/absolute", "C:/drive", "pkg\\backslash"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory(
+                    prefix="colecoloco-archive-name-control-") as temp_name:
+                root = Path(temp_name)
+                stage = root / "stage"
+                stage.mkdir()
+                destination = stage / "prefix"
+                archive = self._archive([(name, "file", b"fixture")])
+                with self.assertRaisesRegex(check.CheckFailure, "unsafe member name"):
+                    payloads = check.preflight_package_archive(archive, expected)
+                    check.extract_preflighted_package(payloads, expected, destination)
+                self.assertFalse(destination.exists())
+                self.assertFalse((root / "escape").exists())
+
+    def test_duplicate_links_and_special_members_are_rejected(self) -> None:
+        expected = {"payload": self._file_record(b"fixture")}
+        cases = (
+            ([ ("payload", "file", b"fixture"), ("payload", "file", b"fixture") ], "duplicate member"),
+            ([("payload", "symlink", b"")], "unsafe member name|link or special member"),
+            ([("payload", "special", b"")], "link or special member"),
+        )
+        for members, reason in cases:
+            with self.subTest(members=members):
+                with self.assertRaisesRegex(check.CheckFailure, reason):
+                    check.preflight_package_archive(self._archive(members), expected)
+
+    def test_unexpected_changed_and_non_normalized_members_are_rejected(self) -> None:
+        expected = {"payload": self._file_record(b"fixture")}
+        for members, reason in (
+            ([("extra", "file", b"fixture")], "unexpected path or type"),
+            ([("payload", "file", b"changed")], "payload digest changed"),
+        ):
+            with self.subTest(members=members):
+                with self.assertRaisesRegex(check.CheckFailure, reason):
+                    check.preflight_package_archive(self._archive(members), expected)
+        nonnormalized = io.BytesIO()
+        info = tarfile.TarInfo("payload")
+        info.type = tarfile.REGTYPE
+        info.mode = 0o644
+        info.size = len(b"fixture")
+        info.uid = info.gid = 0
+        info.uname = info.gname = ""
+        info.mtime = 1
+        with tarfile.open(fileobj=nonnormalized, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+            archive.addfile(info, io.BytesIO(b"fixture"))
+        with self.assertRaisesRegex(check.CheckFailure, "metadata is not normalized"):
+            check.preflight_package_archive(nonnormalized.getvalue(), expected)
+
+    def test_archive_entry_file_and_aggregate_bounds_are_enforced(self) -> None:
+        expected = {"payload": self._file_record(b"fixture")}
+        with mock.patch.object(check, "MAX_ARCHIVE_BYTES", 10):
+            with self.assertRaisesRegex(check.CheckFailure, "bounded archive size"):
+                check.preflight_package_archive(b"x" * 11, expected)
+        with mock.patch.object(check, "MAX_ARCHIVE_ENTRIES", 2):
+            too_many = {f"dir{index}": {"type": "directory", "size": 0, "sha256": ""}
+                        for index in range(3)}
+            with self.assertRaisesRegex(check.CheckFailure, "entry-count bound"):
+                check.preflight_package_archive(b"", too_many)
+        with mock.patch.object(check, "MAX_ARCHIVE_FILE_BYTES", 3):
+            with self.assertRaisesRegex(check.CheckFailure, "per-file bound"):
+                check.preflight_package_archive(b"", {"payload": self._file_record(b"four")})
+        with mock.patch.object(check, "MAX_ARCHIVE_TOTAL_BYTES", 5):
+            aggregate = {"one": self._file_record(b"abc"), "two": self._file_record(b"def")}
+            with self.assertRaisesRegex(check.CheckFailure, "aggregate byte bound"):
+                check.preflight_package_archive(b"", aggregate)
+
+    def test_existing_qualification_file_is_never_replaced(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-qualification-owner-control-") as temp_name:
+            existing = Path(temp_name) / "package.tar"
+            existing.write_bytes(b"user-owned bytes")
+            with self.assertRaisesRegex(check.CheckFailure, "refusing to replace user data"):
+                check._atomic_create_or_verify(existing, b"new archive", "package qualification archive")
+            self.assertEqual(existing.read_bytes(), b"user-owned bytes")
+
+    def test_malformed_package_report_is_preserved_and_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-qualification-report-control-") as temp_name:
+            qualification = Path(temp_name)
+            report = qualification / "package.json"
+            report.write_bytes(b"{not-json")
+            with self.assertRaisesRegex(check.CheckFailure, "package.json is malformed"):
+                check.validate_existing_qualification_report(report, qualification, {})
+            self.assertEqual(report.read_bytes(), b"{not-json")
+
+    def test_duplicate_json_keys_are_rejected_for_package_reports_and_metadata(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-duplicate-json-control-") as temp_name:
+            root = Path(temp_name)
+            duplicate = b'{"schema":1,"schema":2}'
+            metadata = root / "metadata.json"
+            metadata.write_bytes(duplicate)
+            with self.assertRaisesRegex(check.CheckFailure, "metadata.json is malformed JSON"):
+                check._load_bounded_json(metadata, "metadata.json")
+            with self.assertRaisesRegex(check.CheckFailure, "package.json is malformed"):
+                check.validate_existing_qualification_report(metadata, root, {})
+            self.assertEqual(metadata.read_bytes(), duplicate)
+
+    def test_admitted_report_replacement_refuses_inode_and_content_races(self) -> None:
+        target = {
+            "target_os": "Darwin", "target_architecture": "arm64",
+            "compiler_id": "AppleClang", "compiler_version": "21.0.0",
+            "generator": "Unix Makefiles", "configuration": "Release",
+            "cmake_version": "4.4.3",
+        }
+        for race in ("inode", "content"):
+            with self.subTest(race=race), tempfile.TemporaryDirectory(
+                    prefix="colecoloco-report-race-control-") as temp_name:
+                root = Path(temp_name)
+                prefix = root / "prefix"
+                (prefix / "pkg/data").mkdir(parents=True)
+                (prefix / "pkg/data/image.bin").write_bytes(b"fixture")
+                payload = check.package_tree_map(prefix)
+                archive = check.normalized_package_archive(prefix, payload)
+                digest = check.sha256(archive)
+                qualification = root / "qualification"
+                qualification.mkdir()
+                archive_name = check._expected_archive_name(target, digest, "0.1.0")
+                archive_path = qualification / archive_name
+                archive_path.write_bytes(archive)
+                _, _, av = self._valid_archive_results()
+                report_path = qualification / "package.json"
+                report = {
+                    "schema": 1, "software_version": "0.1.0", "archive": archive_name,
+                    "archive_sha256": digest, "archive_bytes": len(archive),
+                    "observed_target": target, "payload": payload,
+                    "roundtrip": {"status": "passed", "av_result": av},
+                }
+                admitted_bytes = (json.dumps(report, sort_keys=True) + "\n").encode()
+                report_path.write_bytes(admitted_bytes)
+                admission = check.validate_existing_qualification_report(
+                    report_path, qualification, target, payload)
+                self.assertIsNotNone(admission)
+                admitted_identity = report_path.stat()
+
+                if race == "inode":
+                    replacement = qualification / "replacement.json"
+                    replacement.write_bytes(b"raced replacement bytes")
+                    replacement.replace(report_path)
+                else:
+                    with report_path.open("r+b") as output:
+                        output.write(b"!" + admitted_bytes[1:])
+                        output.flush()
+                        os.fsync(output.fileno())
+                    self.assertEqual(report_path.stat().st_ino, admitted_identity.st_ino)
+
+                raced_bytes = report_path.read_bytes()
+                with self.assertRaisesRegex(check.CheckFailure, "changed before atomic replacement"):
+                    check.atomic_write_report(
+                        report_path, b'{"schema":2}\n', replace_admission=admission)
+                self.assertEqual(report_path.read_bytes(), raced_bytes)
+                self.assertEqual(archive_path.read_bytes(), archive)
+
+
+class BenchmarkResultControls(unittest.TestCase):
+    def test_valid_benchmark_result_matches_literal_contract(self) -> None:
+        result = check.validate_benchmark_output(benchmark_output(valid_benchmark_result()), "")
+        self.assertEqual(result["schema"], "colecoloco.benchmark.v1")
+        self.assertEqual(result["execution"]["aggregate_guest_ticks"], 1911552)
+        self.assertEqual(result["execution"]["advance_calls_total"], 16)
+        self.assertEqual(check.benchmark_pcm_sha256(), EXPECTED_BENCHMARK_PCM_SHA256)
+
+    def test_benchmark_parser_accepts_only_closed_unavailable_rss_forms(self) -> None:
+        for reason in check.BENCHMARK_RSS_UNAVAILABLE_REASONS:
+            with self.subTest(reason=reason):
+                result = valid_benchmark_result()
+                result["process_peak_rss"] = {
+                    "value": None, "unit": None, "unavailable_reason": reason}
+                parsed = check.validate_benchmark_output(benchmark_output(result), "")
+                self.assertEqual(parsed["process_peak_rss"]["unavailable_reason"], reason)
+
+        invalid_rss = (
+            {"value": None, "unit": None},
+            {"value": None, "unit": None, "unavailable_reason": "unrecognized host units"},
+            {"value": 1, "unit": None, "unavailable_reason": "getrusage(RUSAGE_SELF) failed"},
+            {"value": None, "unit": "bytes", "unavailable_reason": "getrusage(RUSAGE_SELF) failed"},
+            {"value": None, "unit": None, "unavailable_reason": "getrusage(RUSAGE_SELF) failed",
+             "unexpected": True},
+        )
+        for rss in invalid_rss:
+            with self.subTest(rss=rss):
+                result = valid_benchmark_result()
+                result["process_peak_rss"] = rss
+                with self.assertRaises(check.CheckFailure):
+                    check.validate_benchmark_output(benchmark_output(result), "")
+
+    def test_benchmark_parser_rejects_missing_duplicate_and_malformed_results(self) -> None:
+        valid = valid_benchmark_result()
+        with self.assertRaisesRegex(check.CheckFailure, "exactly one versioned"):
+            check.validate_benchmark_output("", "")
+        with self.assertRaisesRegex(check.CheckFailure, "exactly one versioned"):
+            check.validate_benchmark_output(benchmark_output(valid) + benchmark_output(valid), "")
+        with self.assertRaisesRegex(check.CheckFailure, "exactly one versioned"):
+            check.validate_benchmark_output(benchmark_output(valid) + "extra output\n", "")
+        with self.assertRaisesRegex(check.CheckFailure, "malformed JSON"):
+            check.validate_benchmark_output(check.BENCHMARK_RESULT_PREFIX + "{\n", "")
+        missing_nested = json.loads(json.dumps(valid))
+        del missing_nested["execution"]["sample_bytes"]
+        with self.assertRaisesRegex(check.CheckFailure, "missing or unexpected fields"):
+            check.validate_benchmark_output(benchmark_output(missing_nested), "")
+        compact = json.dumps(valid, separators=(",", ":"))
+        duplicate = compact.replace(
+            '{"schema":"colecoloco.benchmark.v1",',
+            '{"schema":"duplicate","schema":"colecoloco.benchmark.v1",', 1)
+        with self.assertRaisesRegex(check.CheckFailure, "duplicate field"):
+            check.validate_benchmark_output(check.BENCHMARK_RESULT_PREFIX + duplicate + "\n", "")
+        with self.assertRaisesRegex(check.CheckFailure, "unexpected stderr"):
+            check.validate_benchmark_output(benchmark_output(valid), "unexpected diagnostic\n")
+
+    def test_benchmark_parser_rejects_nonfinite_and_inconsistent_timing(self) -> None:
+        invalid = valid_benchmark_result()
+        invalid["advance_timing"]["total_seconds"] = float("inf")
+        with self.assertRaisesRegex(check.CheckFailure, "non-standard numeric|nonfinite"):
+            check.validate_benchmark_output(benchmark_output(invalid), "")
+
+        invalid = valid_benchmark_result()
+        invalid["advance_timing"]["throughput_tstates_per_second"] += 100000.0
+        with self.assertRaisesRegex(check.CheckFailure, "does not match"):
+            check.validate_benchmark_output(benchmark_output(invalid), "")
+
+        invalid = valid_benchmark_result()
+        invalid["advance_timing"]["latency_p50_seconds"] = 0.003
+        with self.assertRaisesRegex(check.CheckFailure, "not ordered"):
+            check.validate_benchmark_output(benchmark_output(invalid), "")
+
+    def test_benchmark_parser_rejects_false_semantics_and_bounds(self) -> None:
+        mutations = (
+            ("false check", lambda value: value["checks"].__setitem__("literal_ram", False)),
+            ("wrong RAM", lambda value: value["semantic"]["executions"][0]["epochs"][1]["raw_input"].__setitem__(0, 0x7F)),
+            ("wrong NMI", lambda value: value["semantic"]["executions"][0]["epochs"][1].__setitem__("nmi_count", 99)),
+            ("wrong pixels", lambda value: value["semantic"]["executions"][0]["epochs"][1].__setitem__("pixel_bytes", 1)),
+            ("wrong audio", lambda value: value["semantic"]["executions"][1].__setitem__("audio_sha256", "0" * 64)),
+            ("false replay", lambda value: value["semantic"]["fresh_replay"].__setitem__("equal", False)),
+            ("missing epoch", lambda value: value["semantic"]["executions"][0]["epochs"].pop()),
+            ("work overflow", lambda value: value["execution"].__setitem__("aggregate_guest_ticks", 5000001)),
+            ("sample overflow", lambda value: value["execution"].__setitem__("sample_bytes", 1048577)),
+            ("RSS units", lambda value: value["process_peak_rss"].__setitem__("unit", "kibibytes")),
+            ("zero RSS", lambda value: value["process_peak_rss"].__setitem__("value", 0)),
+            ("missing RSS", lambda value: value["process_peak_rss"].__setitem__("value", None)),
+        )
+        for label, mutate in mutations:
+            with self.subTest(case=label):
+                invalid = json.loads(json.dumps(valid_benchmark_result()))
+                mutate(invalid)
+                with self.assertRaises(check.CheckFailure):
+                    check.validate_benchmark_output(benchmark_output(invalid), "")
+
+    def test_benchmark_source_copy_allowlist_is_separate_and_closed(self) -> None:
+        self.assertEqual(
+            check.CONSUMER_FILES,
+            ("CMakeLists.txt", "main.c", "video.c", "input.c", "av.c", "boot.c", "game.c"),
+        )
+        self.assertNotIn("benchmark.c", check.CONSUMER_FILES)
+        self.assertEqual(check.BENCHMARK_CONSUMER_FILES, check.CONSUMER_FILES + ("benchmark.c",))
+
+
+class BootLifecycleOutputControls(unittest.TestCase):
+    EXPECTED_GROUPS = (
+        "normal_copy",
+        "reset_header_a",
+        "reset_header_b",
+        "source_copy",
+        "two_handles",
+        "reset_retention",
+        "replacement_retention",
+        "destroy_survivor",
+        "bad_signature",
+        "bad_pointer",
+        "looping_entry",
+        "looping_firmware",
+        "control_isolation",
+    )
+    EXPECTED_TICK_CASES = tuple(
+        f"{name}_{epoch}"
+        for name in ("bad_signature", "bad_pointer", "looping_entry", "looping_firmware")
+        for epoch in ("fresh", "reset", "replacement", "isolated")
+    )
+
+    def test_boot_output_requires_the_closed_lifecycle_group_set(self) -> None:
+        self.assertEqual(check.BOOT_RESULT_NAMES, self.EXPECTED_GROUPS)
+        self.assertEqual(check.BOOT_TICK_CASES, self.EXPECTED_TICK_CASES)
+        inventory = json.loads((ROOT / "tests/inventory.json").read_text(encoding="utf-8"))
+        self.assertEqual(inventory["boot_result_groups"], list(self.EXPECTED_GROUPS))
+        self.assertEqual(inventory["boot_tick_cases"], list(self.EXPECTED_TICK_CASES))
+        expected_output = "BOOT_PROOF normal-firmware:passed\n" + "".join(
+            f"BOOT_RESULT {name}:passed\n" for name in self.EXPECTED_GROUPS
+        ) + "".join(f"BOOT_TICKS {name}:8192\n" for name in self.EXPECTED_TICK_CASES)
+        result = check.validate_boot_consumer_output(expected_output, "", "test-package")
+        self.assertEqual(result["results"], {name: "passed" for name in self.EXPECTED_GROUPS})
+        self.assertEqual(result["guest_ticks"], {name: 8192 for name in self.EXPECTED_TICK_CASES})
+
+        missing_group = expected_output.replace("BOOT_RESULT source_copy:passed\n", "")
+        with self.assertRaisesRegex(check.CheckFailure, "closed literal proof"):
+            check.validate_boot_consumer_output(missing_group, "", "missing-group")
+        duplicate_group = expected_output + "BOOT_RESULT source_copy:passed\n"
+        with self.assertRaisesRegex(check.CheckFailure, "closed literal proof"):
+            check.validate_boot_consumer_output(duplicate_group, "", "duplicate-group")
+        unexpected_group = expected_output + "BOOT_RESULT unrelated:passed\n"
+        with self.assertRaisesRegex(check.CheckFailure, "closed literal proof"):
+            check.validate_boot_consumer_output(unexpected_group, "", "unexpected-group")
+        wrong_budget = expected_output.replace("BOOT_TICKS bad_pointer_fresh:8192", "BOOT_TICKS bad_pointer_fresh:8191")
+        with self.assertRaisesRegex(check.CheckFailure, "closed literal proof"):
+            check.validate_boot_consumer_output(wrong_budget, "", "wrong-budget")
+        missing_tick = expected_output.replace("BOOT_TICKS bad_pointer_fresh:8192\n", "")
+        with self.assertRaisesRegex(check.CheckFailure, "closed literal proof"):
+            check.validate_boot_consumer_output(missing_tick, "", "missing-tick")
+        duplicate_tick = expected_output + "BOOT_TICKS bad_pointer_fresh:8192\n"
+        with self.assertRaisesRegex(check.CheckFailure, "closed literal proof"):
+            check.validate_boot_consumer_output(duplicate_tick, "", "duplicate-tick")
+        unknown_tick = expected_output + "BOOT_TICKS unrelated_fresh:8192\n"
+        with self.assertRaisesRegex(check.CheckFailure, "closed literal proof"):
+            check.validate_boot_consumer_output(unknown_tick, "", "unknown-tick")
+        with self.assertRaisesRegex(check.CheckFailure, "wrote to stderr"):
+            check.validate_boot_consumer_output(expected_output, "boot consumer warning", "stderr")
+
+
+class InstalledConsumerOutputControls(unittest.TestCase):
+    @staticmethod
+    def game_output() -> str:
+        scenarios = "".join(
+            f"GAME_SCENARIO name={name} script={script} epochs={epochs} ticks={ticks} "
+            f"frames={frames} samples={samples}:passed\n"
+            for name, script, epochs, ticks, frames, samples
+            in check.GAME_SCENARIO_RESULT_METADATA)
+        replays = "".join(
+            f"GAME_REPLAY scenario={scenario} schedule={schedule} ticks={ticks} "
+            f"frames={frames} samples={samples} blocks={blocks} "
+            f"empty_blocks={empty}:passed\n"
+            for scenario, schedule, ticks, frames, samples, blocks, empty
+            in check.GAME_REPLAY_RESULT_METADATA)
+        counter = (
+            "GAME_COUNTER_ROLLOVER seed=fffc field2=fffe field3=ffff field4=0000 "
+            "title_fields=4 final=0000:passed\n"
+        )
+        metadata = check.GAME_RESULT_METADATA
+        result = (
+            f"GAME_RESULT scenarios={metadata[0]} initial_fields={metadata[1]} "
+            f"epochs={metadata[2]} guest_ticks={metadata[3]} frames={metadata[4]} "
+            f"samples={metadata[5]} pixel_bytes={metadata[6]} groups="
+            + ",".join(check.GAME_RESULT_NAMES) + "\n")
+        return scenarios + replays + counter + check.GAME_PROOF + "\n" + result + "EVIDENCE game.contract:passed\n"
+
+    def test_success_records_do_not_hide_assertion_stderr(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-consumer-stderr-control-") as temp_name:
+            root = Path(temp_name)
+            source = root / "source"
+            source.mkdir()
+            (source / "CMakeLists.txt").write_text("project(control)\n", encoding="utf-8")
+            (source / "main.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+            (source / "video.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+            (source / "input.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+            (source / "av.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+            (source / "boot.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+            (source / "game.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+            prefix = root / "prefix"
+            config = prefix / "lib/cmake/ColecoLoco/ColecoLocoConfig.cmake"
+            config.parent.mkdir(parents=True)
+            config.write_text("", encoding="utf-8")
+            fixture = root / "fixture.bin"
+            fixture.write_bytes(b"fixture")
+            work = root / "work"
+            work.mkdir()
+
+            def fake_run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                if command[:2] == ["cmake", "--build"]:
+                    executable = work / "consumer-build/colecoloco_consumer"
+                    executable.parent.mkdir(parents=True)
+                    executable.touch()
+                    return subprocess.CompletedProcess(command, 0, "", "")
+                if command[0] == "cmake":
+                    return subprocess.CompletedProcess(command, 0, "", "")
+                return subprocess.CompletedProcess(
+                    command, 0,
+                    check.CONSUMER_SUCCESS + "\n" + check.CONSUMER_LIFECYCLE_SUCCESS + "\n",
+                    "consumer assertion failed: masked diagnostic\n")
+
+            with mock.patch.object(check, "run", side_effect=fake_run):
+                data_dir = prefix / "share/colecoloco/diagnostic"
+                package_sources = data_dir / "sources/tests/consumer"
+                package_sources.mkdir(parents=True)
+                for name in check.CONSUMER_FILES:
+                    shutil.copyfile(source / name, package_sources / name)
+                for name in check.DIAGNOSTIC_IMAGES:
+                    (data_dir / name).write_bytes(b"image")
+                with mock.patch.object(check, "discover_diagnostic_dir", return_value=data_dir):
+                    with self.assertRaisesRegex(check.CheckFailure, "consumer wrote to stderr"):
+                        check.configure_and_run_consumer(
+                            source, fixture, prefix, work, "stderr-control", source_override=source)
+
+    def test_video_success_marker_does_not_hide_missing_proof(self) -> None:
+        output = "VIDEO_RESULT frame_number=2 completed_at_tick=119472 nmi_count=2 pixel_bytes=49152\n"
+        with self.assertRaisesRegex(check.CheckFailure, "omitted semantic proof"):
+            check.validate_video_consumer_output(output, "", "missing-proof")
+
+    def test_video_proof_does_not_hide_assertion_stderr(self) -> None:
+        output = (
+            check.VIDEO_CONSUMER_SUCCESS + "\n"
+            "VIDEO_RESULT frame_number=2 completed_at_tick=119472 nmi_count=2 pixel_bytes=49152\n"
+        )
+        with self.assertRaisesRegex(check.CheckFailure, "video consumer wrote to stderr"):
+            check.validate_video_consumer_output(output, "video assertion failed\n", "stderr-control")
+
+    def test_input_success_marker_does_not_hide_missing_proof(self) -> None:
+        output = "INPUT_RESULT controls=44 press=44 hold=44 release=44 paired=2 setter_contracts=1 pixel_bytes=49152 guest_ticks=15432983\n"
+        with self.assertRaisesRegex(check.CheckFailure, "omitted semantic proof"):
+            check.validate_input_consumer_output(output, "", "missing-proof")
+
+    def test_input_proof_does_not_hide_assertion_stderr(self) -> None:
+        output = (
+            "INPUT_RESULT controls=44 press=44 hold=44 release=44 paired=2 setter_contracts=1 pixel_bytes=49152 guest_ticks=15432983\n"
+            + check.INPUT_CONSUMER_SUCCESS + "\n"
+        )
+        with self.assertRaisesRegex(check.CheckFailure, "input consumer wrote to stderr"):
+            check.validate_input_consumer_output(output, "assertion failed\n", "stderr-control")
+
+    def test_input_structured_result_requires_exact_single_record(self) -> None:
+        result = "INPUT_RESULT controls=44 press=44 hold=44 release=44 paired=2 setter_contracts=1 pixel_bytes=49152 guest_ticks=15432983\n"
+        proof = check.INPUT_CONSUMER_SUCCESS + "\n"
+        valid = check.validate_input_consumer_output(result + proof, "", "valid")
+        self.assertEqual(valid["guest_ticks"], 15432983)
+        for output, expected in (
+            (proof, "missing or duplicate structured results"),
+            (result + result + proof, "missing or duplicate structured results"),
+            (result.replace("controls=44", "controls=43") + proof,
+             "incomplete control counts"),
+        ):
+            with self.subTest(output=output):
+                with self.assertRaisesRegex(check.CheckFailure, expected):
+                    check.validate_input_consumer_output(output, "", "mutated")
+
+    def test_input_aggregate_work_is_bounded(self) -> None:
+        result = "INPUT_RESULT controls=44 press=44 hold=44 release=44 paired=2 setter_contracts=1 pixel_bytes=49152 guest_ticks=25000001\n"
+        output = result + check.INPUT_CONSUMER_SUCCESS + "\n"
+        with self.assertRaisesRegex(check.CheckFailure, "invalid aggregate guest work"):
+            check.validate_input_consumer_output(output, "", "over-budget")
+
+    def test_av_success_marker_does_not_hide_missing_proof(self) -> None:
+        output = "AV_RESULT samples=1602 frame=2 guest_ticks=119472 scans=2 nmi=2 pixel_bytes=49152\n"
+        with self.assertRaisesRegex(check.CheckFailure, "omitted semantic proof"):
+            check.validate_av_consumer_output(output, "", "missing-proof")
+
+    def test_av_proof_does_not_hide_assertion_stderr(self) -> None:
+        output = (
+            "AV_RESULT samples=1602 frame=2 guest_ticks=119472 scans=2 nmi=2 pixel_bytes=49152\n"
+            + check.AV_CONSUMER_SUCCESS + "\n"
+        )
+        with self.assertRaisesRegex(check.CheckFailure, "A/V consumer wrote to stderr"):
+            check.validate_av_consumer_output(output, "assertion failed\n", "stderr-control")
+
+    def test_av_structured_result_requires_exact_single_record(self) -> None:
+        result = "AV_RESULT samples=1602 frame=2 guest_ticks=119472 scans=2 nmi=2 pixel_bytes=49152\n"
+        proof = check.AV_CONSUMER_SUCCESS + "\n"
+        audio_result = (
+            "AUDIO_RESULT rate=48000 format=1 replay_runs=5 samples_per_run=6408 "
+            "final_tick=477888 frame=8 nmi=8 literal_cases=5 public_contracts=1 "
+            "guest_ticks=2816580 corpus_bytes=171360\n"
+        )
+        audio_proof = check.AV_AUDIO_SUCCESS + "\n"
+        validated = check.validate_av_consumer_output(
+            result + proof + audio_result + audio_proof, "", "valid")
+        self.assertEqual(validated["samples"], 1602)
+        for output, expected in (
+            (proof + audio_result + audio_proof, "missing or duplicate structured results"),
+            (result + result + proof + audio_result + audio_proof,
+             "missing or duplicate structured results"),
+            (result.replace("samples=1602", "samples=1601") + proof + audio_result + audio_proof,
+             "incomplete coordinated result"),
+        ):
+            with self.subTest(output=output):
+                with self.assertRaisesRegex(check.CheckFailure, expected):
+                    check.validate_av_consumer_output(output, "", "mutated")
+
+    def test_av_audio_success_requires_one_proof(self) -> None:
+        legacy_result = (
+            "AV_RESULT samples=1602 frame=2 guest_ticks=119472 scans=2 nmi=2 pixel_bytes=49152\n"
+            + check.AV_CONSUMER_SUCCESS + "\n"
+        )
+        audio_result = (
+            "AUDIO_RESULT rate=48000 format=1 replay_runs=5 samples_per_run=6408 "
+            "final_tick=477888 frame=8 nmi=8 literal_cases=5 public_contracts=1 "
+            "guest_ticks=2816580 corpus_bytes=171360\n"
+        )
+        with self.assertRaisesRegex(check.CheckFailure, "omitted audio/replay proof"):
+            check.validate_av_consumer_output(legacy_result + audio_result, "", "missing-audio-proof")
+
+    def test_av_audio_result_requires_exact_single_record(self) -> None:
+        legacy_result = (
+            "AV_RESULT samples=1602 frame=2 guest_ticks=119472 scans=2 nmi=2 pixel_bytes=49152\n"
+            + check.AV_CONSUMER_SUCCESS + "\n"
+        )
+        audio_proof = check.AV_AUDIO_SUCCESS + "\n"
+        audio_result = (
+            "AUDIO_RESULT rate=48000 format=1 replay_runs=5 samples_per_run=6408 "
+            "final_tick=477888 frame=8 nmi=8 literal_cases=5 public_contracts=1 "
+            "guest_ticks=2816580 corpus_bytes=171360\n"
+        )
+        validated = check.validate_av_consumer_output(
+            legacy_result + audio_result + audio_proof, "", "valid")
+        self.assertEqual(validated["audio"]["samples_per_run"], 6408)
+        for output, expected in (
+            (legacy_result + audio_proof, "missing, malformed or duplicate audio results"),
+            (legacy_result + audio_result + audio_result + audio_proof,
+             "missing, malformed or duplicate audio results"),
+            (legacy_result + audio_result.replace("format=1", "format=2") + audio_proof,
+             "incomplete audio/replay result"),
+            (legacy_result + audio_result.replace("literal_cases=5", "literal_cases=4") + audio_proof,
+             "incomplete audio/replay result"),
+            (legacy_result + audio_result.replace("corpus_bytes=171360", "") + audio_proof,
+             "missing, malformed or duplicate audio results"),
+            (legacy_result + audio_result + audio_proof + audio_proof,
+             "duplicate audio/replay proof"),
+        ):
+            with self.subTest(output=output):
+                with self.assertRaisesRegex(check.CheckFailure, expected):
+                    check.validate_av_consumer_output(output, "", "mutated-audio")
+
+    def test_av_audio_work_and_corpus_are_bounded(self) -> None:
+        legacy_result = (
+            "AV_RESULT samples=1602 frame=2 guest_ticks=119472 scans=2 nmi=2 pixel_bytes=49152\n"
+            + check.AV_CONSUMER_SUCCESS + "\n"
+        )
+        audio_proof = check.AV_AUDIO_SUCCESS + "\n"
+        audio_result = (
+            "AUDIO_RESULT rate=48000 format=1 replay_runs=5 samples_per_run=6408 "
+            "final_tick=477888 frame=8 nmi=8 literal_cases=5 public_contracts=1 "
+            "guest_ticks=2816580 corpus_bytes=171360\n"
+        )
+        valid = check.validate_av_consumer_output(
+            legacy_result + audio_result + audio_proof, "", "exact-totals")
+        self.assertEqual(valid["audio"]["guest_ticks"], 2816580)
+        self.assertEqual(valid["audio"]["corpus_bytes"], 171360)
+        for mutated, expected in (
+            (audio_result.replace("guest_ticks=2816580", "guest_ticks=2816579"),
+             "invalid aggregate audio guest work"),
+            (audio_result.replace("corpus_bytes=171360", "corpus_bytes=171359"),
+             "invalid copied audio corpus size"),
+        ):
+            with self.subTest(output=mutated):
+                with self.assertRaisesRegex(check.CheckFailure, expected):
+                    check.validate_av_consumer_output(
+                        legacy_result + mutated + audio_proof, "", "over-budget")
+
+    def test_game_success_marker_does_not_hide_missing_proof(self) -> None:
+        output = self.game_output().replace(check.GAME_PROOF + "\n", "", 1)
+        with self.assertRaisesRegex(check.CheckFailure, "closed literal proof"):
+            check.validate_game_consumer_output(output, "", "missing-proof")
+
+    def test_game_result_requires_exact_single_record(self) -> None:
+        output = self.game_output()
+        self.assertEqual(
+            check.validate_game_consumer_output(output, "", "valid")["groups"],
+            {name: "passed" for name in check.GAME_RESULT_NAMES},
+        )
+        self.assertEqual(
+            check.validate_game_consumer_output(output, "", "valid")["scenario_names"],
+            list(check.GAME_SCENARIO_NAMES),
+        )
+        scenario_line = next(line for line in output.splitlines() if "name=win " in line)
+        replay_line = next(line for line in output.splitlines()
+                           if "scenario=hold_release schedule=split " in line)
+        counter_line = next(line for line in output.splitlines()
+                            if line.startswith("GAME_COUNTER_ROLLOVER"))
+        for mutated in (
+            output + "GAME_RESULT duplicate\n",
+            output.replace(f"guest_ticks={check.GAME_RESULT_METADATA[3]}",
+                           f"guest_ticks={check.GAME_RESULT_METADATA[3] + 1}"),
+            output.replace(scenario_line + "\n", "", 1),
+            output.replace(scenario_line + "\n", scenario_line + "\n" + scenario_line + "\n", 1),
+            output.replace(scenario_line, scenario_line.replace("name=win", "name=unexpected", 1), 1),
+            output.replace(replay_line + "\n", "", 1),
+            output.replace(replay_line + "\n", replay_line + "\n" + replay_line + "\n", 1),
+            output.replace("scenario=hold_release schedule=split ",
+                           "scenario=unexpected schedule=split ", 1),
+            output.replace(replay_line, replay_line.replace("samples=16020", "samples=16019", 1), 1),
+            output.replace(replay_line, replay_line.replace("frames=9", "frames=8", 1), 1),
+            output.replace(replay_line, replay_line.replace("schedule=split", "schedule=unknown", 1), 1),
+            output.replace(counter_line + "\n", "", 1),
+            output.replace(counter_line + "\n", counter_line + "\n" + counter_line + "\n", 1),
+            output.replace("EVIDENCE game.contract:passed\n", ""),
+        ):
+            with self.subTest(output=mutated):
+                with self.assertRaisesRegex(check.CheckFailure, "closed literal proof"):
+                    check.validate_game_consumer_output(mutated, "", "mutated")
+        with self.assertRaisesRegex(check.CheckFailure, "wrote to stderr"):
+            check.validate_game_consumer_output(output, "game assertion failed", "stderr")
+        with self.assertRaisesRegex(check.CheckFailure, "wrote to stderr"):
+            check.validate_game_consumer_output(output, " \t\r\n", "whitespace-stderr")
+
+
+def _copy_consumer(source: Path, destination: Path) -> None:
+    destination.mkdir(parents=True)
+    for name in check.CONSUMER_FILES:
+        path = source / name
+        if not path.is_file():
+            raise check.CheckFailure(f"consumer source is missing {name}")
+        shutil.copyfile(path, destination / name)
+
+
+def consumer_fault_controls(prefix: Path, fixture: Path, video_fixture: Path,
+                            input_fixture: Path, av_fixture: Path,
+                            consumer_source: Path, work_dir: Path) -> list[dict]:
+    """Prove installed consumers reject false or missing guest evidence."""
+    if not prefix.is_dir() or not consumer_source.is_dir():
+        raise check.CheckFailure("consumer fault controls lack an installed package or source tree")
+    work_dir.mkdir(parents=True, exist_ok=True)
+    records = []
+
+    wrong_source = work_dir / "wrong-oracle-source"
+    _copy_consumer(consumer_source, wrong_source)
+    wrong_main = wrong_source / "main.c"
+    wrong_text = wrong_main.read_text(encoding="utf-8")
+    expected_literal = "!read_ram(machine, UINT16_C(0x6080), UINT8_C(0x37))"
+    wrong_literal = "!read_ram(machine, UINT16_C(0x6080), UINT8_C(0x36))"
+    if wrong_text.count(expected_literal) != 1:
+        raise check.CheckFailure("wrong-oracle control could not locate its single literal expectation")
+    wrong_main.write_text(wrong_text.replace(expected_literal, wrong_literal, 1), encoding="utf-8")
+    try:
+        check.configure_and_run_consumer(
+            wrong_source, fixture, prefix, work_dir / "wrong-oracle-run", "wrong-oracle",
+            video_fixture, input_fixture, av_fixture, source_override=wrong_source,
+            selected_target="colecoloco_consumer")
+    except check.CheckFailure as error:
+        if "RAM $6080 expected $36, got $37" not in str(error):
+            raise check.CheckFailure("wrong-oracle control failed for an unrelated cause") from error
+    else:
+        raise check.CheckFailure("wrong-oracle control unexpectedly passed the semantic RAM comparison")
+    records.append({"id": "control.wrong_oracle", "status": "passed",
+                    "failure": "semantic RAM comparison rejected $36; observed $37"})
+
+    missing_source = work_dir / "missing-output-source"
+    _copy_consumer(consumer_source, missing_source)
+    missing_main = missing_source / "main.c"
+    missing_text = missing_main.read_text(encoding="utf-8")
+    success_line = ('    puts("installed consumer: passed synthetic reset, literal RAM oracle, '
+                    'exact budget and HALT continuation");')
+    if missing_text.count(success_line) != 1:
+        raise check.CheckFailure("missing-output control could not locate its success record")
+    missing_main.write_text(
+        missing_text.replace(success_line, "    /* intentional omission for the fault control */", 1),
+        encoding="utf-8")
+    try:
+        check.configure_and_run_consumer(
+            missing_source, fixture, prefix, work_dir / "missing-output-run", "missing-output",
+            video_fixture, input_fixture, av_fixture, source_override=missing_source,
+            selected_target="colecoloco_consumer")
+    except check.CheckFailure as error:
+        if str(error) != "installed consumer omitted semantic success output for missing-output run":
+            raise check.CheckFailure("missing-output control failed for an unrelated cause") from error
+    else:
+        raise check.CheckFailure("missing-output control unexpectedly accepted absent success output")
+    records.append({"id": "control.missing_output", "status": "passed",
+                    "failure": "required installed-consumer success output was absent"})
+
+    wrong_pixel_source = work_dir / "wrong-pixel-source"
+    _copy_consumer(consumer_source, wrong_pixel_source)
+    wrong_video = wrong_pixel_source / "video.c"
+    wrong_text = wrong_video.read_text(encoding="utf-8")
+    expected_pixel = "const uint8_t expected = (x % 8u) < 4u ? UINT8_C(2) : UINT8_C(4);"
+    wrong_pixel = "const uint8_t expected = (x % 8u) < 4u ? UINT8_C(3) : UINT8_C(4);"
+    if wrong_text.count(expected_pixel) != 1:
+        raise check.CheckFailure("wrong-pixel control could not locate its single literal expectation")
+    wrong_video.write_text(wrong_text.replace(expected_pixel, wrong_pixel, 1), encoding="utf-8")
+    try:
+        check.configure_and_run_consumer(
+            wrong_pixel_source, fixture, prefix, work_dir / "wrong-pixel-run",
+            "wrong-pixel", video_fixture, input_fixture, av_fixture,
+            source_override=wrong_pixel_source, selected_target="colecoloco_video_consumer")
+    except check.CheckFailure as error:
+        if "video pixel (0,0) expected 3 got 2" not in str(error):
+            raise check.CheckFailure("wrong-pixel control failed for an unrelated cause") from error
+    else:
+        raise check.CheckFailure("wrong-pixel control unexpectedly passed the literal pixel oracle")
+    records.append({"id": "control.wrong_pixel", "status": "passed",
+                    "failure": "literal pixel comparison rejected expected 3; observed 2 at (0,0)"})
+
+    missing_frame_source = work_dir / "missing-frame-source"
+    _copy_consumer(consumer_source, missing_frame_source)
+    missing_video = missing_frame_source / "video.c"
+    missing_text = missing_video.read_text(encoding="utf-8")
+    not_ready_check = "    if (status != CV_STATUS_VIDEO_NOT_READY) {"
+    before_field_check = (
+        '    if ((strcmp(when, "at tick 59735") == 0\n'
+        '             ? status != CV_STATUS_OK\n'
+        '             : status != CV_STATUS_VIDEO_NOT_READY)) {'
+    )
+    if missing_text.count(not_ready_check) != 1:
+        raise check.CheckFailure("missing-frame control could not locate its single readiness assertion")
+    missing_video.write_text(missing_text.replace(not_ready_check, before_field_check, 1),
+                             encoding="utf-8")
+    try:
+        check.configure_and_run_consumer(
+            missing_frame_source, fixture, prefix, work_dir / "missing-frame-run",
+            "missing-frame", video_fixture, input_fixture, av_fixture,
+            source_override=missing_frame_source, selected_target="colecoloco_video_consumer")
+    except check.CheckFailure as error:
+        failure = str(error)
+        if "frame must be unavailable at tick 59735" not in failure or "VIDEO_NOT_READY" not in failure:
+            raise check.CheckFailure("missing-frame control failed for an unrelated cause") from error
+    else:
+        raise check.CheckFailure("missing-frame control unexpectedly accepted an incomplete field")
+    records.append({"id": "control.missing_frame", "status": "passed",
+                    "failure": "tick 59735 readiness assertion rejected VIDEO_NOT_READY"})
+
+    wrong_input_source = work_dir / "wrong-input-source"
+    _copy_consumer(consumer_source, wrong_input_source)
+    wrong_input = wrong_input_source / "input.c"
+    wrong_input_text = wrong_input.read_text(encoding="utf-8")
+    expected_input = "        0x7E, 0x7C, 0x7D, 0x79, 0x7B, 0x73, 0x77, 0x76"
+    wrong_input_expected = "        0x7F, 0x7C, 0x7D, 0x79, 0x7B, 0x73, 0x77, 0x76"
+    if wrong_input_text.count(expected_input) != 1:
+        raise check.CheckFailure("wrong-input control could not locate its single P1 joystick expectation")
+    wrong_input.write_text(wrong_input_text.replace(expected_input, wrong_input_expected, 1),
+                           encoding="utf-8")
+    try:
+        check.configure_and_run_consumer(
+            wrong_input_source, fixture, prefix, work_dir / "wrong-input-run",
+            "wrong-input", video_fixture, input_fixture, av_fixture,
+            source_override=wrong_input_source, selected_target="colecoloco_input_consumer")
+    except check.CheckFailure as error:
+        if "INPUT_SCAN port=P1 mode=joystick expected=7F actual=7E" not in str(error):
+            raise check.CheckFailure("wrong-input control failed for an unrelated cause") from error
+    else:
+        raise check.CheckFailure("wrong-input control unexpectedly accepted a wrong raw scan byte")
+    records.append({"id": "control.wrong_input", "status": "passed",
+                    "failure": "P1 joystick expected 7F but the guest produced 7E"})
+
+    missing_input_source = work_dir / "missing-input-source"
+    _copy_consumer(consumer_source, missing_input_source)
+    missing_input = missing_input_source / "input.c"
+    missing_input_text = missing_input.read_text(encoding="utf-8")
+    proof_line = '    puts("INPUT_PROOF two-port-scans-and-pixels:passed");'
+    if missing_input_text.count(proof_line) != 1:
+        raise check.CheckFailure("missing-input control could not locate the single input proof line")
+    missing_input.write_text(
+        missing_input_text.replace(proof_line, "    /* intentional proof omission control */", 1),
+        encoding="utf-8")
+    try:
+        check.configure_and_run_consumer(
+            missing_input_source, fixture, prefix, work_dir / "missing-input-run",
+            "missing-input", video_fixture, input_fixture, av_fixture,
+            source_override=missing_input_source, selected_target="colecoloco_input_consumer")
+    except check.CheckFailure as error:
+        if str(error) != "installed input consumer omitted semantic proof for missing-input run":
+            raise check.CheckFailure("missing-input control failed for an unrelated cause") from error
+    else:
+        raise check.CheckFailure("missing-input control unexpectedly accepted missing proof")
+    records.append({"id": "control.missing_input", "status": "passed",
+                    "failure": "input proof was absent after valid structured results"})
+
+    wrong_audio_source = work_dir / "wrong-audio-source"
+    _copy_consumer(consumer_source, wrong_audio_source)
+    wrong_audio = wrong_audio_source / "av.c"
+    wrong_audio_text = wrong_audio.read_text(encoding="utf-8")
+    expected_audio_literal = (
+        "static const int16_t AV_LITERAL_TONE_SAMPLE_TICK_224 = -4096;")
+    wrong_audio_literal = (
+        "static const int16_t AV_LITERAL_TONE_SAMPLE_TICK_224 = -4095;")
+    if wrong_audio_text.count(expected_audio_literal) != 1:
+        raise check.CheckFailure(
+            "wrong-audio control could not locate its single literal sample expectation")
+    wrong_audio.write_text(
+        wrong_audio_text.replace(expected_audio_literal, wrong_audio_literal, 1),
+        encoding="utf-8")
+    try:
+        check.configure_and_run_consumer(
+            wrong_audio_source, fixture, prefix, work_dir / "wrong-audio-run",
+            "wrong-audio", video_fixture, input_fixture, av_fixture,
+            source_override=wrong_audio_source, selected_target="colecoloco_av_consumer")
+    except check.CheckFailure as error:
+        expected_failure = (
+            "AUDIO_SAMPLE tone sample=2 tick=224 expected=-4095 actual=-4096")
+        if expected_failure not in str(error):
+            raise check.CheckFailure(
+                "wrong-audio control failed for an unrelated cause") from error
+    else:
+        raise check.CheckFailure(
+            "wrong-audio control unexpectedly accepted an incorrect literal sample")
+    records.append({"id": "control.wrong_audio", "status": "passed",
+                    "failure": "literal PCM comparison rejected -4095; observed -4096 at tick 224"})
+
+    missing_audio_source = work_dir / "missing-audio-source"
+    _copy_consumer(consumer_source, missing_audio_source)
+    missing_audio = missing_audio_source / "av.c"
+    missing_audio_text = missing_audio.read_text(encoding="utf-8")
+    audio_proof_line = '    puts("AUDIO_PROOF coordinated-av-and-replay:passed");'
+    if missing_audio_text.count(audio_proof_line) != 1:
+        raise check.CheckFailure(
+            "missing-audio control could not locate its single audio/replay proof line")
+    missing_audio.write_text(
+        missing_audio_text.replace(
+            audio_proof_line, "    /* intentional audio/replay proof omission control */", 1),
+        encoding="utf-8")
+    try:
+        check.configure_and_run_consumer(
+            missing_audio_source, fixture, prefix, work_dir / "missing-audio-run",
+            "missing-audio", video_fixture, input_fixture, av_fixture,
+            source_override=missing_audio_source, selected_target="colecoloco_av_consumer")
+    except check.CheckFailure as error:
+        expected_failure = (
+            "installed A/V consumer omitted audio/replay proof for missing-audio run")
+        if str(error) != expected_failure:
+            raise check.CheckFailure(
+                "missing-audio control failed for an unrelated cause") from error
+    else:
+        raise check.CheckFailure(
+            "missing-audio control unexpectedly accepted an absent audio/replay proof")
+    records.append({"id": "control.missing_audio", "status": "passed",
+                    "failure": "required audio/replay proof was absent after valid results"})
+
+    wrong_boot_source = work_dir / "wrong-boot-oracle-source"
+    _copy_consumer(consumer_source, wrong_boot_source)
+    wrong_boot = wrong_boot_source / "boot.c"
+    wrong_boot_text = wrong_boot.read_text(encoding="utf-8")
+    expected_entry = (
+        "!check_guest_literals(machine_a, UINT8_C(0xA1), UINT8_C(1), UINT8_C(0x31)) ||")
+    wrong_entry = (
+        "!check_guest_literals(machine_a, UINT8_C(0xA1), UINT8_C(1), UINT8_C(0x62)) ||")
+    if wrong_boot_text.count(expected_entry) < 1:
+        raise check.CheckFailure("wrong-boot-oracle control could not locate the first literal header-entry assertion")
+    wrong_boot.write_text(wrong_boot_text.replace(expected_entry, wrong_entry, 1), encoding="utf-8")
+    try:
+        check.configure_and_run_consumer(
+            wrong_boot_source, fixture, prefix, work_dir / "wrong-boot-oracle-run",
+            "wrong-boot-oracle", video_fixture, input_fixture, av_fixture,
+            source_override=wrong_boot_source, selected_target="colecoloco_boot_consumer")
+    except check.CheckFailure as error:
+        if "RAM $6002 expected $62, got $31" not in str(error):
+            raise check.CheckFailure("wrong-boot-oracle control failed for an unrelated cause") from error
+    else:
+        raise check.CheckFailure("wrong-boot-oracle control accepted the wrong firmware/entry pair")
+    records.append({"id": "control.wrong_boot_oracle", "status": "passed",
+                    "failure": "wrong $8120 entry oracle rejected firmware A's $31 marker"})
+
+    missing_boot_source = work_dir / "missing-boot-output-source"
+    _copy_consumer(consumer_source, missing_boot_source)
+    missing_boot = missing_boot_source / "boot.c"
+    missing_boot_text = missing_boot.read_text(encoding="utf-8")
+    required_boot_line = '    puts("BOOT_RESULT bad_pointer:passed");'
+    if missing_boot_text.count(required_boot_line) != 1:
+        raise check.CheckFailure("missing-boot-output control could not locate its required pointer result")
+    missing_boot.write_text(
+        missing_boot_text.replace(
+            required_boot_line, "    /* intentional boot output omission control */", 1),
+        encoding="utf-8")
+    try:
+        check.configure_and_run_consumer(
+            missing_boot_source, fixture, prefix, work_dir / "missing-boot-output-run",
+            "missing-boot-output", video_fixture, input_fixture, av_fixture,
+            source_override=missing_boot_source, selected_target="colecoloco_boot_consumer")
+    except check.CheckFailure as error:
+        if "installed boot consumer output did not match its closed literal proof" not in str(error):
+            raise check.CheckFailure("missing-boot-output control failed for an unrelated cause") from error
+    else:
+        raise check.CheckFailure("missing-boot-output control accepted a missing required result")
+    records.append({"id": "control.missing_boot_output", "status": "passed",
+                    "failure": "strict installed boot inventory rejected the omitted bad-pointer result"})
+
+    wrong_extent_source = work_dir / "cartridge-wrong-extent-source"
+    _copy_consumer(consumer_source, wrong_extent_source)
+    wrong_extent_main = wrong_extent_source / "main.c"
+    wrong_extent_text = wrong_extent_main.read_text(encoding="utf-8")
+    expected_extent = "const uint8_t expected = UINT8_C(0xFF);"
+    mutated_extent = "const uint8_t expected = UINT8_C(0x00);"
+    if wrong_extent_text.count(expected_extent) != 1:
+        raise check.CheckFailure(
+            "cartridge-wrong-extent control could not locate its single expected-extent literal")
+    wrong_extent_main.write_text(
+        wrong_extent_text.replace(expected_extent, mutated_extent, 1), encoding="utf-8")
+    try:
+        check.configure_and_run_consumer(
+            wrong_extent_source, fixture, prefix, work_dir / "cartridge-wrong-extent-run",
+            "cartridge-wrong-extent", video_fixture, input_fixture, av_fixture,
+            source_override=wrong_extent_source, selected_target="colecoloco_consumer")
+    except check.CheckFailure as error:
+        if "cartridge extent $A000 expected $00, got $FF" not in str(error):
+            raise check.CheckFailure(
+                "cartridge-wrong-extent control failed for an unrelated cause") from error
+    else:
+        raise check.CheckFailure(
+            "cartridge-wrong-extent control unexpectedly accepted a wrong above-extent byte")
+    records.append({"id": "control.cartridge_wrong_extent", "status": "passed",
+                    "failure": "mutated above-extent expectation rejected $00; observed $FF"})
+
+    wrong_size_source = work_dir / "cartridge-wrong-size-source"
+    _copy_consumer(consumer_source, wrong_size_source)
+    wrong_size_main = wrong_size_source / "main.c"
+    wrong_size_text = wrong_size_main.read_text(encoding="utf-8")
+    expected_size = "const uint32_t expected_size = UINT32_C(16384);"
+    mutated_size = "const uint32_t expected_size = UINT32_C(16385);"
+    if wrong_size_text.count(expected_size) != 1:
+        raise check.CheckFailure(
+            "cartridge-wrong-size control could not locate its single expected-size literal")
+    wrong_size_main.write_text(
+        wrong_size_text.replace(expected_size, mutated_size, 1), encoding="utf-8")
+    try:
+        check.configure_and_run_consumer(
+            wrong_size_source, fixture, prefix, work_dir / "cartridge-wrong-size-run",
+            "cartridge-wrong-size", video_fixture, input_fixture, av_fixture,
+            source_override=wrong_size_source, selected_target="colecoloco_consumer")
+    except check.CheckFailure as error:
+        if "cartridge size expected 16385, got 16384" not in str(error):
+            raise check.CheckFailure(
+                "cartridge-wrong-size control failed for an unrelated cause") from error
+    else:
+        raise check.CheckFailure(
+            "cartridge-wrong-size control unexpectedly accepted a wrong profile size")
+    records.append({"id": "control.cartridge_wrong_size", "status": "passed",
+                    "failure": "mutated 16 KiB profile size expectation rejected 16385; observed 16384"})
+
+    game_mutations = (
+        ("wrong-state", "control.game_wrong_state", "game.c",
+         "if (state->mode == 0u && new_fire != 0u) {\n        state->mode = 1;\n        state->x = 1;",
+         "if (state->mode == 0u && new_fire != 0u) {\n        state->mode = 1;\n        state->x = 2;",
+         "game RAM $6101 expected 2 got 1"),
+        ("wrong-input", "control.game_wrong_input", "game.c",
+         "inputs.ports[0].directions = symbol->directions;",
+         "inputs.ports[0].directions = (symbol->directions & CV_DIRECTION_EAST) != 0u ?\n"
+         "        (uint8_t)((symbol->directions & (uint8_t)~CV_DIRECTION_EAST) | CV_DIRECTION_WEST) :\n"
+         "        symbol->directions;",
+         "game input timeline mismatch scenario=hold_release"),
+        ("wrong-pixel", "control.game_wrong_pixel", "game.c",
+         "if (mode != 0u && column == 10u + player_x && row == 6u + player_y) return 16;\n    return 0;",
+         "if (mode != 0u && column == 10u + player_x && row == 6u + player_y) return 16;\n    return 8;",
+         "game pixel (0,0) expected 15 got 1"),
+        ("wrong-audio", "control.game_wrong_audio", "game.c",
+         "if (state->score == 0u) return 258;", "if (state->score == 0u) return 259;",
+         "for gain 259"),
+        ("missing-proof", "control.game_missing_proof", "game.c",
+         'puts("GAME_PROOF independent-state-pixels-audio:passed");',
+         'puts("GAME_PROOF omitted");',
+         "installed game consumer output did not match its closed literal proof"),
+    )
+    for name, evidence_id, filename, original, mutated, expected_failure in game_mutations:
+        mutant_source = work_dir / f"game-{name}-source"
+        _copy_consumer(consumer_source, mutant_source)
+        mutant_path = mutant_source / filename
+        source_text = mutant_path.read_text(encoding="utf-8")
+        if source_text.count(original) != 1:
+            raise check.CheckFailure(
+                f"game {name} control could not locate its single independent expectation or proof")
+        mutant_path.write_text(source_text.replace(original, mutated, 1), encoding="utf-8")
+        try:
+            check.configure_and_run_consumer(
+                mutant_source, fixture, prefix, work_dir / f"game-{name}-run", f"game-{name}",
+                source_override=mutant_source, selected_target="colecoloco_game_consumer")
+        except check.CheckFailure as error:
+            if expected_failure not in str(error):
+                raise check.CheckFailure(
+                    f"game {name} control failed during setup or for an unrelated cause") from error
+        else:
+            raise check.CheckFailure(f"game {name} control unexpectedly passed")
+        records.append({"id": evidence_id, "status": "passed",
+                        "failure": f"installed game consumer rejected {name} mutation"})
+    return records
+
+
+def run_consumer_controls(args: argparse.Namespace) -> int:
+    if (args.install_prefix is None or args.fixture is None or args.video_fixture is None or
+            args.input_fixture is None or args.av_fixture is None or
+            args.consumer_source is None or args.work_dir is None):
+        raise check.CheckFailure("consumer controls need package, fixture, source and work paths")
+    records = consumer_fault_controls(args.install_prefix, args.fixture, args.video_fixture,
+                                      args.input_fixture, args.av_fixture,
+                                      args.consumer_source, args.work_dir)
+    check.validate_evidence_records(records, (
+        "control.wrong_oracle", "control.missing_output",
+        "control.wrong_pixel", "control.missing_frame",
+        "control.wrong_input", "control.missing_input",
+        "control.wrong_audio", "control.missing_audio",
+        "control.wrong_boot_oracle", "control.missing_boot_output",
+        "control.game_wrong_state", "control.game_wrong_input",
+        "control.game_wrong_pixel", "control.game_wrong_audio",
+        "control.game_missing_proof",
+        "control.cartridge_wrong_extent", "control.cartridge_wrong_size"))
+    for record in records:
+        print(f"EVIDENCE {record['id']}:passed")
+    return 0
+
+
+def run_game_contract_probe() -> int:
+    """Wrap the focused installed-style C guest assertion in a parseable unittest result."""
+    class GameContractProbe(unittest.TestCase):
+        def test_header_boot_title_start_move(self) -> None:
+            executable = ROOT / "build/test_game"
+            if sys.platform == "win32":
+                executable = ROOT / "build/Debug/test_game.exe"
+            fixture_dir = ROOT / "build/generated/fixtures"
+            result = subprocess.run(
+                [str(executable), str(fixture_dir)], cwd=ROOT, text=True,
+                capture_output=True, timeout=20, check=False)
+            self.assertEqual(result.returncode, 0,
+                             msg=(result.stdout + result.stderr).strip())
+
+        def test_installed_replay_proof_requires_whole_indexed_streams(self) -> None:
+            result = subprocess.run(
+                ["ctest", "--test-dir", str(ROOT / "build"), "-R",
+                 "^installed.tracer$", "--output-on-failure"],
+                cwd=ROOT, text=True, capture_output=True, timeout=180, check=False)
+            self.assertEqual(result.returncode, 0,
+                             msg=(result.stdout + result.stderr).strip())
+
+    suite = unittest.TestSuite([
+        GameContractProbe("test_installed_replay_proof_requires_whole_indexed_streams")
+    ])
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    return 0 if result.wasSuccessful() else 1
+
+
+class ConsumerFaultTargetControls(unittest.TestCase):
+    def test_fault_controls_select_only_the_mutated_diagnostic_target(self) -> None:
+        expected = {
+            "wrong-oracle": ("RAM $6080 expected $36, got $37", "colecoloco_consumer"),
+            "missing-output": (
+                "installed consumer omitted semantic success output for missing-output run",
+                "colecoloco_consumer",
+            ),
+            "wrong-pixel": ("video pixel (0,0) expected 3 got 2", "colecoloco_video_consumer"),
+            "missing-frame": (
+                "frame must be unavailable at tick 59735 VIDEO_NOT_READY",
+                "colecoloco_video_consumer",
+            ),
+            "wrong-input": (
+                "INPUT_SCAN port=P1 mode=joystick expected=7F actual=7E",
+                "colecoloco_input_consumer",
+            ),
+            "missing-input": (
+                "installed input consumer omitted semantic proof for missing-input run",
+                "colecoloco_input_consumer",
+            ),
+            "wrong-audio": (
+                "AUDIO_SAMPLE tone sample=2 tick=224 expected=-4095 actual=-4096",
+                "colecoloco_av_consumer",
+            ),
+            "missing-audio": (
+                "installed A/V consumer omitted audio/replay proof for missing-audio run",
+                "colecoloco_av_consumer",
+            ),
+            "wrong-boot-oracle": (
+                "RAM $6002 expected $62, got $31",
+                "colecoloco_boot_consumer",
+            ),
+            "missing-boot-output": (
+                "installed boot consumer output did not match its closed literal proof",
+                "colecoloco_boot_consumer",
+            ),
+            "cartridge-wrong-extent": (
+                "cartridge extent $A000 expected $00, got $FF",
+                "colecoloco_consumer",
+            ),
+            "cartridge-wrong-size": (
+                "cartridge size expected 16385, got 16384",
+                "colecoloco_consumer",
+            ),
+            "game-wrong-state": (
+                "game RAM $6101 expected 2 got 1", "colecoloco_game_consumer"),
+            "game-wrong-input": (
+                "game input timeline mismatch scenario=hold_release", "colecoloco_game_consumer"),
+            "game-wrong-pixel": (
+                "game pixel (0,0) expected 15 got 1", "colecoloco_game_consumer"),
+            "game-wrong-audio": ("for gain 259", "colecoloco_game_consumer"),
+            "game-missing-proof": (
+                "installed game consumer output did not match its closed literal proof",
+                "colecoloco_game_consumer"),
+        }
+        calls: list[tuple[str, object]] = []
+
+        def fail_with_intended_cause(*args: object, **kwargs: object) -> None:
+            label = args[4]
+            calls.append((label, kwargs.get("selected_target")))
+            raise check.CheckFailure(expected[label][0])
+
+        with tempfile.TemporaryDirectory(prefix="colecoloco-target-controls-") as temp_name:
+            root = Path(temp_name)
+            prefix = root / "prefix"
+            prefix.mkdir()
+            fixture = root / "fixture.bin"
+            video_fixture = root / "video.bin"
+            input_fixture = root / "input.bin"
+            av_fixture = root / "av.bin"
+            with mock.patch.object(
+                check, "configure_and_run_consumer", side_effect=fail_with_intended_cause
+            ):
+                records = consumer_fault_controls(
+                    prefix, fixture, video_fixture, input_fixture, av_fixture,
+                    ROOT / "tests/consumer", root / "controls",
+                )
+
+        self.assertEqual(len(records), 17)
+        self.assertEqual(
+            calls,
+            [(label, expected[label][1]) for label in expected],
+            "each mutation must request only the executable whose source it changes",
+        )
+
+
+class InstalledConsumerSelectionControls(unittest.TestCase):
+    def _package(self, root: Path) -> tuple[Path, Path]:
+        prefix = root / "prefix"
+        data_dir = prefix / "share/colecoloco/diagnostic"
+        config = prefix / "lib/cmake/ColecoLoco/ColecoLocoConfig.cmake"
+        data_dir.mkdir(parents=True)
+        config.parent.mkdir(parents=True)
+        config.write_text("", encoding="utf-8")
+        for name in check.DIAGNOSTIC_IMAGES:
+            (data_dir / name).write_bytes(b"fixture")
+        return prefix, data_dir
+
+    @staticmethod
+    def _outputs() -> dict[str, str]:
+        game_replays = "".join(
+            f"GAME_REPLAY scenario={scenario} schedule={schedule} ticks={ticks} "
+            f"frames={frames} samples={samples} blocks={blocks} "
+            f"empty_blocks={empty}:passed\n"
+            for scenario, schedule, ticks, frames, samples, blocks, empty
+            in check.GAME_REPLAY_RESULT_METADATA)
+        game_scenarios = "".join(
+            f"GAME_SCENARIO name={name} script={script} epochs={epochs} ticks={ticks} "
+            f"frames={frames} samples={samples}:passed\n"
+            for name, script, epochs, ticks, frames, samples
+            in check.GAME_SCENARIO_RESULT_METADATA)
+        return {
+            "colecoloco_consumer": (
+                "CARTRIDGE_RESULT sizes=4 admitted=8192,16384,24576,32768 "
+                "refused=12288 capability_bits=5,6,7,8\n"
+                + check.CONSUMER_SUCCESS + "\n" + check.CONSUMER_LIFECYCLE_SUCCESS + "\n"
+            ),
+            "colecoloco_video_consumer": (
+                "VIDEO_RESULT frame_number=2 completed_at_tick=119472 nmi_count=2 pixel_bytes=49152\n"
+                + check.VIDEO_CONSUMER_SUCCESS + "\n"
+                + "VIDEO_MODES_RESULT sprite_status_first=100 sprite_status_second=4 "
+                "sprite_row=32 graphics_ii_rows=6\n"
+                + check.VIDEO_MODES_PROOF + "\n"
+            ),
+            "colecoloco_input_consumer": (
+                "INPUT_RESULT controls=44 press=44 hold=44 release=44 paired=2 "
+                "setter_contracts=1 pixel_bytes=49152 guest_ticks=15432983\n"
+                + check.INPUT_CONSUMER_SUCCESS + "\n"
+            ),
+            "colecoloco_av_consumer": (
+                "AV_RESULT samples=1602 frame=2 guest_ticks=119472 scans=2 nmi=2 pixel_bytes=49152\n"
+                + check.AV_CONSUMER_SUCCESS + "\n"
+                + "AUDIO_RESULT rate=48000 format=1 replay_runs=5 samples_per_run=6408 "
+                "final_tick=477888 frame=8 nmi=8 literal_cases=5 public_contracts=1 "
+                "guest_ticks=2816580 corpus_bytes=171360\n"
+                + check.AV_AUDIO_SUCCESS + "\n"
+            ),
+            "colecoloco_boot_consumer": (
+                "BOOT_PROOF normal-firmware:passed\n"
+                + "".join(f"BOOT_RESULT {name}:passed\n" for name in check.BOOT_RESULT_NAMES)
+                + "".join(f"BOOT_TICKS {name}:8192\n" for name in check.BOOT_TICK_CASES)
+            ),
+            "colecoloco_game_consumer": (
+                game_scenarios
+                + game_replays
+                + "GAME_COUNTER_ROLLOVER seed=fffc field2=fffe field3=ffff field4=0000 title_fields=4 final=0000:passed\n"
+                + check.GAME_PROOF + "\n"
+                + "GAME_RESULT scenarios=21 initial_fields=4 epochs=232 guest_ticks=32735328 "
+                + "frames=253 samples=438954 pixel_bytes=49152 groups="
+                + ",".join(check.GAME_RESULT_NAMES) + "\n"
+                + "EVIDENCE game.contract:passed\n"
+            ),
+        }
+
+    def _run_fake_consumer(self, root: Path, selected_target: str | None) -> tuple[list[list[str]], list[str]]:
+        prefix, data_dir = self._package(root)
+        commands: list[list[str]] = []
+        launched: list[str] = []
+        outputs = self._outputs()
+
+        def fake_run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            commands.append(command)
+            if command[:2] == ["cmake", "--build"]:
+                build = Path(command[2])
+                targets = [command[-1]] if "--target" in command else list(outputs)
+                build.mkdir(parents=True, exist_ok=True)
+                for target in targets:
+                    (build / target).write_text("", encoding="utf-8")
+                return subprocess.CompletedProcess(command, 0, "", "")
+            if command[0] == "cmake":
+                return subprocess.CompletedProcess(command, 0, "", "")
+            target = Path(command[0]).name
+            launched.append(target)
+            return subprocess.CompletedProcess(command, 0, outputs[target], "")
+
+        with mock.patch.object(check, "run", side_effect=fake_run), \
+             mock.patch.object(check, "discover_diagnostic_dir", return_value=data_dir):
+            check.configure_and_run_consumer(
+                ROOT / "tests/consumer", root / "fixture.bin", prefix,
+                root / "consumer-run", "selection-control", source_override=ROOT / "tests/consumer",
+                selected_target=selected_target,
+            )
+        return commands, launched
+
+    def test_selected_target_builds_and_launches_only_it(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-selected-consumer-") as temp_name:
+            commands, launched = self._run_fake_consumer(
+                Path(temp_name), "colecoloco_video_consumer")
+        build = next(command for command in commands if command[:2] == ["cmake", "--build"])
+        self.assertEqual(build[-2:], ["--target", "colecoloco_video_consumer"])
+        self.assertEqual(launched, ["colecoloco_video_consumer"])
+
+    def test_default_positive_builds_and_launches_all_six(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-all-consumers-") as temp_name:
+            commands, launched = self._run_fake_consumer(Path(temp_name), None)
+        build = next(command for command in commands if command[:2] == ["cmake", "--build"])
+        self.assertEqual(build, ["cmake", "--build", str(Path(temp_name) / "consumer-run/consumer-build")])
+        self.assertEqual(launched, [target for target, _, _ in check.CONSUMER_TARGETS])
+
+    def test_unknown_target_refuses_before_discovery_or_commands(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-unknown-consumer-") as temp_name:
+            root = Path(temp_name)
+            with mock.patch.object(check, "run") as run_command, \
+                 mock.patch.object(check, "discover_diagnostic_dir") as discover:
+                with self.assertRaisesRegex(check.CheckFailure, "unknown installed diagnostic target"):
+                    check.configure_and_run_consumer(
+                        ROOT / "tests/consumer", root / "fixture.bin", root / "prefix",
+                        root / "consumer-run", "unknown-target", selected_target="colecoloco_benchmark")
+            run_command.assert_not_called()
+            discover.assert_not_called()
+
+
+class SanitizerControls(unittest.TestCase):
+    def test_missing_audio_sanitizer_instrumentation_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-instrumentation-control-") as temp_name:
+            build_dir = Path(temp_name)
+            (build_dir / "CMakeCache.txt").write_text(
+                "CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n", encoding="utf-8")
+            sources = (ROOT / "src/psg.c", ROOT / "src/core.c", ROOT / "tests/test_api.c",
+                       ROOT / "tests/consumer/boot.c", ROOT / "tests/consumer/game.c",
+                       ROOT / "tests/test_psg.c",
+                       ROOT / "tests/test_replay.c",
+                       ROOT / "tests/test_state.c", ROOT / "tests/state_support.c",
+                       ROOT / "tests/test_vdp_work.c", ROOT / "tests/test_cartridge.c")
+            entries = [
+                {"file": str(source), "command": f"cc -fsanitize=address -c {source}"}
+                for source in sources
+            ]
+            (build_dir / "compile_commands.json").write_text(
+                json.dumps(entries), encoding="utf-8")
+            for target in ("test_api", "test_boot", "test_game", "test_psg", "test_replay",
+                           "test_state", "test_vdp_work", "test_cartridge"):
+                target_dir = build_dir / "CMakeFiles" / f"{target}.dir"
+                target_dir.mkdir(parents=True)
+                (target_dir / "link.txt").write_text(
+                    f"cc -fsanitize=address -o {target}\n", encoding="utf-8")
+
+            instrumentation = check.validate_sanitizer_instrumentation(
+                build_dir, "address")
+            self.assertEqual(instrumentation["linked_contracts"], {
+                "test_api": "instrumented", "test_boot": "instrumented",
+                "test_game": "instrumented",
+                "test_psg": "instrumented", "test_replay": "instrumented",
+                "test_state": "instrumented", "test_vdp_work": "instrumented",
+                "test_cartridge": "instrumented"})
+
+            entries[0]["command"] = f"cc -c {sources[0]}"
+            (build_dir / "compile_commands.json").write_text(
+                json.dumps(entries), encoding="utf-8")
+            with self.assertRaisesRegex(check.CheckFailure, "src/psg.c"):
+                check.validate_sanitizer_instrumentation(build_dir, "address")
+            entries[0]["command"] = f"cc -fsanitize=address -c {sources[0]}"
+            (build_dir / "compile_commands.json").write_text(
+                json.dumps(entries), encoding="utf-8")
+            replay_link = build_dir / "CMakeFiles/test_replay.dir/link.txt"
+            replay_link.write_text("cc -o test_replay\n", encoding="utf-8")
+            with self.assertRaisesRegex(check.CheckFailure, "test_replay link"):
+                check.validate_sanitizer_instrumentation(build_dir, "address")
+
+    def test_missing_game_sanitizer_instrumentation_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-game-instrumentation-control-") as temp_name:
+            build_dir = Path(temp_name)
+            (build_dir / "CMakeCache.txt").write_text(
+                "CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n", encoding="utf-8")
+            sources = (
+                ROOT / "src/psg.c", ROOT / "src/core.c", ROOT / "tests/test_api.c",
+                ROOT / "tests/consumer/boot.c", ROOT / "tests/consumer/game.c",
+                ROOT / "tests/test_psg.c", ROOT / "tests/test_replay.c",
+                ROOT / "tests/test_state.c", ROOT / "tests/state_support.c",
+                ROOT / "tests/test_vdp_work.c", ROOT / "tests/test_cartridge.c",
+            )
+            entries = [
+                {"file": str(source), "command": f"cc -fsanitize=undefined -c {source}"}
+                for source in sources
+            ]
+            (build_dir / "compile_commands.json").write_text(
+                json.dumps(entries), encoding="utf-8")
+            for target in ("test_api", "test_boot", "test_game", "test_psg", "test_replay",
+                           "test_state", "test_vdp_work", "test_cartridge"):
+                target_dir = build_dir / "CMakeFiles" / f"{target}.dir"
+                target_dir.mkdir(parents=True)
+                (target_dir / "link.txt").write_text(
+                    f"cc -fsanitize=undefined -o {target}\n", encoding="utf-8")
+
+            game_source_index = sources.index(ROOT / "tests/consumer/game.c")
+            entries[game_source_index]["command"] = f"cc -c {sources[game_source_index]}"
+            (build_dir / "compile_commands.json").write_text(
+                json.dumps(entries), encoding="utf-8")
+            with self.assertRaisesRegex(check.CheckFailure, "tests/consumer/game.c"):
+                check.validate_sanitizer_instrumentation(build_dir, "undefined")
+
+            entries[game_source_index]["command"] = (
+                f"cc -fsanitize=undefined -c {sources[game_source_index]}")
+            (build_dir / "compile_commands.json").write_text(
+                json.dumps(entries), encoding="utf-8")
+            (build_dir / "CMakeFiles/test_game.dir/link.txt").write_text(
+                "cc -o test_game\n", encoding="utf-8")
+            with self.assertRaisesRegex(check.CheckFailure, "test_game link"):
+                check.validate_sanitizer_instrumentation(build_dir, "undefined")
+
+            junit = build_dir / "ctest.xml"
+            required_without_game = [
+                name for name in check.SANITIZER_CTEST_NAMES if name != "game.contract"
+            ]
+            junit.write_text(
+                "<testsuites><testsuite>" + "".join(
+                    f'<testcase name="{name}" />' for name in required_without_game
+                ) + "</testsuite></testsuites>", encoding="utf-8")
+            result = subprocess.CompletedProcess(args=["ctest"], returncode=0, stdout="", stderr="")
+            with self.assertRaisesRegex(check.CheckFailure, "did not execute all required contracts"):
+                check.validate_sanitizer_ctest_report(
+                    result, junit, "COLECO_ENABLE_UBSAN")
+
+    def test_recoverable_ubsan_diagnostic_in_successful_ctest_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-ubsan-junit-control-") as temp_name:
+            junit = Path(temp_name) / "ctest.xml"
+            successful_result = subprocess.CompletedProcess(
+                args=["ctest"], returncode=0, stdout="", stderr="")
+            for location in ("stdout", "junit"):
+                with self.subTest(location=location):
+                    output = "runtime error: signed integer overflow: injected diagnostic"
+                    junit.write_text(
+                        "<testsuites><testsuite>"
+                        '<testcase name="api.contract"><system-err>'
+                        f"{output if location == 'junit' else ''}"
+                        "</system-err></testcase>"
+                        '<testcase name="boot.contract" />'
+                        '<testcase name="game.contract" />'
+                        '<testcase name="bus.contract" />'
+                        '<testcase name="vdp.contract" />'
+                        '<testcase name="input.contract" />'
+                        '<testcase name="psg.contract" />'
+                        '<testcase name="replay.contract" />'
+                        '<testcase name="state.contract" />'
+                        '<testcase name="vdp.work" />'
+                        '<testcase name="cartridge.contract" />'
+                        "</testsuite></testsuites>", encoding="utf-8")
+                    result = successful_result
+                    if location == "stdout":
+                        result = subprocess.CompletedProcess(
+                            args=["ctest"], returncode=0, stdout=output, stderr="")
+                    with self.assertRaisesRegex(check.CheckFailure, "runtime diagnostic"):
+                        check.validate_sanitizer_ctest_report(
+                            result, junit, "COLECO_ENABLE_UBSAN")
+
+    def test_instrumented_report_missing_vdp_contract_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-vdp-junit-control-") as temp_name:
+            junit = Path(temp_name) / "ctest.xml"
+            junit.write_text(
+                "<testsuites><testsuite>"
+                '<testcase name="api.contract" />'
+                '<testcase name="boot.contract" />'
+                '<testcase name="bus.contract" />'
+                '<testcase name="input.contract" />'
+                '<testcase name="psg.contract" />'
+                '<testcase name="replay.contract" />'
+                "</testsuite></testsuites>", encoding="utf-8")
+            result = subprocess.CompletedProcess(args=["ctest"], returncode=0, stdout="", stderr="")
+            with self.assertRaisesRegex(check.CheckFailure, "did not execute all required contracts"):
+                check.validate_sanitizer_ctest_report(result, junit, "COLECO_ENABLE_ASAN")
+
+    def test_instrumented_report_missing_input_contract_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-input-junit-control-") as temp_name:
+            junit = Path(temp_name) / "ctest.xml"
+            junit.write_text(
+                "<testsuites><testsuite>"
+                '<testcase name="api.contract" />'
+                '<testcase name="boot.contract" />'
+                '<testcase name="bus.contract" />'
+                '<testcase name="vdp.contract" />'
+                '<testcase name="psg.contract" />'
+                '<testcase name="replay.contract" />'
+                "</testsuite></testsuites>", encoding="utf-8")
+            result = subprocess.CompletedProcess(args=["ctest"], returncode=0, stdout="", stderr="")
+            with self.assertRaisesRegex(check.CheckFailure, "did not execute all required contracts"):
+                check.validate_sanitizer_ctest_report(result, junit, "COLECO_ENABLE_ASAN")
+
+    def test_instrumented_report_missing_psg_contract_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-psg-junit-control-") as temp_name:
+            junit = Path(temp_name) / "ctest.xml"
+            junit.write_text(
+                "<testsuites><testsuite>"
+                '<testcase name="api.contract" />'
+                '<testcase name="boot.contract" />'
+                '<testcase name="bus.contract" />'
+                '<testcase name="vdp.contract" />'
+                '<testcase name="input.contract" />'
+                '<testcase name="replay.contract" />'
+                "</testsuite></testsuites>", encoding="utf-8")
+            result = subprocess.CompletedProcess(args=["ctest"], returncode=0, stdout="", stderr="")
+            with self.assertRaisesRegex(check.CheckFailure, "did not execute all required contracts"):
+                check.validate_sanitizer_ctest_report(result, junit, "COLECO_ENABLE_ASAN")
+
+    def test_instrumented_report_missing_replay_contract_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-replay-junit-control-") as temp_name:
+            junit = Path(temp_name) / "ctest.xml"
+            junit.write_text(
+                "<testsuites><testsuite>"
+                '<testcase name="api.contract" />'
+                '<testcase name="boot.contract" />'
+                '<testcase name="bus.contract" />'
+                '<testcase name="vdp.contract" />'
+                '<testcase name="input.contract" />'
+                '<testcase name="psg.contract" />'
+                "</testsuite></testsuites>", encoding="utf-8")
+            result = subprocess.CompletedProcess(args=["ctest"], returncode=0, stdout="", stderr="")
+            with self.assertRaisesRegex(check.CheckFailure, "did not execute all required contracts"):
+                check.validate_sanitizer_ctest_report(result, junit, "COLECO_ENABLE_ASAN")
+
+    def test_instrumented_report_missing_or_skipped_boot_contract_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-boot-junit-control-") as temp_name:
+            junit = Path(temp_name) / "ctest.xml"
+            missing_cases = [name for name in check.SANITIZER_CTEST_NAMES if name != "boot.contract"]
+            junit.write_text(
+                "<testsuites><testsuite>" + "".join(
+                    f'<testcase name="{name}" />' for name in missing_cases
+                ) + "</testsuite></testsuites>", encoding="utf-8")
+            result = subprocess.CompletedProcess(args=["ctest"], returncode=0, stdout="", stderr="")
+            with self.assertRaisesRegex(check.CheckFailure, "did not execute all required contracts"):
+                check.validate_sanitizer_ctest_report(result, junit, "COLECO_ENABLE_ASAN")
+
+            junit.write_text(
+                "<testsuites><testsuite>" + "".join(
+                    '<testcase name="boot.contract"><skipped /></testcase>'
+                    if name == "boot.contract" else f'<testcase name="{name}" />'
+                    for name in check.SANITIZER_CTEST_NAMES
+                ) + "</testsuite></testsuites>", encoding="utf-8")
+            with self.assertRaisesRegex(check.CheckFailure, "failed or skipped native contract"):
+                check.validate_sanitizer_ctest_report(result, junit, "COLECO_ENABLE_ASAN")
+
+
+class DocsContractControls(unittest.TestCase):
+    def test_installed_docs_claims_are_current(self) -> None:
+        check.verify_docs_claims(ROOT / "docs")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--unit", action="store_true", help="run focused runner and inventory controls")
+    parser.add_argument("--game-contract-probe", action="store_true",
+                        help=argparse.SUPPRESS)
+    parser.add_argument("--child-failure", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--consumer-controls", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--install-prefix", type=Path)
+    parser.add_argument("--fixture", type=Path)
+    parser.add_argument("--video-fixture", type=Path)
+    parser.add_argument("--input-fixture", type=Path)
+    parser.add_argument("--av-fixture", type=Path)
+    parser.add_argument("--consumer-source", type=Path)
+    parser.add_argument("--work-dir", type=Path)
+    args = parser.parse_args()
+
+    if args.game_contract_probe:
+        return run_game_contract_probe()
+
+    if args.child_failure:
+        print("injected child exited before emitting evidence", file=sys.stderr)
+        return 37
+    if args.consumer_controls:
+        try:
+            return run_consumer_controls(args)
+        except check.CheckFailure as error:
+            print(f"runner fault control failed: {error}", file=sys.stderr)
+            return 1
+
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    tests = []
+
+    def collect(test_suite: unittest.TestSuite | unittest.TestCase) -> None:
+        if isinstance(test_suite, unittest.TestSuite):
+            for child in test_suite:
+                collect(child)
+        else:
+            test_name = test_suite.id().split(".")[-2:]
+            tests.append(tuple(test_name))
+
+    collect(suite)
+    if sorted(tests) != sorted(EXPECTED_UNIT_TESTS):
+        print("runner control test inventory does not match its fixed expected set", file=sys.stderr)
+        return 1
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    if not result.wasSuccessful() or result.skipped:
+        return 1
+    print("EVIDENCE control.runner_failure:passed")
+    print("EVIDENCE control.inventory:passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

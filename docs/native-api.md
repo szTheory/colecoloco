@@ -1,0 +1,498 @@
+# Native API: qualified 0.2.0 subset
+
+ColecoLoco exports a small C11 library and the CMake target
+`ColecoLoco::core`. Include `<colecoloco.h>`. The binary interface is
+experimental; no stable ABI is promised. Original project sources and
+generated diagnostic bytes are licensed under the Apache License, Version 2.0.
+The vendored Z80 core retains its zlib/libpng notice (see
+`third_party/NOTICE.z80`).
+
+The library software version is `0.2.0`; the GSD milestone label `v1.2` is a
+separate project-planning version. Package discovery accepts unversioned or
+exact `0.2.0` requests. Callers should rebuild against the exact package
+version they use; this policy does not promise ABI stability.
+
+## Build and install
+
+Building from the source tree requires CMake 3.21 or newer, a C11 compiler,
+and Python 3.10 or newer. Python runs the fixture generator and local checks;
+it is not a dependency of the installed library.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX="$PWD/stage"
+cmake --build build
+cmake --install build
+```
+
+An installed consumer needs CMake 3.21 or newer and a C compiler; it does not
+need Python. Its `CMakeLists.txt` can discover the exact package version and
+imported target as follows:
+
+```cmake
+cmake_minimum_required(VERSION 3.21)
+project(host LANGUAGES C)
+
+find_package(ColecoLoco 0.2.0 EXACT CONFIG REQUIRED)
+add_executable(host main.c)
+target_link_libraries(host PRIVATE ColecoLoco::core)
+message(STATUS "Diagnostic data: ${ColecoLoco_DIAGNOSTIC_DIR}")
+
+# For a host that accepts an image path and reads it itself:
+enable_testing()
+add_test(NAME diagnostic
+  COMMAND host "${ColecoLoco_DIAGNOSTIC_DIR}/av.bin")
+```
+
+Configure and build that consumer with the install prefix:
+
+```sh
+cmake -S host -B host-build -DCMAKE_PREFIX_PATH="$PWD/stage"
+cmake --build host-build
+```
+
+After moving the installed prefix, reconfigure the consumer with the new prefix
+so CMake reloads the relocated package config:
+
+```sh
+mv stage stage-moved
+cmake -S host -B host-build -DCMAKE_PREFIX_PATH="$PWD/stage-moved"
+cmake --build host-build
+```
+
+Unversioned discovery and exact `0.2.0` discovery are supported. Exact
+`0.2.0` is the only supported versioned request until a compatibility policy
+is chosen; `0.1.1` and `0.2.1` requests are refused. The installed CMake config
+exports `ColecoLoco_DIAGNOSTIC_DIR`,
+resolved relative to the current package prefix; use this variable instead of
+constructing a data path from the default `share/colecoloco/diagnostic`
+layout. The package contains the original diagnostic images, their manifests,
+source recipes, rights statement, retained upstream notice and these public
+documents. A host reads any required bytes and passes them through the native
+API; the machine does not access files. Reconfigure the host project after
+moving an install prefix so CMake rediscovers it at its new location.
+
+## Machine ownership
+
+An adopter links the exported target:
+
+```cmake
+find_package(ColecoLoco CONFIG REQUIRED)
+target_link_libraries(my_emulator_host PRIVATE ColecoLoco::core)
+```
+
+The only qualified profile is `CV_PROFILE_BASE_NTSC`. Available boot routes
+are `CV_BOOT_ORIGINAL_DIAGNOSTIC_SHIM`, named `synthetic-diagnostic-v1` in the
+fixture manifest, and `CV_BOOT_NORMAL_FIRMWARE`. The original 8 KiB shim
+executes from `$0000`, then jumps to the cartridge at `$8000`; it is not a
+retail BIOS boot. Normal firmware must be exactly `CV_FIRMWARE_SIZE_BYTES`
+(8192) bytes. A successful create copies those bytes into machine-owned
+storage before returning, so the caller may change or release its input buffer
+immediately. Creation checks the span length and selected route, not whether
+the bytes contain executable firmware. The machine does not access files. The
+synthetic route requires an empty firmware span; routes never fall back to one
+another.
+
+The original asset-free firmware fixture qualifies a polling startup through a
+ColecoVision `$55AA` cartridge header and its bounded entry address. It writes
+VDP register 1 with the interrupt-enable bit clear. CPU `DI` masks CPU
+interrupts but does not disable a VDP-generated NMI, so this fixture disables
+VDP IE explicitly and needs no cartridge NMI forwarding. This behavior
+describes the named original fixture only; it does not claim stock BIOS or
+retail software compatibility.
+
+The caller owns each returned `cv_machine *` and must serialize operations on
+that handle. Separate handles own independent CPU, RAM, VDP, time, cartridge,
+and frame state. Destroy each live handle once; `cv_machine_destroy(NULL)` is
+safe. New machines start with zero RAM, a reset CPU and no cartridge. A normal
+route retains its owned firmware across reset and flat-cartridge replacement;
+replacement clears RAM and device/output epochs while preserving that firmware
+and the selected route.
+
+## Operation and refusal contract
+
+Every operation below uses caller-provided storage. A byte span describes its
+length and input pointer; it does not prove that an arbitrary address is mapped
+or writable. Passing valid C objects and writable output regions is the
+caller's responsibility. Refusals leave output objects and guest state
+unchanged, except `cv_machine_create`: when `out` is non-NULL it is set to
+`NULL` before the configuration is checked.
+
+| Operation | Refusal statuses | Successful/refused postcondition |
+| --- | --- | --- |
+| `cv_machine_create` | `INVALID_ARGUMENT`, `UNSUPPORTED_PROFILE`, `FIRMWARE_REQUIRED`, `UNSUPPORTED_BOOT_ROUTE`, `CONTENT_INVALID`, `CONTENT_TOO_LARGE`, `NO_MEMORY` | Clears a provided output handle before validation; successful normal-route creation copies exactly 8192 firmware bytes. |
+| `cv_machine_destroy` | None; `NULL` is safe | Destroys a live handle and its owned state. |
+| `cv_machine_reset` | `INVALID_ARGUMENT` | Success resets CPU/time and devices while retaining cartridge, RAM and VRAM. |
+| `cv_machine_set_controller_inputs` | `INVALID_ARGUMENT`, `INPUT_INVALID` | Validates both ports before copying; refusal preserves both logical snapshots and guest state. |
+| `cv_machine_load_flat_cartridge` | `INVALID_ARGUMENT`, `CONTENT_TOO_LARGE`, `CONTENT_INVALID`, `NO_MEMORY` | Success copies exactly 8,192, 16,384, 24,576 or 32,768 bytes and starts a fresh session; refusal preserves the prior session. |
+| `cv_machine_get_profile_info` | `INVALID_ARGUMENT` | Writes the complete result only on success. |
+| `cv_machine_get_capabilities` | `INVALID_ARGUMENT` | Writes the complete mask only on success. |
+| `cv_machine_peek_ram` | `INVALID_ARGUMENT`, `NOT_RAM` | Writes the byte only for the mirrored RAM window `$6000–$7FFF`. |
+| `cv_machine_advance` | `INVALID_ARGUMENT`, `CARTRIDGE_REQUIRED`, `TIME_OVERFLOW` | Validates the entire budget before work; refusal leaves result, guest time and devices unchanged. |
+| `cv_machine_copy_video_frame` | `INVALID_ARGUMENT`, `BUFFER_TOO_SMALL`, `VIDEO_NOT_READY`, `VIDEO_UNSUPPORTED` | Refusal leaves pixel bytes, metadata and machine continuation unchanged. |
+| `cv_machine_copy_audio_block` | `INVALID_ARGUMENT`, `AUDIO_NOT_READY`, `AUDIO_BUFFER_TOO_SMALL` | Refusal leaves sample bytes, metadata and machine continuation unchanged. |
+
+Status values are part of the public contract: `OK=0`, `INVALID_ARGUMENT=1`,
+`UNSUPPORTED_PROFILE=2`, `FIRMWARE_REQUIRED=3`, `UNSUPPORTED_BOOT_ROUTE=4`,
+`CONTENT_INVALID=5`, `CONTENT_TOO_LARGE=6`, `CARTRIDGE_REQUIRED=7`,
+`NOT_RAM=8`, `TIME_OVERFLOW=9`, `NO_MEMORY=10`, `VIDEO_NOT_READY=11`,
+`BUFFER_TOO_SMALL=12`, `VIDEO_UNSUPPORTED=13`, `INPUT_INVALID=14`,
+`AUDIO_NOT_READY=15` and `AUDIO_BUFFER_TOO_SMALL=16`. Status names and values
+are declared in the installed header.
+
+Create refusal precedence is fixed: a missing output pointer is
+`INVALID_ARGUMENT`; otherwise `*out` is cleared, then a missing config or an
+inconsistent span (`size > 0` with `data == NULL`) returns
+`INVALID_ARGUMENT`. An unsupported profile takes precedence over route and
+firmware-size checks. For the normal route, size zero returns
+`FIRMWARE_REQUIRED` even when `data` is non-NULL, a size below 8192 returns
+`CONTENT_INVALID`, a size above 8192 returns `CONTENT_TOO_LARGE`, and exactly
+8192 bytes are admitted without interpreting their contents. The synthetic
+route accepts only an empty span; nonempty input and unknown routes return
+`UNSUPPORTED_BOOT_ROUTE`.
+
+`cv_machine_load_flat_cartridge` accepts exactly 8,192, 16,384, 24,576 or
+32,768 bytes of raw, headerless content and copies it before returning. The
+machine stores the admitted extent; every cartridge read at or above
+`$8000 + size` returns `$FF`, and the image is never padded, trimmed, mirrored
+or header-interpreted. The 24 KiB image occupies `$8000–$DFFF`, so `$E000` and
+`$FFFF` read `$FF`. Successful replacement starts a fresh session with zero RAM
+and VRAM, reset VDP state and no completed frame. A refused replacement
+preserves the active session. `cv_machine_reset` resets the CPU and guest tick
+count while preserving the cartridge, RAM and VRAM; it clears VDP registers,
+address/read/control phases, status, raster phase, completed-frame availability
+and frame counters.
+
+## Guest time and capabilities
+
+`cv_machine_get_profile_info` reports CPU T-states, nominally
+`3579545/1` ticks per second, and a maximum advance of `1000000` ticks per call.
+That rate is a model value rather than a measured board clock. It also reports
+a trailing `uint32_t cartridge_size_bytes`, the admitted flat-cartridge extent,
+or zero when no cartridge is loaded. The hardware
+inventory names the Z80A, base RAM, VDP, PSG and two controller ports; the list
+does not claim every device is implemented.
+
+`cv_machine_get_capabilities` currently returns these known bits:
+
+| Capability | Value |
+| --- | ---: |
+| `CV_CAP_FLAT_CARTRIDGE` | `1` |
+| `CV_CAP_RAM_PEEK` | `2` |
+| `CV_CAP_VIDEO_INDEXED_FRAME` | `4` |
+| `CV_CAP_STANDARD_CONTROLLER_INPUT` | `8` |
+| `CV_CAP_AUDIO_PCM_S16_MONO` | `16` |
+| `CV_CAP_VIDEO_SPRITES` | `32` |
+| `CV_CAP_VIDEO_COLLISION_STATUS` | `64` |
+| `CV_CAP_VIDEO_GRAPHICS_II` | `128` |
+| `CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE` | `256` |
+
+Consumers should test required known bits and tolerate unknown future bits.
+The input capability qualifies the logical snapshot and CPU-visible port
+contract documented below; it does not qualify physical controller wiring.
+
+## Two standard controller snapshots
+
+`cv_controller_inputs` is one caller-owned value containing two independent
+`cv_controller_state` values. Its `directions`, `fire_buttons` and
+`keypad_keys` fields are active-high logical masks: one means pressed. Submit
+both ports together:
+
+```c
+cv_controller_inputs inputs = {0};
+inputs.ports[0].directions = CV_DIRECTION_NORTH;
+inputs.ports[0].fire_buttons = CV_FIRE_LEFT;
+inputs.ports[0].keypad_keys = CV_KEYPAD_1;
+inputs.ports[1].directions = CV_DIRECTION_SOUTH | CV_DIRECTION_WEST;
+inputs.ports[1].fire_buttons = CV_FIRE_RIGHT;
+inputs.ports[1].keypad_keys = CV_KEYPAD_HASH;
+
+cv_status status = cv_machine_set_controller_inputs(machine, &inputs);
+```
+
+Directions are `CV_DIRECTION_NORTH`, `CV_DIRECTION_EAST`,
+`CV_DIRECTION_SOUTH` and `CV_DIRECTION_WEST` at bits 0–3.
+Neutral and each one of the eight direction/adjacent-diagonal combinations
+are valid. Opposite pairs and unknown bits are refused. `CV_FIRE_LEFT` and
+`CV_FIRE_RIGHT` are independent bits; either or both can be held. The keypad
+accepts zero or one of `CV_KEYPAD_0` through `CV_KEYPAD_9`, `CV_KEYPAD_STAR`
+or `CV_KEYPAD_HASH`. Unknown keypad bits and multiple keys are refused. These
+limits leave simultaneous keypad closure behavior unqualified.
+
+The setter returns `CV_STATUS_INVALID_ARGUMENT` (`1`) for a null machine or
+input pointer and `CV_STATUS_INPUT_INVALID` (`14`) for an unqualified mask or
+combination. It validates both ports before changing either, copies named
+scalar fields, and does not retain the caller's pointer. A refused update
+leaves both snapshots unchanged. An accepted update advances no guest time
+and changes no CPU, VDP, bus selector or held read. Existing guest reads keep
+the byte sampled for their current bus transaction; the next new read sees
+the latest accepted snapshot. Inputs persist until replaced by another
+accepted update or neutralized by create, reset or successful cartridge
+replacement. A refused cartridge replacement preserves the current inputs
+and selector.
+
+Writes whose low byte is `$80–$9F` select keypad/right-fire mode; `$C0–$DF`
+select joystick/left-fire mode. Write data is ignored and one shared selector
+applies to both ports. Writes `$E0–$FF` do not change the selector. Reads
+`$E0–$FF` select port 1 when address bit 1 is clear and port 2 when it is set;
+A0, bits 2–4 and the high address byte alias within the window. The raw
+controller contacts are active-low in bits D0–D3, selected fire is active-low
+in D6, D4/D5 are held high by model policy, and D7 is held low by model policy.
+
+| Logical input | Raw D3:D0 nibble | Byte, fire released | Byte, selected fire pressed |
+| --- | ---: | ---: | ---: |
+| Neutral / no key | `F` | `7F` | `3F` |
+| N / NE / E / SE | `E / C / D / 9` | `7E / 7C / 7D / 79` | `3E / 3C / 3D / 39` |
+| S / SW / W / NW | `B / 3 / 7 / 6` | `7B / 73 / 77 / 76` | `3B / 33 / 37 / 36` |
+| Key 0 / 1 / 2 / 3 | `A / D / 7 / C` | `7A / 7D / 77 / 7C` | `3A / 3D / 37 / 3C` |
+| Key 4 / 5 / 6 / 7 | `2 / 3 / E / 5` | `72 / 73 / 7E / 75` | `32 / 33 / 3E / 35` |
+| Key 8 / 9 / * / # | `1 / B / 9 / 6` | `71 / 7B / 79 / 76` | `31 / 3B / 39 / 36` |
+
+The [ColecoVision technical manual, printed p. III-6](https://www.colecovisionaddict.com/manuals/Colecovision_Technical_Manual.pdf)
+describes the two strobe functions and active-low signals. The single-key
+values above come from the archived [OS 7′ listing reproduced in the Coding
+Guide, printed pp. 138–140](https://cdn.hackaday.io/files/1959548383695936/COLECOVISION%20CODING%20GUIDE.pdf);
+they are software-listing evidence, not a surviving controller-interface
+schematic. The full mirrored address decode is an inference from a [later
+console-logic redraw, sheet 6/9](https://www.colecovisionadam.com/Coleco/adam/Documents/Manual/Console-Schematic.pdf)
+and a [MAME implementation cross-check](https://github.com/mamedev/mame/blob/master/src/mame/coleco/coleco.cpp).
+The unused-bit values, reset selector, and atomic update rules are explicit
+model policies. None of this evidence establishes physical-board settling,
+multi-key behavior or revision-to-revision wiring.
+
+`cv_machine_advance` accepts `1..1000000` CPU T-states, checks cumulative
+`uint64_t` overflow before changing the machine, executes the full requested
+budget and reports the exact ticks consumed. HALT is reported separately from
+`CV_ADVANCE_BUDGET_EXHAUSTED`; a halted CPU does not stop VDP or guest time.
+
+## Copied indexed-frame API
+
+The public declarations are `cv_video_frame_info` and
+`cv_machine_copy_video_frame`. The fixed values are:
+
+| Constant | Value |
+| --- | ---: |
+| `CV_VIDEO_WIDTH` | `256` |
+| `CV_VIDEO_HEIGHT` | `192` |
+| `CV_VIDEO_ROW_BYTES` | `256` |
+| `CV_VIDEO_PIXEL_BYTES` | `49152` |
+| `CV_VIDEO_FORMAT_PALETTE_INDEX8` | `1` |
+
+Each pixel is one final four-bit palette index stored in a byte. The metadata
+contains `uint32_t width`, `height`, `row_bytes`, `pixel_bytes`, and `format`,
+then `uint64_t frame_number` and `completed_at_tick`.
+
+```c
+cv_status cv_machine_copy_video_frame(const cv_machine *machine,
+                                      uint8_t *pixels,
+                                      size_t capacity,
+                                      cv_video_frame_info *out_info);
+```
+
+The caller supplies writable pixel storage for at least 49152 bytes and a
+writable metadata object. The compared pixel region is exactly the 49152 bytes
+written; unused capacity is not part of overlap checking. That written extent
+must be disjoint from `sizeof(cv_video_frame_info)` bytes at `out_info`. Address
+range overflow for either checked region also returns `INVALID_ARGUMENT`. The
+operation writes exactly the 49152 pixel bytes and the complete metadata object;
+bytes outside those two output spans remain unchanged. Since overlap checking
+uses written extents, metadata can occupy advertised pixel capacity beyond the
+pixel bytes when the output spans are disjoint. It does not retain caller
+pointers. Calls on a given machine must
+be serialized with other operations on that machine.
+
+The function returns these appended statuses without changing caller outputs
+or machine continuation on refusal:
+
+| Status | Value | Meaning |
+| --- | ---: | --- |
+| `CV_STATUS_VIDEO_NOT_READY` | `11` | No complete field has been published in this session. |
+| `CV_STATUS_BUFFER_TOO_SMALL` | `12` | Pixel capacity is less than 49152 bytes. |
+| `CV_STATUS_VIDEO_UNSUPPORTED` | `13` | The latest completed field is outside the qualified subset. |
+
+Refusal order is null pointers, copied-extent overlap or address overflow,
+short capacity, unavailable frame, then unsupported completed field. Each
+refusal returns the corresponding status and leaves caller outputs and guest
+state unchanged. Null pointers, overlap or address-range overflow return
+`CV_STATUS_INVALID_ARGUMENT` (`1`). The existing status values remain unchanged:
+`OK=0`, `INVALID_ARGUMENT=1`, `UNSUPPORTED_PROFILE=2`,
+`FIRMWARE_REQUIRED=3`, `UNSUPPORTED_BOOT_ROUTE=4`, `CONTENT_INVALID=5`,
+`CONTENT_TOO_LARGE=6`, `CARTRIDGE_REQUIRED=7`, `NOT_RAM=8`,
+`TIME_OVERFLOW=9`, and `NO_MEMORY=10`.
+The controller setter appends `CV_STATUS_INPUT_INVALID` (`14`) for an
+unqualified controller snapshot.
+
+Each nominal field is 59736 CPU T-states. Frame 1 is published at tick 59736
+and frame 2 at tick 119472. A copy before the first completion returns
+`VIDEO_NOT_READY`; a partial next field leaves the previous pixels and metadata
+available and unchanged. A long advance may complete several fields; the API
+returns only the latest completed field. The F status flag and NMI event happen
+at different times from frame publication: first F at tick 43776 and next F at
+tick 103512, while completed fields publish at 59736 and 119472.
+
+## Declared video subset and timing model
+
+Supported output is Graphics I or Graphics II. Graphics I is selected with all
+mode bits clear and external video disabled; Graphics II requires R0 bit 1 set
+with R1 bits 3 and 4 clear, and both require external video and 4 KiB VRAM
+disabled. Graphics II renders 32 × 24 cells of 8 × 8 pixels: the name table is
+at R2 low four bits × `$400`, the screen third selects the pattern/color block, R4 bit 2 and
+R3 bit 7 select the pattern and color bases, R4 bits 1:0 and R3 bits 6:0 mask
+the character code, and eight per-row color bytes color each row. When display
+is enabled, Graphics I sprites are rendered from the
+32-entry sprite attribute table with 8 × 8 and 16 × 16 sizes, magnification,
+early clock, signed Y+1 and raw X placement; only `$D0` terminates the scan and
+`$C0` hides only its own sprite; the four lowest-index sprites draw on a line and
+the lowest index wins overlaps. Graphics II composites the same sprites with the
+same priority and transparency. The status byte exposes fifth-sprite 5S/FS and
+pattern-bit collision C, and a non-zero sprite color composites over the live
+background. A display-off field publishes the backdrop only when its
+configuration is supported. A source
+color nibble of zero resolves through Register 7; backdrop zero resolves to
+palette index `1` (black).
+
+The nominal profile model uses a 10.738635 MHz VDP master clock, three master
+ticks per CPU T-state, and one pixel event per two master ticks. It models 342
+pixel positions by 262 lines, giving 228 CPU T-states per line and 59736 per
+field. Reset places pixel `(0,0)` at the origin with zero line/dot subphase.
+For each CPU T-state, CPU/bus service occurs first, then three VDP master ticks
+run; pixel samples occur on the resulting pixel-clock events. Thus a CPU write
+affects later samples. This ordering and reset phase are deterministic project
+policies, not measurements of console bus/fetch arbitration or hardware reset
+phase.
+
+The VDP sets F after the last active line regardless of interrupt enable. Its
+interrupt output is modeled as the current level `F AND R1.IE`; the CPU's NMI
+edge detector observes that level on later CPU ticks. Enabling IE while F is
+pending asserts the level. A status-port read returns and clears F and resets
+the two-byte control-write phase. An unchanged asserted level does not create a
+new NMI edge on every tick. The installed original guest reads status in its
+`$0066` handler and increments RAM, proving the VDP-to-CPU path for this
+declared model.
+
+The returned field is qualified only for the Graphics I and Graphics II display
+rules above. Text (R1 bit 4), Multicolor (R1 bit 3), external video (R0 bit 0),
+4 KiB VRAM (R1 bit 7) and mixed or illegal mode bits are refused with
+`CV_STATUS_VIDEO_UNSUPPORTED`. Refusal is evaluated at each active line's start
+for mode bits, while external video (R0 bit 0) and 4 KiB VRAM (R1 bit 7) are
+additionally re-checked at every active pixel; a mode-bit write after the final
+active line's latch does not taint the field. RGB conversion, ordinary
+BIOS boot, physical controller wiring, analog sound quality, other profiles
+and broader hardware accuracy remain unqualified. Raw digital PCM for the
+declared diagnostic PSG model is qualified below. The available
+[TI TMS9918A/TMS9928A/TMS9929A data manual](https://www.bitsavers.org/components/ti/TMS9900/TMS9918A_TMS9928A_TMS9929A_Video_Display_Processors_Data_Manual_Nov82.pdf)
+supports the port protocol, mode/table layout, palette and nominal clock/raster
+counts. The [ColecoVision technical
+manual](https://www.colecovisionaddict.com/manuals/Colecovision_Technical_Manual.pdf)
+describes the platform's VDP interrupt as a Z80 NMI. Those sources do not
+qualify every console revision, VDP fetch slot or reset-to-raster phase.
+
+## Copied mono PCM API
+
+`CV_CAP_AUDIO_PCM_S16_MONO` advertises copied, signed 16-bit mono PCM. It does
+not promise host playback, resampling, analog output, or physical-console
+sound quality. The fixed values are:
+
+| Constant | Value |
+| --- | ---: |
+| `CV_AUDIO_SAMPLE_RATE_HZ` | `48000` samples/second |
+| `CV_AUDIO_FORMAT_S16_MONO` | `1` |
+| `CV_AUDIO_MAX_SAMPLES_PER_ADVANCE` | `13410` `int16_t` elements |
+| `CV_STATUS_AUDIO_NOT_READY` | `15` |
+| `CV_STATUS_AUDIO_BUFFER_TOO_SMALL` | `16` |
+
+The statuses are appended after the existing video and input statuses.
+`cv_audio_block_info` reports sample rate, format, sample count, reserved zero,
+the first session-wide sample index, and the guest-tick interval of the last
+accepted advance. The destination capacity is measured in `int16_t` elements;
+only `sample_count` elements are copied.
+
+```c
+int16_t pcm[CV_AUDIO_MAX_SAMPLES_PER_ADVANCE];
+cv_audio_block_info block;
+cv_status status = cv_machine_copy_audio_block(
+    machine, pcm, CV_AUDIO_MAX_SAMPLES_PER_ADVANCE, &block);
+```
+
+The function copies the latest accepted advance's block and never consumes it.
+It writes the complete metadata object on success, with all padding initialized
+to zero and `reserved` set to zero. Repeating a copy returns the same block
+without advancing time or changing device state. Before the first accepted
+advance after create, reset, or successful cartridge replacement, audio is
+unavailable and the call returns `CV_STATUS_AUDIO_NOT_READY`. Every accepted
+advance publishes a block, including an empty block when no sample boundary
+falls inside that interval. A ready-empty block has valid metadata and copies
+zero samples; an all-zero block is valid silence. The next accepted advance
+replaces the prior block. Refused advance/content operations preserve the
+existing block and machine continuation.
+
+For a nonempty block, sample `i` is the value at the rational boundary
+`ceil((first_sample_index + i + 1) * 3579545 / 48000)` guest T-states. The
+metadata tick range is `(guest_tick_begin, guest_tick_end]` and sample indexes
+continue from zero until reset or successful content replacement. At the
+reset-origin phase, boundaries occur at ticks `75, 150, 224, 299, 373, 448,
+523, 597, 672, 746, 821, 895, 970, ...`. This integer cadence does not use a
+host clock or floating-point arithmetic.
+
+Refusals follow a fixed order: null machine/info or null samples with nonzero
+capacity returns `CV_STATUS_INVALID_ARGUMENT`; then unavailable audio returns
+`CV_STATUS_AUDIO_NOT_READY`; then a ready nonempty block with null samples
+returns `CV_STATUS_INVALID_ARGUMENT`; then insufficient capacity returns
+`CV_STATUS_AUDIO_BUFFER_TOO_SMALL`; finally copied-extent overlap or address
+overflow returns `CV_STATUS_INVALID_ARGUMENT`. Overlap is checked against only
+`sample_count * sizeof(int16_t)` bytes actually copied, not the unused portion
+of `sample_capacity`, and `sizeof(cv_audio_block_info)` bytes at `out_info`.
+Every refused call preserves all caller outputs and machine state. Ready-empty
+copies accept null samples with zero capacity and write metadata only.
+Successful copies write exactly the sample bytes and the complete metadata
+object; bytes outside both output spans remain unchanged. Since overlap checking
+uses copied extents, metadata can occupy advertised sample capacity beyond the
+sample bytes when the output spans are disjoint. Calls on a given handle must be serialized with other
+operations on that handle.
+
+## Declared PSG and PCM model
+
+The profile's nominal input is 3,579,545 CPU/PSG clocks per second. The original
+coordinated `av.bin` guest writes `$3F,$84,$03,$90` through the real CPU to the
+PSG window. Its source-derived accepted-write ticks are `38,87,136,185`; the
+independent tone oracle uses period 52, a /16 divider, zero attenuation, a
+first toggle at tick 832, and integer Q12 bipolar output. The first two sample
+boundaries are silent; ticks 224 through 821 are `-4096`, then 895 and 970 are
+`+4096`. The consumer also exercises literal tone continuation, periodic and
+white-noise vectors, mute, and gain/sample endpoints. These values qualify the
+declared digital model, not listening quality or analog output.
+
+Each T-state advances in this order: the Z80 consumes the prior bus WAIT and
+VDP NMI; CPU pins advance; the bus services a request once and recomposes
+current WAIT causes; the VDP advances three master clocks; the PSG advances
+one input clock; then a due PCM sample is mixed and guest time increments. A
+write accepted on its T-state counts that PSG clock as READY edge one; the
+32nd modeled edge releases READY for the following CPU sample. Independent
+M1 and other WAIT causes remain live across the PSG release and are cleared
+from their own sources, never from a saved combined WAIT pin. TI documents the
+SN76489AN tone divider, attenuation and register protocol, while exact Coleco
+bus decode and cycle phase remain model decisions. The console logic sheet is
+a later redraw, and MAME implements a narrower PSG write mirror; the project
+uses all low-byte writes `$E0–$FF` based on the redraw's decoder. Noise seed,
+LFSR taps/output polarity, period-zero behavior, mixer gains, reset phase and
+exact READY timing are explicit compatibility policies where the manufacturer
+documentation does not specify them. See the cited [TI SN76489AN data
+manual](https://ftp.whtech.com/datasheets%20and%20manuals/Datasheets%20-%20TI/SN76489.pdf),
+[ColecoVision technical manual](https://www.colecovisionaddict.com/manuals/Colecovision_Technical_Manual.pdf),
+[console logic redraw](https://www.colecovisionadam.com/Coleco/adam/Documents/Manual/Console-Schematic.pdf),
+[Zilog Z80 CPU manual](https://www.zilog.com/docs/z80/um0080.pdf), and
+[MAME Coleco driver](https://github.com/mamedev/mame/blob/ca22ea616c031b9afeb5dad5533d419278c90c43/src/mame/coleco/coleco.cpp).
+
+The coordinated diagnostic handles real VDP F/NMI events: guest code reads
+status and scans both controller strobe modes during blanking before drawing
+the four raw input bytes into the first row of the indexed image. Five runs of
+the same guest and four 119,472-T-state input epochs produce 6,408 samples per
+run through tick 477,888, with matching RAM, frame, scan and NMI observations.
+Fresh, split and two-handle interleaved runs compare every indexed sample to
+the independent oracle; block segmentation may differ while the stream and
+session indexes must match. Each installed consumer is bounded to 10,000,000
+guest T-states, 60 seconds and 1 MiB of owned sample storage. The canonical
+checker repeats this public proof after installation and relocation. The
+fixture recipe, byte identity, expected inputs and limits are recorded in
+[`fixtures/README.md`](../fixtures/README.md) and
+[`fixtures/manifest.json`](../fixtures/manifest.json).

@@ -1,0 +1,1404 @@
+{
+  "schema": 1,
+  "fixture": "base-ntsc-synthetic-diagnostic-v1",
+  "source": {
+    "path": "fixtures/emit.py",
+    "sha256": "3a2e0681bd03d65f89cfd0ee0172ac69430329dcd28934b492b217bdb89f622e",
+    "ownership": "Original project-authored source; no external assets or code."
+  },
+  "emitter": {
+    "language": "Python standard library",
+    "runtime_requirement": "CPython 3.10 or newer",
+    "reference_generation_runtime": "CPython 3.14.4",
+    "invocation": "python3 fixtures/emit.py --out-dir <output-dir> --include <build-dir>/shim.inc"
+  },
+  "generated": {
+    "shim.bin": {
+      "size": 8192,
+      "sha256": "b7ae87171c8c3170545301326e0ab2296ac1c9a3250fe1151038dd2c24f8753f",
+      "purpose": "Original zero-filled 8 KiB shim with JP $8000 reset vector and JP $6000 NMI vector."
+    },
+    "cartridge.bin": {
+      "size": 32768,
+      "sha256": "eaae50dd35642fe2fec25bbdb09fb257608785a0241c672d505d485abb550cc8",
+      "purpose": "Original deterministic filler plus instruction-derived RAM diagnostic."
+    },
+    "cartridge-8k.bin": {
+      "size": 8192,
+      "sha256": "6f49d6a11cf1441a5d8d4adb98dbde1e933999217590347b419ff4154aaacea1",
+      "purpose": "Original 8 KiB guest that reads the first, last and above-extent bytes and proves the stored $FF extent."
+    },
+    "cartridge-16k.bin": {
+      "size": 16384,
+      "sha256": "bde2e5a776c30905a6b765fb5f1673789b9f05f8122388df56837b7ab3e4a567",
+      "purpose": "Original 16 KiB guest that reads the first, last and above-extent bytes and proves the stored $FF extent."
+    },
+    "cartridge-24k.bin": {
+      "size": 24576,
+      "sha256": "10aa796447658ec8f6161d15ed16522e45c143d88a03078aedecdc3bc1395cc5",
+      "purpose": "Original 24 KiB guest that proves the $8000-$DFFF mapping and $FF at $E000 and $FFFF."
+    },
+    "video.bin": {
+      "size": 32768,
+      "sha256": "ce54d978ad24a5bb0ab6bc14c967aa853a5d961437410c2a90f6016a4f792528",
+      "purpose": "Original guest that initializes qualified Graphics I tables and acknowledges VDP field NMIs through the synthetic shim route."
+    },
+    "video-sprites.bin": {
+      "size": 32768,
+      "sha256": "cc9fc598d15953248bc85c76fd731fae4c86f04b0d3e527a3219253999edae5a",
+      "purpose": "Original Graphics I guest with five line-32 sprites that polls and stores 5S/C first and second status bytes."
+    },
+    "video-graphics-ii.bin": {
+      "size": 32768,
+      "sha256": "43256b8fad25532efc7c68ea2c44c4fbbf49734e9fec9f4a63f0f081110b2f4c",
+      "purpose": "Original Graphics II guest that writes six block-boundary pattern and color rows."
+    },
+    "input.bin": {
+      "size": 32768,
+      "sha256": "04d59d643cdfec41d838a252d1979be3f2b9fcffa3e1e6f5f6ec490c62f80f9d",
+      "purpose": "Original guest that scans both standard controller ports in joystick and keypad modes, stores four raw bytes, and draws four Graphics I indicators."
+    },
+    "av.bin": {
+      "size": 32768,
+      "sha256": "9367408e3948eaaf04e8b15c83324e6e9bea85be19d077318bd4e41455360bbd",
+      "purpose": "Original coordinated guest that programs the PSG, scans both controller modes after real VDP NMIs, and renders the four raw input bytes as Graphics I indicators."
+    },
+    "firmware.bin": {
+      "sha256": "efd161ed96b5fe1a789452a447d5ccb6b994da098dde414e82a397ddc538a9c3",
+      "size": 8192,
+      "purpose": "Original asset-free 8 KiB reset firmware with A1 identity and validated ColecoVision header transfer."
+    },
+    "firmware-alt.bin": {
+      "sha256": "983c07f0f570d2dc40c7268d0b4d5029b8490fa54058d92cad9d472c63eb37de",
+      "size": 8192,
+      "purpose": "Original asset-free 8 KiB reset firmware with independent B2 identity."
+    },
+    "boot-a.bin": {
+      "sha256": "4953e6676d6af7df2c62b39ac04131c9c87f531353d0068ab13e1fe85596e3e6",
+      "size": 32768,
+      "purpose": "Original 32 KiB header cartridge targeting entry $8120 and literal 31."
+    },
+    "boot-b.bin": {
+      "sha256": "6edf13e9f0e6ced8d74bb6f86aaa4b568d72cbb1beaef49c088d3a5f88e96655",
+      "size": 32768,
+      "purpose": "Original 32 KiB header cartridge targeting entry $8350 and literal 62."
+    },
+    "firmware-loop.bin": {
+      "sha256": "0df1fd7f8c2810c355bdbf2d39248f1e3ce148eff11608c0aea904594c17935e",
+      "size": 8192,
+      "purpose": "Exact-size executable input that loops at reset without semantic rejection."
+    },
+    "boot-bad-signature.bin": {
+      "sha256": "ed44f047a473cf1ceb82550f9c7ac4182232490baf9e6e1551285ec6cbe0e523",
+      "size": 32768,
+      "purpose": "Header control differing from boot-a only in the first signature byte."
+    },
+    "boot-bad-pointer.bin": {
+      "sha256": "4ef71c14123f9d3127024013ed7946909d17d20a001d3de5ef2aee7e28b93624",
+      "size": 32768,
+      "purpose": "Header control differing from boot-a only in its out-of-range $7FFF entry pointer."
+    },
+    "boot-loop-entry.bin": {
+      "sha256": "848d10220b959f218888b7c6e872b3374bb8aafefff76c5fae90f047516814af",
+      "size": 32768,
+      "purpose": "Valid-signature header control whose $8120 entry deliberately loops."
+    },
+    "gem-grid.bin": {
+      "sha256": "c926aaac8c3b75651e9352c3817457115bc786a0b6cf15387289393a53f05a47",
+      "size": 32768,
+      "purpose": "Original normal-firmware header game with geometric Graphics I board tiles and literal controller-driven play."
+    },
+    "gem-grid-counter-wrap.bin": {
+      "size": 32768,
+      "sha256": "152c1d22a0351673f68ff803b30c042ea41b9f30230541c8b5882c208fcf0c0f",
+      "purpose": "Original normal-firmware Gem Grid header guest with poll counter seeded to FFFC; shares the normal guest polling and increment path."
+    }
+  },
+  "oracle": {
+    "ancestry": "Literal RAM values follow the emitted Z80 opcodes and instruction semantics, independent of emulator output.",
+    "expected_ram": {
+      "080": "37",
+      "081": "c4",
+      "082": "6d",
+      "0ff": "a5"
+    }
+  },
+  "cartridge_oracle": {
+    "source": "Literal Z80 instructions in emit_sized_cartridge plus the deterministic filler formula.",
+    "fill_formula": "(index * 37 + (size >> 8) + 0x5a) & 0xff",
+    "entry": "8010",
+    "ram": {
+      "first_read": "6080",
+      "last_read": "6081",
+      "above_extent_read": "6082",
+      "dfff_read": "6083",
+      "e000_read": "6084",
+      "ffff_read": "6085",
+      "completion": "60ff",
+      "completion_value": "a5"
+    },
+    "sizes": {
+      "8192": {
+        "last_address": "9fff",
+        "last_byte": "55",
+        "above_extent_address": "a000",
+        "above_extent_byte": "ff"
+      },
+      "16384": {
+        "last_address": "bfff",
+        "last_byte": "75",
+        "above_extent_address": "c000",
+        "above_extent_byte": "ff"
+      },
+      "24576": {
+        "last_address": "dfff",
+        "last_byte": "95",
+        "above_extent_address": "e000",
+        "above_extent_byte": "ff",
+        "unmapped_e000": "ff",
+        "unmapped_ffff": "ff"
+      }
+    },
+    "rights": "Original project-authored guest and generated bytes; no external assets or protected firmware/game bytes; Apache-2.0."
+  },
+  "video_sprites_oracle": {
+    "source": "Literal Z80 instructions in emit_sprite_status_fixture plus documented Graphics I sprite/status rules.",
+    "registers": {
+      "r0": "00",
+      "r1": "40",
+      "r2": "06",
+      "r3": "ff",
+      "r4": "00",
+      "r5": "36",
+      "r6": "02",
+      "r7": "04"
+    },
+    "vram": {
+      "pattern_0_rows": ["00", "00", "00", "00", "00", "00", "00", "00"],
+      "sprite_pattern_base": "1000",
+      "sprite_patterns": ["00", "01", "02", "03", "04"],
+      "sprite_pattern_rows": ["ff", "ff", "ff", "ff", "ff", "ff", "ff", "ff"],
+      "color_base": "3fc0",
+      "color_byte": "24",
+      "sat_base": "1b00"
+    },
+    "sprite_entries": [
+      {"entry": 0, "y": "1f", "x": "00", "name": "00", "color": "0a"},
+      {"entry": 1, "y": "1f", "x": "04", "name": "01", "color": "0c"},
+      {"entry": 2, "y": "1f", "x": "10", "name": "02", "color": "0d"},
+      {"entry": 3, "y": "1f", "x": "18", "name": "03", "color": "0e"},
+      {"entry": 4, "y": "1f", "x": "20", "name": "04", "color": "0f"},
+      {"entry": 5, "y": "d0", "terminator": true}
+    ],
+    "ram": {
+      "first_status": "6081",
+      "second_status": "6082",
+      "completion": "60ff"
+    },
+    "expected_first_status": "64",
+    "expected_second_status": "04",
+    "sprite_row": 32,
+    "row_32_pixels": {
+      "x_0_7": 10,
+      "x_8_11": 12,
+      "x_12_15": 4,
+      "x_16_23": 13,
+      "x_24_31": 14,
+      "x_32_39": 4,
+      "remaining": 4
+    },
+    "rights": "Original project-authored guest and generated bytes; no external assets or protected firmware/game bytes; Apache-2.0."
+  },
+  "video_graphics_ii_oracle": {
+    "source": "Literal Z80 instructions in emit_graphics_ii_fixture plus documented Graphics II block/color addressing.",
+    "registers": {
+      "r0": "02",
+      "r1": "40",
+      "r2": "06",
+      "r3": "ff",
+      "r4": "03",
+      "r5": "36",
+      "r6": "00",
+      "r7": "04"
+    },
+    "vram": {
+      "sat_base": "1b00",
+      "first_sat_y": "d0",
+      "pattern_rows": {
+        "0000": "ff",
+        "0007": "00",
+        "0800": "0f",
+        "0807": "ff",
+        "1000": "f0",
+        "1007": "00"
+      },
+      "color_rows": {
+        "2000": "21",
+        "2007": "0a",
+        "2800": "43",
+        "2807": "70",
+        "3000": "65",
+        "3007": "0b"
+      }
+    },
+    "rows": {
+      "0": "all 2",
+      "63": "all 10",
+      "64": "(x&7)<4 ? 3 : 4",
+      "127": "all 7",
+      "128": "(x&7)<4 ? 6 : 5",
+      "191": "all 11"
+    },
+    "rights": "Original project-authored guest and generated bytes; no external assets or protected firmware/game bytes; Apache-2.0."
+  },
+  "video_oracle": {
+    "ancestry": "Literal Z80 instructions emitted by emit_video_fixture write the listed VDP tables and RAM handler; the full pixel expectation is independently derived from Graphics I pattern, name and color addressing.",
+    "registers": {
+      "r0": "00",
+      "r1": "60",
+      "r2": "06",
+      "r3": "ff",
+      "r4": "00",
+      "r5": "36"
+    },
+    "vram": {
+      "pattern_base": "0000",
+      "pattern_0_rows": [
+        "f0",
+        "f0",
+        "f0",
+        "f0",
+        "f0",
+        "f0",
+        "f0",
+        "f0"
+      ],
+      "color_base": "3fc0",
+      "color_byte": "24",
+      "name_base": "1800",
+      "name_bytes": 768,
+      "name_value": "00",
+      "sat_base": "1b00",
+      "first_sat_y": "d0"
+    },
+    "expected_pixel": "For each y in [0,192), x modulo 8 below 4 has palette index 2; remaining pixels have palette index 4.",
+    "nmi": {
+      "handler_address": "6000",
+      "status_port": "a1",
+      "counter_address": "6080",
+      "expected_counter_at_second_field": "02"
+    },
+    "timing": {
+      "first_completed_field_tick": 59736,
+      "second_completed_field_tick": 119472,
+      "first_active_end_nmi_tick": 43776,
+      "second_active_end_nmi_tick": 103512
+    },
+    "rights": "Original project-authored guest and generated bytes; no external assets or code; Apache-2.0."
+  },
+  "input_oracle": {
+    "ancestry": "Original literal Z80 instructions in emit_input_fixture strobe and read ports E0/E2, store the returned bytes at the named RAM slots, and write each byte to eight rows of its named pattern. The raw-byte acceptance oracle is independently calculated from the frozen active-low direction/key table and selected-fire policy; the pixel oracle follows the explicit Graphics I pattern, name and color tables.",
+    "ram": {
+      "p1_joystick": "6080",
+      "p2_joystick": "6081",
+      "p1_keypad": "6082",
+      "p2_keypad": "6083",
+      "completed_scans_low": "6084",
+      "completed_scans_high": "6085",
+      "setup_marker": "60ff",
+      "setup_marker_value": "a5"
+    },
+    "scan": {
+      "joystick_strobe": "c0",
+      "keypad_strobe": "80",
+      "port_reads": [
+        "e0",
+        "e2"
+      ],
+      "guest_nops_after_each_strobe": 10,
+      "nominal_t_states_per_nop": 4,
+      "counter_increment": "After all four raw RAM bytes are stored and all four eight-row patterns are written."
+    },
+    "registers": {
+      "r0": "00",
+      "r1": "40",
+      "r2": "06",
+      "r3": "ff",
+      "r4": "00",
+      "r5": "36",
+      "r7": "04"
+    },
+    "vram": {
+      "pattern_base": "0000",
+      "blank_pattern_bytes": 8,
+      "indicator_pattern_addresses": [
+        "0008",
+        "0010",
+        "0018",
+        "0020"
+      ],
+      "rows_per_indicator": 8,
+      "name_base": "1800",
+      "first_names": [
+        "01",
+        "02",
+        "03",
+        "04"
+      ],
+      "remaining_names": 764,
+      "remaining_name_value": "00",
+      "color_base": "3fc0",
+      "color_byte": "24",
+      "sat_base": "1b00",
+      "first_sat_y": "d0"
+    },
+    "acceptance_vector": {
+      "p1": "north + left fire + keypad 1",
+      "p2": "southwest + right fire + keypad hash",
+      "raw_bytes_in_ram_order": [
+        "3e",
+        "73",
+        "7d",
+        "36"
+      ]
+    },
+    "expected_pixel": "For y<8 and x<32, select raw byte [3e,73,7d,36][x/8], MSB first within its tile; set bits are palette index 2 and clear bits are index 4. Every other pixel is palette index 4.",
+    "rights": "Original project-authored guest and generated bytes; no external assets or protected firmware/game bytes; Apache-2.0."
+  },
+  "av_oracle": {
+    "ancestry": "All expected RAM, audio, interrupt and pixel results are independently derived from original emitted Z80 opcodes, the frozen nominal device rules, and the listed Graphics I tables. No expected output is sampled from ColecoLoco or another emulator.",
+    "rights": "Original project-authored guest and generated bytes; no external assets, protected firmware or game bytes; Apache-2.0.",
+    "ram": {
+      "nmi_handler": "6000",
+      "p1_joystick": "6080",
+      "p2_joystick": "6081",
+      "p1_keypad": "6082",
+      "p2_keypad": "6083",
+      "completed_scans_low": "6084",
+      "completed_scans_high": "6085",
+      "nmi_count_low": "6090",
+      "nmi_count_high": "6091",
+      "last_acknowledged_status": "6092",
+      "sound_ready_marker": "60f0",
+      "sound_ready_value": "34",
+      "setup_marker": "60ff",
+      "setup_marker_value": "a5",
+      "stack_top": "7fff"
+    },
+    "audio": {
+      "port_low_byte": "e0",
+      "boot_writes_in_order": [
+        "3f",
+        "84",
+        "03",
+        "90"
+      ],
+      "accepted_guest_ticks": [
+        38,
+        87,
+        136,
+        185
+      ],
+      "schedule_basis": "Count the synthetic reset JP as 11 T-states (10 opcode cycles plus the established one-M1 wait), LD SP,nn as 11, LD A,n as 8, and OUT (n),A through its first I/O write request as 8. Each PSG-accepted write starts its 32-edge busy interval on that acceptance T-state; 31 following CPU samples are held before READY is observed high. Therefore the straight-line write acceptances are 38, 87, 136 and 185. This literal source-derived schedule is frozen before comparison with runtime traces.",
+      "resulting_tone0_period": 52,
+      "resulting_tone0_attenuation": 0,
+      "first_period52_toggle_tick": 832,
+      "sample_rate_hz": 48000,
+      "sample_ticks": [
+        75,
+        150,
+        224,
+        299,
+        373,
+        448,
+        523,
+        597,
+        672,
+        746,
+        821,
+        895,
+        970
+      ],
+      "expected_samples_at_listed_ticks": [
+        0,
+        0,
+        -4096,
+        -4096,
+        -4096,
+        -4096,
+        -4096,
+        -4096,
+        -4096,
+        -4096,
+        -4096,
+        4096,
+        4096
+      ],
+      "expectation_basis": "Volume remains disabled for the first two sample boundaries, 75 and 150. At 185 it is enabled while the reset-origin tone output remains low; the period reaches its first terminal edge at tick 832. Samples 224 through 821 are therefore -4096 and samples 895/970 are +4096. Values are the declared integer diagnostic model, not an analog or physical-board measurement."
+    },
+    "nmi": {
+      "status_port": "a1",
+      "acknowledged_status_value": "80",
+      "handler_behavior": "Reads VDP status on the real CPU NMI path, stores the acknowledged F flag byte at 6092, increments the 16-bit count at 6090/6091, restores AF, and returns with RETN.",
+      "first_active_end_tick": 43776,
+      "second_active_end_tick": 103512,
+      "first_completed_field_tick": 59736,
+      "second_completed_field_tick": 119472,
+      "scans_and_nmis_at_second_completed_field": 2,
+      "scan_completion": "After each NMI, the main guest reads both ports in both strobe modes, updates all four indicator patterns, then increments the 16-bit scan counter before returning to HALT."
+    },
+    "scan": {
+      "joystick_strobe": "c0",
+      "keypad_strobe": "80",
+      "port_reads": [
+        "e0",
+        "e2"
+      ],
+      "guest_nops_after_each_strobe": 10,
+      "nominal_t_states_per_nop": 4,
+      "raw_neutral_bytes_in_ram_order": [
+        "7f",
+        "7f",
+        "7f",
+        "7f"
+      ],
+      "graphics_i_pattern_rows": "Each raw byte is repeated on all eight rows of its indicator pattern at 0008, 0010, 0018 or 0020."
+    },
+    "vram": {
+      "pattern_base": "0000",
+      "blank_pattern_rows": 8,
+      "indicator_patterns": [
+        "0008",
+        "0010",
+        "0018",
+        "0020"
+      ],
+      "first_names": [
+        "01",
+        "02",
+        "03",
+        "04"
+      ],
+      "remaining_names": 764,
+      "remaining_name_value": "00",
+      "color_base": "3fc0",
+      "color_byte": "24",
+      "sat_base": "1b00",
+      "first_sat_y": "d0"
+    },
+    "registers": {
+      "r0": "00",
+      "r1": "60",
+      "r2": "06",
+      "r3": "ff",
+      "r4": "00",
+      "r5": "36",
+      "r7": "04"
+    },
+    "expected_pixel": "After two fields with neutral logical input, every sampled frame pixel is palette index 4 except the first 32 pixels of each of the first eight rows. The four 8x8 tiles repeat raw byte 7f MSB first, so x=0 in each tile is index 4 and x=1..7 is index 2. For replay inputs, substitute the four named raw RAM bytes with the same Graphics I rule; all pixels outside the indicator row remain index 4.",
+    "fixture_scope": "One coordinated original guest proves CPU PSG writes, copied PCM, controller RAM, complete indexed pixels, and real VDP NMI acknowledgement together. The accepted schedule and logical output qualify the emulator model, not physical board behavior or ordinary BIOS/retail software.",
+    "test_evidence": {
+      "consumer_source": {
+        "path": "tests/consumer/av.c",
+        "sha256": "47ff7c018d89584e0b8d4b43a42ceec915b071c1dafbff05d9f683378a6e6420",
+        "rights": "Original project-authored test code; no external assets or protected firmware/game bytes; Apache-2.0."
+      },
+      "probes": {
+        "boot_tone": {
+          "accepted_guest_ticks": [
+            38,
+            87,
+            136,
+            185
+          ],
+          "expected_sample_ticks": [
+            75,
+            150,
+            224,
+            299,
+            373,
+            448,
+            523,
+            597,
+            672,
+            746,
+            821,
+            895,
+            970
+          ],
+          "expected_samples": [
+            0,
+            0,
+            -4096,
+            -4096,
+            -4096,
+            -4096,
+            -4096,
+            -4096,
+            -4096,
+            -4096,
+            -4096,
+            4096,
+            4096
+          ],
+          "formula": "For sample tick t, output zero before 185; afterward output -4096 while floor(t/832) is even and +4096 while odd.",
+          "image": {
+            "artifact": "av.bin",
+            "sha256": "9367408e3948eaaf04e8b15c83324e6e9bea85be19d077318bd4e41455360bbd",
+            "size": 32768
+          },
+          "program_source": "fixtures/emit.py:emit_av_fixture",
+          "rights": "Original project-authored guest and generated bytes; no external assets or protected firmware/game bytes; Apache-2.0.",
+          "write_values": [
+            "3f",
+            "84",
+            "03",
+            "90"
+          ]
+        },
+        "continuation_tone": {
+          "accepted_guest_ticks": [
+            38,
+            87,
+            136,
+            185,
+            234
+          ],
+          "advance_ticks": 16600,
+          "expected_pcm": {
+            "anchor_samples": [
+              0,
+              0,
+              0,
+              -4096,
+              -4096,
+              -4096,
+              -4096,
+              4096,
+              4096
+            ],
+            "anchor_ticks": [
+              75,
+              150,
+              224,
+              299,
+              373,
+              448,
+              523,
+              597,
+              672
+            ],
+            "formula": "For sample k at t=ceil(k*3579545/48000), output 0 before t=234; then -4096 while floor(t/576) is even and +4096 while odd. The 0x02 continuation precedes the 0x90 volume latch, producing period 36 without resetting the /16 divider phase."
+          },
+          "image": {
+            "sha256": "2e4ab0f4892bc40baf64a1b989dc4d14bd5eb15c10d4fa585e5f1e549df4c9be",
+            "size": 32768
+          },
+          "program_recipe": {
+            "per_write": [
+              "3e",
+              "value",
+              "d3",
+              "e0"
+            ],
+            "remaining_image_bytes": "zero-filled to 32768 bytes",
+            "stack_setup": [
+              "31",
+              "ff",
+              "7f"
+            ],
+            "terminal_opcode": "76",
+            "write_values": [
+              "3f",
+              "84",
+              "03",
+              "02",
+              "90"
+            ]
+          },
+          "rights": "Original project-authored test guest and generated bytes; no external assets or protected firmware/game bytes; Apache-2.0.",
+          "sample_count": 222
+        },
+        "periodic_noise": {
+          "accepted_guest_ticks": [
+            38,
+            87
+          ],
+          "advance_ticks": 16600,
+          "expected_pcm": {
+            "first_32_output_bits": "00000000000000100000000000000100",
+            "formula": "At sample tick t, remain zero before accepted volume write 87; then output +4096 when the newest 512-clock LFSR output bit is 1, otherwise -4096. Count shifts from accepted control write 38 using floor((t-38+1)/512).",
+            "shift_period_clocks": 512
+          },
+          "image": {
+            "sha256": "0eb37df051daab2d80d2176704aaea73e9d49537da74d15db3110027d0e7bb4a",
+            "size": 32768
+          },
+          "program_recipe": {
+            "per_write": [
+              "3e",
+              "value",
+              "d3",
+              "e0"
+            ],
+            "remaining_image_bytes": "zero-filled to 32768 bytes",
+            "stack_setup": [
+              "31",
+              "ff",
+              "7f"
+            ],
+            "terminal_opcode": "76",
+            "write_values": [
+              "e0",
+              "f0"
+            ]
+          },
+          "rights": "Original project-authored test guest and generated bytes; no external assets or protected firmware/game bytes; Apache-2.0.",
+          "sample_count": 222
+        },
+        "reset_silence": {
+          "accepted_guest_ticks": [],
+          "advance_ticks": 16600,
+          "expected_pcm": {
+            "anchor_samples": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "anchor_ticks": [
+              75,
+              150,
+              224,
+              299
+            ],
+            "formula": "Every sample is zero."
+          },
+          "image": {
+            "sha256": "4dd7a707200ac89a1d130d77902535e54c97b886e6f4487e61c4d799616e6f4a",
+            "size": 32768
+          },
+          "program_recipe": {
+            "per_write": [
+              "3e",
+              "value",
+              "d3",
+              "e0"
+            ],
+            "remaining_image_bytes": "zero-filled to 32768 bytes",
+            "stack_setup": [
+              "31",
+              "ff",
+              "7f"
+            ],
+            "terminal_opcode": "76",
+            "write_values": []
+          },
+          "rights": "Original project-authored test guest and generated bytes; no external assets or protected firmware/game bytes; Apache-2.0.",
+          "sample_count": 222
+        },
+        "tone_mute": {
+          "accepted_guest_ticks": [
+            38,
+            87,
+            136,
+            185,
+            234
+          ],
+          "advance_ticks": 2000,
+          "expected_pcm": {
+            "anchor_samples": [
+              0,
+              0,
+              -4096,
+              0,
+              0
+            ],
+            "anchor_ticks": [
+              75,
+              150,
+              224,
+              299,
+              373
+            ],
+            "formula": "For sample tick t, output -4096 only when 185<=t<234; output zero otherwise. The tone's first period-52 toggle is at 832, after the mute write."
+          },
+          "image": {
+            "sha256": "469241f9e19aaf53c2b2a70accf87e751b61a793e7144cfdc8a0b051534ddb38",
+            "size": 32768
+          },
+          "program_recipe": {
+            "per_write": [
+              "3e",
+              "value",
+              "d3",
+              "e0"
+            ],
+            "remaining_image_bytes": "zero-filled to 32768 bytes",
+            "stack_setup": [
+              "31",
+              "ff",
+              "7f"
+            ],
+            "terminal_opcode": "76",
+            "write_values": [
+              "3f",
+              "84",
+              "03",
+              "90",
+              "9f"
+            ]
+          },
+          "rights": "Original project-authored test guest and generated bytes; no external assets or protected firmware/game bytes; Apache-2.0.",
+          "sample_count": 26
+        },
+        "white_noise": {
+          "accepted_guest_ticks": [
+            38,
+            87
+          ],
+          "advance_ticks": 16600,
+          "expected_pcm": {
+            "first_32_output_bits": "00000000000000100000000000001100",
+            "formula": "At sample tick t, remain zero before accepted volume write 87; then output +4096 when the newest 512-clock LFSR output bit is 1, otherwise -4096. Count shifts from accepted control write 38 using floor((t-38+1)/512).",
+            "shift_period_clocks": 512
+          },
+          "image": {
+            "sha256": "b7b6750a6de03962953ded83a706fc68146aa9e7325f987ed2542a1d202ee500",
+            "size": 32768
+          },
+          "program_recipe": {
+            "per_write": [
+              "3e",
+              "value",
+              "d3",
+              "e0"
+            ],
+            "remaining_image_bytes": "zero-filled to 32768 bytes",
+            "stack_setup": [
+              "31",
+              "ff",
+              "7f"
+            ],
+            "terminal_opcode": "76",
+            "write_values": [
+              "e4",
+              "f0"
+            ]
+          },
+          "rights": "Original project-authored test guest and generated bytes; no external assets or protected firmware/game bytes; Apache-2.0.",
+          "sample_count": 222
+        }
+      },
+      "replay": {
+        "ancestry": "Logical input vectors are applied at each epoch boundary. Expected raw bytes follow the named active-low controller and fire tables; expected pixels follow the emitted Graphics I pattern/name/color writes. Audio values follow the accepted boot writes and the integer period-52, /16, Q12 model. Expectations are computed independently of emulator output.",
+        "audio": {
+          "accepted_boot_writes": [
+            "3f",
+            "84",
+            "03",
+            "90"
+          ],
+          "accepted_guest_ticks": [
+            38,
+            87,
+            136,
+            185
+          ],
+          "amplitude": [
+            -4096,
+            4096
+          ],
+          "clock_hz": 3579545,
+          "divider": 16,
+          "expectation_use": "Compare each indexed sample in every run; hashes or cross-run agreement supplement, but do not replace, this literal formula.",
+          "first_sample_index": 0,
+          "first_toggle_tick": 832,
+          "formula": "For sample event tick t, output zero before 185; afterward output -4096 while floor(t/832) is even and +4096 while odd.",
+          "period": 52,
+          "rate_hz": 48000,
+          "sample_count": 6408,
+          "sample_interval": "sample k is observed at ceil(k*3579545/48000) guest T-states",
+          "tick_end": 477888
+        },
+        "epochs": [
+          {
+            "acknowledged_nmis": 2,
+            "completed_scans": 2,
+            "epoch": 1,
+            "frame_completed_at_tick": 119472,
+            "frame_number": 2,
+            "last_acknowledged_status": "80",
+            "logical_inputs": {
+              "p1": {
+                "directions": [],
+                "fire": [],
+                "keypad": []
+              },
+              "p2": {
+                "directions": [],
+                "fire": [],
+                "keypad": []
+              }
+            },
+            "pixel_rule": "For y<8 and x<32, select raw_ram_6080_to_6083[x/8] MSB-first; set bits are palette index 2, clear bits are index 4. All other pixels are index 4.",
+            "raw_ram_6080_to_6083": [
+              "7f",
+              "7f",
+              "7f",
+              "7f"
+            ],
+            "setup_marker": "a5",
+            "sound_ready_marker": "34",
+            "tick_end": 119472
+          },
+          {
+            "acknowledged_nmis": 4,
+            "completed_scans": 4,
+            "epoch": 2,
+            "frame_completed_at_tick": 238944,
+            "frame_number": 4,
+            "last_acknowledged_status": "80",
+            "logical_inputs": {
+              "p1": {
+                "directions": [
+                  "north"
+                ],
+                "fire": [
+                  "left"
+                ],
+                "keypad": [
+                  "1"
+                ]
+              },
+              "p2": {
+                "directions": [
+                  "south",
+                  "west"
+                ],
+                "fire": [
+                  "right"
+                ],
+                "keypad": [
+                  "hash"
+                ]
+              }
+            },
+            "pixel_rule": "For y<8 and x<32, select raw_ram_6080_to_6083[x/8] MSB-first; set bits are palette index 2, clear bits are index 4. All other pixels are index 4.",
+            "raw_ram_6080_to_6083": [
+              "3e",
+              "73",
+              "7d",
+              "36"
+            ],
+            "setup_marker": "a5",
+            "sound_ready_marker": "34",
+            "tick_end": 238944
+          },
+          {
+            "acknowledged_nmis": 6,
+            "completed_scans": 6,
+            "epoch": 3,
+            "frame_completed_at_tick": 358416,
+            "frame_number": 6,
+            "last_acknowledged_status": "80",
+            "logical_inputs": {
+              "p1": {
+                "directions": [
+                  "north",
+                  "east"
+                ],
+                "fire": [
+                  "left",
+                  "right"
+                ],
+                "keypad": [
+                  "0"
+                ]
+              },
+              "p2": {
+                "directions": [
+                  "north",
+                  "west"
+                ],
+                "fire": [
+                  "left",
+                  "right"
+                ],
+                "keypad": [
+                  "8"
+                ]
+              }
+            },
+            "pixel_rule": "For y<8 and x<32, select raw_ram_6080_to_6083[x/8] MSB-first; set bits are palette index 2, clear bits are index 4. All other pixels are index 4.",
+            "raw_ram_6080_to_6083": [
+              "3c",
+              "36",
+              "3a",
+              "31"
+            ],
+            "setup_marker": "a5",
+            "sound_ready_marker": "34",
+            "tick_end": 358416
+          },
+          {
+            "acknowledged_nmis": 8,
+            "completed_scans": 8,
+            "epoch": 4,
+            "frame_completed_at_tick": 477888,
+            "frame_number": 8,
+            "last_acknowledged_status": "80",
+            "logical_inputs": {
+              "p1": {
+                "directions": [],
+                "fire": [],
+                "keypad": []
+              },
+              "p2": {
+                "directions": [],
+                "fire": [],
+                "keypad": []
+              }
+            },
+            "pixel_rule": "For y<8 and x<32, select raw_ram_6080_to_6083[x/8] MSB-first; set bits are palette index 2, clear bits are index 4. All other pixels are index 4.",
+            "raw_ram_6080_to_6083": [
+              "7f",
+              "7f",
+              "7f",
+              "7f"
+            ],
+            "setup_marker": "a5",
+            "sound_ready_marker": "34",
+            "tick_end": 477888
+          }
+        ],
+        "fixture": {
+          "artifact": "av.bin",
+          "sha256": "9367408e3948eaaf04e8b15c83324e6e9bea85be19d077318bd4e41455360bbd",
+          "size": 32768
+        },
+        "rights": "Replay code and vectors are original project-authored Apache-2.0 work; no external assets or protected firmware/game bytes.",
+        "runs": [
+          "fresh-1",
+          "fresh-2",
+          "split-at-sample-field-ready-boundaries",
+          "interleaved-handle-1",
+          "interleaved-handle-2"
+        ],
+        "source_path": "tests/consumer/av.c"
+      }
+    }
+  },
+  "rights": {
+    "source": "Original project-authored work, Apache-2.0.",
+    "generated_bytes": "Generated only from the original source above.",
+    "external_assets": [],
+    "redistribution": "Apache-2.0 for original project-authored code and generated fixtures; the vendored Z80 retains its zlib/libpng notice."
+  },
+  "boot_oracle": {
+    "consumer_source": {
+      "path": "tests/consumer/boot.c",
+      "role": "Installed-only public API boot and literal guest oracle.",
+      "sha256": "3897529f4da65ee19f866b002fb4b826380f1e29be26bfc035d132bbfcddc415"
+    },
+    "entry_targets": {
+      "boot-a.bin": "8120",
+      "boot-b.bin": "8350"
+    },
+    "header": {
+      "accepted_range": "8000-ffff",
+      "address": "8000",
+      "direct_entry_guard": "HALT at 8002 after the two signature bytes",
+      "entry_pointer_address": "800a",
+      "pointer_byte_order": "little-endian",
+      "signature": "55aa",
+      "transfer": "JP (HL) after signature and range validation"
+    },
+    "negative_controls": {
+      "boot-bad-pointer.bin": {
+        "expected_ram": {
+          "6000": "a1",
+          "6001": "01",
+          "6002": "00",
+          "6003": "c3",
+          "6004": "e2",
+          "6006": "f0",
+          "6007": "73",
+          "60ff": "00"
+        },
+        "recipe": "Only the little-endian header pointer changes to out-of-range 7fff."
+      },
+      "boot-bad-signature.bin": {
+        "expected_ram": {
+          "6000": "a1",
+          "6001": "01",
+          "6002": "00",
+          "6003": "c3",
+          "6004": "e1",
+          "6006": "f0",
+          "6007": "73",
+          "60ff": "00"
+        },
+        "recipe": "Only signature byte 8000 differs from boot-a (00 instead of 55)."
+      },
+      "boot-loop-entry.bin": {
+        "expected_ram": {
+          "6000": "a1",
+          "6001": "01",
+          "6002": "00",
+          "6003": "c3",
+          "6004": "00",
+          "6006": "f0",
+          "6007": "73",
+          "60ff": "00"
+        },
+        "recipe": "Valid 55aa header points to an intentional JP 8120 loop."
+      },
+      "firmware-loop.bin": {
+        "expected_ram": {
+          "6000": "00",
+          "6001": "00",
+          "6002": "00",
+          "6003": "00",
+          "6004": "00",
+          "6006": "00",
+          "6007": "00",
+          "60ff": "00"
+        },
+        "recipe": "JP 0000 from reset; exact-size firmware creation is accepted."
+      }
+    },
+    "profile": "base-ntsc",
+    "ram_literals": {
+      "cartridge_entry": {
+        "address": "6002",
+        "boot-a.bin": "31",
+        "boot-b.bin": "62"
+      },
+      "completion": {
+        "address": "60ff",
+        "value": "a5"
+      },
+      "firmware_start": {
+        "address": "6000",
+        "firmware-alt.bin": "b2",
+        "firmware.bin": "a1"
+      },
+      "post_call_return": {
+        "address": "6003",
+        "value": "c3"
+      },
+      "stack_pointer": {
+        "address": "6006",
+        "high": "73",
+        "low": "f0"
+      },
+      "startup_counter": {
+        "address": "6001",
+        "first_run": "01"
+      },
+      "validation_error": {
+        "address": "6004",
+        "bad_pointer": "e2",
+        "bad_signature": "e1"
+      }
+    },
+    "reset": {
+      "entry": "0000",
+      "instructions": [
+        "DI",
+        "LD SP,$73F0"
+      ],
+      "nmi_forwarding": false,
+      "polling": true,
+      "vdp_register_1": {
+        "interrupt_enable": false,
+        "port": "a1",
+        "value": "00"
+      }
+    },
+    "rights": "Original project-authored source and generated bytes; no imported firmware, font, assets, or protected content; Apache-2.0.",
+    "source": "Original project-authored reset code, Z80 instruction encodings, ColecoVision header bytes, and public RAM observations.",
+    "work_budget": {
+      "accepted_api_status": "CV_STATUS_OK",
+      "advance_slice_guest_ticks": 256,
+      "exhaustion_stop_reason": "CV_ADVANCE_BUDGET_EXHAUSTED",
+      "per_negative_attempt_guest_ticks": 8192,
+      "repeat_epochs": [
+        "fresh",
+        "reset",
+        "replacement",
+        "isolated"
+      ],
+      "semantic_success_requires": "A fresh startup counter, the exact header-selected entry marker, and the final completion literal."
+    }
+  },
+  "game_oracle": {
+    "consumer_source": {
+      "path": "tests/consumer/game.c",
+      "role": "Installed-only public normal-firmware game consumer and independent TITLE/play oracle.",
+      "sha256": "55a33307ea4a5d6b3bebb83501fb5c95c23c302a1ca2f2d897f24bb76c607079"
+    },
+    "counter_rollover": {
+      "field2_poll_count": "fffe",
+      "fixture": "gem-grid-counter-wrap.bin",
+      "initial_poll_count": "fffc",
+      "observed_at_fields": [
+        3,
+        4
+      ],
+      "seed_recipe": "emit_gem_grid_fixture(0xFFFC); two source-audited startup polls advance to FFFE before the fixed third/fourth field observations; all normal guest increment code remains shared with gem-grid.bin",
+      "title_settle_fields": 4,
+      "transition": [
+        "ffff",
+        "0000"
+      ]
+    },
+    "header": {
+      "entry": "8100",
+      "entry_pointer_address": "800a",
+      "signature": "55aa",
+      "size": 32768
+    },
+    "initialization": {
+      "color_table": "3fc0",
+      "name_table": "1800",
+      "pattern_table": "0000",
+      "psg_writes": [
+        "3f",
+        "84",
+        "03",
+        "9f"
+      ],
+      "sat": "1b00",
+      "vdp_mode": "Graphics I"
+    },
+    "replay_scenario_names": [
+      "start",
+      "hold_release",
+      "win",
+      "loss",
+      "restart_win",
+      "restart_loss",
+      "bounds_north",
+      "bounds_east",
+      "bounds_south",
+      "bounds_west",
+      "hazard_4_4",
+      "hazard_9_2",
+      "revisit_gem_1",
+      "revisit_gem_2",
+      "priority_ne",
+      "priority_nw",
+      "priority_es",
+      "priority_sw",
+      "ignored_controls",
+      "terminal_freeze",
+      "fire_history"
+    ],
+    "replay_schedules": [
+      "fresh",
+      "fresh_repeat",
+      "split",
+      "interleaved_primary",
+      "interleaved_survivor"
+    ],
+    "result_groups": [
+      "header_boot",
+      "title",
+      "start",
+      "hold_release",
+      "win",
+      "loss",
+      "restart_win",
+      "restart_loss",
+      "bounds",
+      "priority",
+      "terminal_freeze",
+      "fire_history",
+      "independent_pixels",
+      "independent_audio",
+      "fresh_replay",
+      "split_replay",
+      "interleaved_replay",
+      "indexed_pcm",
+      "stable_frames",
+      "instance_isolation",
+      "counter_rollover"
+    ],
+    "rights": "Original project-authored guest, model, rules and generated bytes; no imported assets or protected firmware/game bytes; Apache-2.0.",
+    "rights_and_limits": "Original asset-free Apache-2.0 qualification; no stock firmware, retail-title, physical-console, or analog-audio claim.",
+    "rules": {
+      "path": "docs/gem-grid.md",
+      "sha256": "ff3194edfb8c1e63d2ac0838b21ee09196c6c6ff82d29c412443465df576e174"
+    },
+    "scenario_names": [
+      "start",
+      "hold_release",
+      "win",
+      "loss",
+      "restart_win",
+      "restart_loss",
+      "bounds_north",
+      "bounds_east",
+      "bounds_south",
+      "bounds_west",
+      "hazard_4_4",
+      "hazard_9_2",
+      "revisit_gem_1",
+      "revisit_gem_2",
+      "priority_ne",
+      "priority_nw",
+      "priority_es",
+      "priority_sw",
+      "ignored_controls",
+      "terminal_freeze",
+      "fire_history"
+    ],
+    "scenario_scripts": [
+      {
+        "epochs": 3,
+        "name": "start",
+        "script": "FF-"
+      },
+      {
+        "epochs": 7,
+        "name": "hold_release",
+        "script": "F-EEE-E"
+      },
+      {
+        "epochs": 19,
+        "name": "win",
+        "script": "F-E-E-S-S-E-E-E-S-S"
+      },
+      {
+        "epochs": 9,
+        "name": "loss",
+        "script": "F-E-E-E-E"
+      },
+      {
+        "epochs": 23,
+        "name": "restart_win",
+        "script": "F-E-E-S-S-E-E-E-S-SFF-E"
+      },
+      {
+        "epochs": 13,
+        "name": "restart_loss",
+        "script": "F-E-E-E-EFF-E"
+      },
+      {
+        "epochs": 4,
+        "name": "bounds_north",
+        "script": "FN-N"
+      },
+      {
+        "epochs": 23,
+        "name": "bounds_east",
+        "script": "FNE-E-E-E-E-E-E-E-E-E-E"
+      },
+      {
+        "epochs": 17,
+        "name": "bounds_south",
+        "script": "F-W-S-S-S-S-S-S-S"
+      },
+      {
+        "epochs": 5,
+        "name": "bounds_west",
+        "script": "F-W-W"
+      },
+      {
+        "epochs": 13,
+        "name": "hazard_4_4",
+        "script": "F-E-E-S-S-S-E"
+      },
+      {
+        "epochs": 19,
+        "name": "hazard_9_2",
+        "script": "F-E-S-E-E-E-E-E-E-E"
+      },
+      {
+        "epochs": 8,
+        "name": "revisit_gem_1",
+        "script": "F-E-EW-E"
+      },
+      {
+        "epochs": 10,
+        "name": "revisit_gem_2",
+        "script": "F-E-ES-SNS"
+      },
+      {
+        "epochs": 7,
+        "name": "priority_ne",
+        "script": "F-E-S-A"
+      },
+      {
+        "epochs": 7,
+        "name": "priority_nw",
+        "script": "F-E-S-B"
+      },
+      {
+        "epochs": 7,
+        "name": "priority_es",
+        "script": "F-E-S-C"
+      },
+      {
+        "epochs": 7,
+        "name": "priority_sw",
+        "script": "F-E-S-D"
+      },
+      {
+        "epochs": 3,
+        "name": "ignored_controls",
+        "script": "IJI"
+      },
+      {
+        "epochs": 16,
+        "name": "terminal_freeze",
+        "script": "F-E-E-E-EE-S-W--"
+      },
+      {
+        "epochs": 12,
+        "name": "fire_history",
+        "script": "Hh_h_h_h_h-F"
+      }
+    ],
+    "source": "Original authored Graphics I geometric tiles, board literals, and normal-firmware header guest in emit.py; independent C state/frame/audio expectations are sourced from docs/gem-grid.md.",
+    "state_bytes": {
+      "6100": "mode: 0 title, 1 play, 2 win, 3 loss",
+      "6101": "player x",
+      "6102": "player y",
+      "6103": "score",
+      "6104": "collected-gem bit mask",
+      "6105": "previous direction snapshot",
+      "6106": "previous left-fire state",
+      "6107": "last semantic event",
+      "6108-6109": "little-endian VDP status poll count; wraps and survives restart"
+    },
+    "timing": {
+      "event_render_blank_budget_ticks": 15960,
+      "event_render_bound_basis": "Static decoding finds 485 instructions in the emitted event-code span; the reachable event call graph adds 22 hazard-check, 37 collectible-check, 19 scratch-cell, and seven repeated 9-instruction name-cell bodies, for a 626-instruction envelope. Charge 20 T-states per instruction and reserve a full 32-cycle READY interval for each of 24 VDP cell writes and the PSG cue: 626*20 + 25*32 = 13320, below the 15960-tick blank interval.",
+      "event_render_bound_ticks": 13320,
+      "event_render_code_instructions": 485,
+      "event_render_instruction_charge_ticks": 20,
+      "event_render_instruction_envelope": 626,
+      "event_render_ready_interval_ticks": 32,
+      "event_render_ready_outputs": 25,
+      "event_render_repeated_helper_instructions": {
+        "collectible_check": 37,
+        "hazard_check": 22,
+        "scratch_cell": 19,
+        "seven_repeated_name_cells": 63
+      },
+      "first_toggle_tick": 832,
+      "input_epoch_ticks": 119472,
+      "max_event_render_name_cells": 8,
+      "setup_bound_ticks": 600,
+      "tone_period": 52
+    },
+    "title": {
+      "frames": 4,
+      "guest_ticks": 238944,
+      "literal_poll_count": 4
+    }
+  }
+}

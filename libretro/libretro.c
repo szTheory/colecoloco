@@ -1,0 +1,585 @@
+/*
+ * ColecoLoco libretro core
+ *
+ * Thin adapter over the installed ColecoLoco C11 core. It owns no guest
+ * semantics: the machine advances one nominal field per retro_run, and the
+ * adapter converts the core's index-8 frame and S16 mono PCM for libretro.
+ *
+ * Copyright 2026 ColecoLoco contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include "libretro.h"
+#include "colecoloco.h"
+
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define FIELD_TICKS UINT64_C(59736)
+#define FRAME_WIDTH CV_VIDEO_WIDTH
+#define FRAME_HEIGHT CV_VIDEO_HEIGHT
+#define FRAME_PITCH (FRAME_WIDTH * (unsigned)sizeof(uint16_t))
+#define AUDIO_MAX CV_AUDIO_MAX_SAMPLES_PER_ADVANCE
+#define DEADZONE 8000
+
+static retro_environment_t environ_cb;
+static retro_video_refresh_t video_cb;
+static retro_audio_sample_t audio_cb;
+static retro_audio_sample_batch_t audio_batch_cb;
+static retro_input_poll_t input_poll_cb;
+static retro_input_state_t input_state_cb;
+static retro_log_printf_t log_cb;
+
+static cv_machine *machine;
+static uint8_t pixels[CV_VIDEO_PIXEL_BYTES];
+static uint16_t rgb565[FRAME_WIDTH * FRAME_HEIGHT];
+static uint16_t black[FRAME_WIDTH * FRAME_HEIGHT];
+static int16_t mono[AUDIO_MAX];
+static int16_t stereo[AUDIO_MAX * 2];
+static uint16_t palette565[16];
+static uint64_t guest_tick;
+static uint64_t frame_number;
+static int logged_unsupported;
+static int logged_audio_not_ready;
+
+/* Documented host-side approximation of the TMS9918A palette. The core emits
+ * final four-bit indices; this table is a presentation choice, not a
+ * hardware-calibrated colour measurement. Index 0 is unused by the core. */
+static const uint8_t palette8[16][3] = {
+    {0, 0, 0},       {0, 0, 0},       {33, 200, 66},   {94, 220, 120},
+    {84, 85, 237},   {125, 118, 252}, {212, 82, 77},   {66, 235, 245},
+    {252, 85, 84},   {255, 121, 120}, {212, 193, 84},  {230, 206, 128},
+    {33, 176, 59},   {201, 91, 186},  {204, 204, 204}, {255, 255, 255}
+};
+
+static void log_msg(enum retro_log_level level, const char *fmt, ...) {
+    char buffer[1024];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(buffer, sizeof(buffer), fmt, args);
+    va_end(args);
+    if (log_cb)
+        log_cb(level, "%s", buffer);
+    else
+        fputs(buffer, stderr);
+}
+
+static uint16_t to_rgb565(uint8_t r, uint8_t g, uint8_t b) {
+    return (uint16_t)(((uint16_t)(r & 0xF8u) << 8) |
+                      ((uint16_t)(g & 0xFCu) << 3) |
+                      ((uint16_t)b >> 3));
+}
+
+static void init_palette(void) {
+    int i;
+    for (i = 0; i < 16; i++)
+        palette565[i] = to_rgb565(palette8[i][0], palette8[i][1], palette8[i][2]);
+}
+
+static int read_file_exact(const char *path, uint8_t **out, size_t expected) {
+    FILE *file;
+    long size;
+    uint8_t *bytes;
+
+    *out = NULL;
+    file = fopen(path, "rb");
+    if (!file)
+        return 0;
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
+        return 0;
+    }
+    size = ftell(file);
+    if (size < 0 || (size_t)size != expected) {
+        fclose(file);
+        return 0;
+    }
+    if (fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
+        return 0;
+    }
+    bytes = (uint8_t *)malloc(expected);
+    if (!bytes) {
+        fclose(file);
+        return 0;
+    }
+    if (fread(bytes, 1, expected, file) != expected) {
+        free(bytes);
+        fclose(file);
+        return 0;
+    }
+    fclose(file);
+    *out = bytes;
+    return 1;
+}
+
+static int read_file_bounded(const char *path, uint8_t **out, size_t *out_size,
+                             size_t maximum) {
+    FILE *file;
+    long size;
+    uint8_t *bytes;
+
+    *out = NULL;
+    *out_size = 0;
+    file = fopen(path, "rb");
+    if (!file)
+        return 0;
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
+        return 0;
+    }
+    size = ftell(file);
+    if (size <= 0 || (size_t)size > maximum) {
+        fclose(file);
+        return 0;
+    }
+    if (fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
+        return 0;
+    }
+    bytes = (uint8_t *)malloc((size_t)size);
+    if (!bytes) {
+        fclose(file);
+        return 0;
+    }
+    if (fread(bytes, 1, (size_t)size, file) != (size_t)size) {
+        free(bytes);
+        fclose(file);
+        return 0;
+    }
+    fclose(file);
+    *out = bytes;
+    *out_size = (size_t)size;
+    return 1;
+}
+
+static int load_bios(const char *system_dir, uint8_t **out) {
+    static const char *const names[] = {
+        "colecovision.rom", "coleco.rom", "bios.bin", "coleco/bios.bin",
+        "firmware.bin"
+    };
+    char path[4096];
+    size_t i;
+
+    *out = NULL;
+    if (!system_dir)
+        return 0;
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        int written = snprintf(path, sizeof(path), "%s/%s", system_dir, names[i]);
+        if (written < 0 || (size_t)written >= sizeof(path))
+            continue;
+        if (read_file_exact(path, out, CV_FIRMWARE_SIZE_BYTES))
+            return 1;
+    }
+    return 0;
+}
+
+static uint8_t normalize_directions(uint8_t directions) {
+    if ((directions & CV_DIRECTION_NORTH) && (directions & CV_DIRECTION_SOUTH))
+        directions = (uint8_t)(directions & ~CV_DIRECTION_SOUTH);
+    if ((directions & CV_DIRECTION_EAST) && (directions & CV_DIRECTION_WEST))
+        directions = (uint8_t)(directions & ~CV_DIRECTION_WEST);
+    return directions;
+}
+
+static uint16_t normalize_keys(uint16_t keys) {
+    int i;
+    if (keys == 0)
+        return 0;
+    for (i = 0; i < 12; i++) {
+        if (keys & (uint16_t)(1u << i))
+            return (uint16_t)(1u << i);
+    }
+    return 0;
+}
+
+static uint16_t keyboard_keys(void) {
+    static const struct {
+        unsigned key;
+        uint16_t bit;
+    } map[] = {
+        {RETROK_0, CV_KEYPAD_0}, {RETROK_1, CV_KEYPAD_1},
+        {RETROK_2, CV_KEYPAD_2}, {RETROK_3, CV_KEYPAD_3},
+        {RETROK_4, CV_KEYPAD_4}, {RETROK_5, CV_KEYPAD_5},
+        {RETROK_6, CV_KEYPAD_6}, {RETROK_7, CV_KEYPAD_7},
+        {RETROK_8, CV_KEYPAD_8}, {RETROK_9, CV_KEYPAD_9},
+        {RETROK_ASTERISK, CV_KEYPAD_STAR}, {RETROK_HASH, CV_KEYPAD_HASH}
+    };
+    uint16_t keys = 0;
+    size_t i;
+
+    if (!input_state_cb)
+        return 0;
+    for (i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+        if (input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, map[i].key))
+            keys |= map[i].bit;
+    }
+    return normalize_keys(keys);
+}
+
+/* Hold L3 to turn the D-pad and face/shoulder buttons into the 12-key keypad.
+ * This is a documented convenience mapping; the keyboard is the faithful path. */
+static uint16_t gamepad_keys(unsigned port) {
+    static const struct {
+        unsigned id;
+        uint16_t bit;
+    } map[] = {
+        {RETRO_DEVICE_ID_JOYPAD_A, CV_KEYPAD_0},
+        {RETRO_DEVICE_ID_JOYPAD_B, CV_KEYPAD_1},
+        {RETRO_DEVICE_ID_JOYPAD_X, CV_KEYPAD_2},
+        {RETRO_DEVICE_ID_JOYPAD_Y, CV_KEYPAD_3},
+        {RETRO_DEVICE_ID_JOYPAD_L, CV_KEYPAD_4},
+        {RETRO_DEVICE_ID_JOYPAD_R, CV_KEYPAD_5},
+        {RETRO_DEVICE_ID_JOYPAD_L2, CV_KEYPAD_6},
+        {RETRO_DEVICE_ID_JOYPAD_R2, CV_KEYPAD_7},
+        {RETRO_DEVICE_ID_JOYPAD_UP, CV_KEYPAD_8},
+        {RETRO_DEVICE_ID_JOYPAD_DOWN, CV_KEYPAD_9},
+        {RETRO_DEVICE_ID_JOYPAD_LEFT, CV_KEYPAD_STAR},
+        {RETRO_DEVICE_ID_JOYPAD_RIGHT, CV_KEYPAD_HASH}
+    };
+    uint16_t keys = 0;
+    size_t i;
+
+    if (!input_state_cb)
+        return 0;
+    if (!input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3))
+        return 0;
+    for (i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+        if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, map[i].id))
+            keys |= map[i].bit;
+    }
+    return normalize_keys(keys);
+}
+
+static void update_inputs(void) {
+    cv_controller_inputs inputs;
+    unsigned port;
+
+    memset(&inputs, 0, sizeof(inputs));
+    if (!machine || !input_state_cb)
+        return;
+
+    for (port = 0; port < 2; port++) {
+        uint8_t directions = 0;
+        uint8_t fire = 0;
+        uint16_t keys;
+        int16_t axis_x;
+        int16_t axis_y;
+
+        if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP))
+            directions |= CV_DIRECTION_NORTH;
+        if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN))
+            directions |= CV_DIRECTION_SOUTH;
+        if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT))
+            directions |= CV_DIRECTION_WEST;
+        if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT))
+            directions |= CV_DIRECTION_EAST;
+
+        axis_x = input_state_cb(port, RETRO_DEVICE_ANALOG,
+                                RETRO_DEVICE_INDEX_ANALOG_LEFT,
+                                RETRO_DEVICE_ID_ANALOG_X);
+        axis_y = input_state_cb(port, RETRO_DEVICE_ANALOG,
+                                RETRO_DEVICE_INDEX_ANALOG_LEFT,
+                                RETRO_DEVICE_ID_ANALOG_Y);
+        if (axis_x < -DEADZONE)
+            directions |= CV_DIRECTION_WEST;
+        else if (axis_x > DEADZONE)
+            directions |= CV_DIRECTION_EAST;
+        if (axis_y < -DEADZONE)
+            directions |= CV_DIRECTION_NORTH;
+        else if (axis_y > DEADZONE)
+            directions |= CV_DIRECTION_SOUTH;
+
+        if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B))
+            fire |= CV_FIRE_LEFT;
+        if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A))
+            fire |= CV_FIRE_RIGHT;
+
+        keys = (port == 0) ? keyboard_keys() : 0;
+        if (keys == 0)
+            keys = gamepad_keys(port);
+
+        inputs.ports[port].directions = normalize_directions(directions);
+        inputs.ports[port].fire_buttons = fire;
+        inputs.ports[port].keypad_keys = normalize_keys(keys);
+    }
+
+    if (cv_machine_set_controller_inputs(machine, &inputs) != CV_STATUS_OK)
+        log_msg(RETRO_LOG_WARN, "ColecoLoco: input snapshot refused; keeping prior snapshot\n");
+}
+
+static void convert_frame(void) {
+    int y;
+    for (y = 0; y < FRAME_HEIGHT; y++) {
+        const uint8_t *source = pixels + (size_t)y * CV_VIDEO_ROW_BYTES;
+        uint16_t *destination = rgb565 + (size_t)y * FRAME_WIDTH;
+        int x;
+        for (x = 0; x < FRAME_WIDTH; x++)
+            destination[x] = palette565[source[x] & 0x0Fu];
+    }
+}
+
+static void present_frame(void) {
+    cv_video_frame_info info;
+    cv_status status;
+
+    if (!video_cb)
+        return;
+    status = cv_machine_copy_video_frame(machine, pixels, sizeof(pixels), &info);
+    if (status == CV_STATUS_OK) {
+        convert_frame();
+        video_cb(rgb565, FRAME_WIDTH, FRAME_HEIGHT, FRAME_PITCH);
+        frame_number = info.frame_number;
+        return;
+    }
+    if (status == CV_STATUS_VIDEO_UNSUPPORTED && !logged_unsupported) {
+        log_msg(RETRO_LOG_WARN,
+                "ColecoLoco: completed field uses Text, Multicolor, external video, "
+                "4 KiB VRAM or an illegal mode; showing black. This is a refusal, "
+                "not a compatibility result.\n");
+        logged_unsupported = 1;
+    }
+    /* VIDEO_NOT_READY before the first field and unsupported fields both
+     * present black rather than a stale frame. */
+    video_cb(black, FRAME_WIDTH, FRAME_HEIGHT, FRAME_PITCH);
+}
+
+static void present_audio(void) {
+    cv_audio_block_info info;
+    cv_status status;
+    uint32_t i;
+
+    if (!audio_batch_cb)
+        return;
+    status = cv_machine_copy_audio_block(machine, mono, AUDIO_MAX, &info);
+    if (status != CV_STATUS_OK) {
+        if (status == CV_STATUS_AUDIO_NOT_READY && !logged_audio_not_ready) {
+            log_msg(RETRO_LOG_INFO, "ColecoLoco: audio is not ready before the first advance\n");
+            logged_audio_not_ready = 1;
+        }
+        return;
+    }
+    if (info.sample_count == 0)
+        return;
+    if (info.sample_count > AUDIO_MAX)
+        return;
+    for (i = 0; i < info.sample_count; i++) {
+        stereo[i * 2u] = mono[i];
+        stereo[i * 2u + 1u] = mono[i];
+    }
+    audio_batch_cb(stereo, info.sample_count);
+}
+
+void retro_set_environment(retro_environment_t cb) { environ_cb = cb; }
+void retro_set_video_refresh(retro_video_refresh_t cb) { video_cb = cb; }
+void retro_set_audio_sample(retro_audio_sample_t cb) { audio_cb = cb; }
+void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb) { audio_batch_cb = cb; }
+void retro_set_input_poll(retro_input_poll_t cb) { input_poll_cb = cb; }
+void retro_set_input_state(retro_input_state_t cb) { input_state_cb = cb; }
+
+unsigned retro_api_version(void) { return RETRO_API_VERSION; }
+
+void retro_get_system_info(struct retro_system_info *info) {
+    memset(info, 0, sizeof(*info));
+    info->library_name = "ColecoLoco";
+    info->library_version = "0.2.0-preview.1";
+    info->valid_extensions = "bin|rom|col|cv";
+    info->need_fullpath = true;
+    info->block_extract = false;
+}
+
+void retro_get_system_av_info(struct retro_system_av_info *info) {
+    memset(info, 0, sizeof(*info));
+    info->geometry.base_width = FRAME_WIDTH;
+    info->geometry.base_height = FRAME_HEIGHT;
+    info->geometry.max_width = FRAME_WIDTH;
+    info->geometry.max_height = FRAME_HEIGHT;
+    info->geometry.aspect_ratio = 4.0f / 3.0f;
+    info->timing.fps = 59.9227434043;
+    info->timing.sample_rate = (double)CV_AUDIO_SAMPLE_RATE_HZ;
+}
+
+void retro_init(void) {
+    struct retro_log_callback logger;
+
+    machine = NULL;
+    log_cb = NULL;
+    if (environ_cb && environ_cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &logger))
+        log_cb = logger.log;
+    init_palette();
+    memset(black, 0, sizeof(black));
+    guest_tick = 0;
+    frame_number = 0;
+    logged_unsupported = 0;
+    logged_audio_not_ready = 0;
+}
+
+void retro_deinit(void) {
+    if (machine) {
+        cv_machine_destroy(machine);
+        machine = NULL;
+    }
+}
+
+bool retro_load_game(const struct retro_game_info *game) {
+    const char *system_dir = NULL;
+    uint8_t *bios = NULL;
+    uint8_t *cartridge = NULL;
+    const uint8_t *cartridge_data = NULL;
+    size_t cartridge_size = 0;
+    cv_machine_config config;
+    cv_status status;
+    enum retro_pixel_format format = RETRO_PIXEL_FORMAT_RGB565;
+
+    if (!game || (!game->path && !game->data)) {
+        log_msg(RETRO_LOG_ERROR, "ColecoLoco: no cartridge supplied\n");
+        return false;
+    }
+    if (!environ_cb ||
+        !environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &system_dir) ||
+        !system_dir) {
+        log_msg(RETRO_LOG_ERROR,
+                "ColecoLoco: no system directory; place an 8 KiB ColecoVision "
+                "BIOS as colecovision.rom there\n");
+        return false;
+    }
+    if (!load_bios(system_dir, &bios)) {
+        log_msg(RETRO_LOG_ERROR,
+                "ColecoLoco: missing or wrong-size BIOS. Expected exactly 8192 "
+                "bytes in %s/colecovision.rom (also tries coleco.rom, bios.bin, "
+                "coleco/bios.bin)\n",
+                system_dir);
+        return false;
+    }
+
+    if (game->data && game->size > 0) {
+        cartridge_data = (const uint8_t *)game->data;
+        cartridge_size = game->size;
+    } else if (!read_file_bounded(game->path, &cartridge, &cartridge_size,
+                                  CV_CARTRIDGE_SIZE_BYTES)) {
+        free(bios);
+        log_msg(RETRO_LOG_ERROR,
+                "ColecoLoco: cartridge must be a flat 8192, 16384, 24576 or "
+                "32768-byte image; '%s' is missing or too large\n",
+                game->path ? game->path : "(null)");
+        return false;
+    } else {
+        cartridge_data = cartridge;
+    }
+
+    memset(&config, 0, sizeof(config));
+    config.profile = CV_PROFILE_BASE_NTSC;
+    config.boot_route = CV_BOOT_NORMAL_FIRMWARE;
+    config.firmware = (cv_byte_span){bios, CV_FIRMWARE_SIZE_BYTES};
+    status = cv_machine_create(&config, &machine);
+    free(bios);
+    if (status != CV_STATUS_OK || !machine) {
+        free(cartridge);
+        log_msg(RETRO_LOG_ERROR, "ColecoLoco: machine creation failed (%d)\n", (int)status);
+        return false;
+    }
+
+    status = cv_machine_load_flat_cartridge(
+        machine, (cv_byte_span){cartridge_data, cartridge_size});
+    free(cartridge);
+    if (status != CV_STATUS_OK) {
+        cv_machine_destroy(machine);
+        machine = NULL;
+        log_msg(RETRO_LOG_ERROR,
+                "ColecoLoco: cartridge refused (%d). Flat 8192/16384/24576/32768 "
+                "bytes only; mappers and non-admitted sizes are unsupported\n",
+                (int)status);
+        return false;
+    }
+
+    if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) {
+        cv_machine_destroy(machine);
+        machine = NULL;
+        log_msg(RETRO_LOG_ERROR, "ColecoLoco: frontend refused RGB565 video\n");
+        return false;
+    }
+
+    init_palette();
+    memset(black, 0, sizeof(black));
+    guest_tick = 0;
+    frame_number = 0;
+    logged_unsupported = 0;
+    logged_audio_not_ready = 0;
+    log_msg(RETRO_LOG_INFO,
+            "ColecoLoco: loaded %zu-byte cartridge with the normal firmware route; "
+            "one field = 59736 ticks, 59.9227 fields/s, 48 kHz mono PCM\n",
+            cartridge_size);
+    return true;
+}
+
+void retro_unload_game(void) {
+    if (machine) {
+        cv_machine_destroy(machine);
+        machine = NULL;
+    }
+}
+
+void retro_reset(void) {
+    if (!machine)
+        return;
+    if (cv_machine_reset(machine) != CV_STATUS_OK)
+        log_msg(RETRO_LOG_WARN, "ColecoLoco: reset refused\n");
+    guest_tick = 0;
+    frame_number = 0;
+    logged_unsupported = 0;
+    logged_audio_not_ready = 0;
+}
+
+void retro_run(void) {
+    cv_advance_result result;
+    cv_status status;
+
+    if (!machine) {
+        if (video_cb)
+            video_cb(black, FRAME_WIDTH, FRAME_HEIGHT, FRAME_PITCH);
+        return;
+    }
+    if (input_poll_cb)
+        input_poll_cb();
+    update_inputs();
+    status = cv_machine_advance(machine, FIELD_TICKS, &result);
+    if (status != CV_STATUS_OK) {
+        log_msg(RETRO_LOG_ERROR, "ColecoLoco: advance failed (%d)\n", (int)status);
+        if (video_cb)
+            video_cb(black, FRAME_WIDTH, FRAME_HEIGHT, FRAME_PITCH);
+        return;
+    }
+    guest_tick += result.ticks_advanced;
+    present_frame();
+    present_audio();
+}
+
+size_t retro_serialize_size(void) { return 0; }
+bool retro_serialize(void *data, size_t size) { (void)data; (void)size; return false; }
+bool retro_unserialize(const void *data, size_t size) { (void)data; (void)size; return false; }
+
+void retro_cheat_reset(void) {}
+void retro_cheat_set(unsigned index, bool enabled, const char *code) {
+    (void)index; (void)enabled; (void)code;
+}
+
+bool retro_load_game_special(unsigned type, const struct retro_game_info *info,
+                             size_t num) {
+    (void)type; (void)info; (void)num;
+    return false;
+}
+
+unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
+
+void *retro_get_memory_data(unsigned id) { (void)id; return NULL; }
+size_t retro_get_memory_size(unsigned id) { (void)id; return 0; }
+
+void retro_set_controller_port_device(unsigned port, unsigned device) {
+    if (device != RETRO_DEVICE_JOYPAD && device != RETRO_DEVICE_NONE)
+        log_msg(RETRO_LOG_INFO,
+                "ColecoLoco: port %u device %u ignored; standard logical "
+                "controllers are used\n", port, device);
+}

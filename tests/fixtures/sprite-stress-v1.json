@@ -1,0 +1,224 @@
+{
+  "cases": {
+    "display_off": {
+      "counters": {
+        "background_samples": 0,
+        "composite_slots": 0,
+        "occupancy_tests": 0,
+        "sat_scans": 0,
+        "sprite_pattern_bytes": 0
+      },
+      "description": "The normal tables with R1 bit 6 clear; every counter is zero and the backdrop field publishes.",
+      "registers": {
+        "r0": 0,
+        "r1": 0,
+        "r2": 22,
+        "r3": 255,
+        "r4": 8,
+        "r5": 182,
+        "r6": 0,
+        "r7": 4
+      },
+      "total": 0,
+      "vram_writes": {
+        "0000": "f0",
+        "0001": "f0",
+        "0002": "f0",
+        "0003": "f0",
+        "0004": "f0",
+        "0005": "f0",
+        "0006": "f0",
+        "0007": "f0",
+        "1b00": "10",
+        "1b04": "10",
+        "1b08": "10",
+        "1b0c": "10",
+        "1b10": "10",
+        "1b14": "10",
+        "1b18": "10",
+        "1b1c": "10",
+        "1b20": "10",
+        "1b24": "10",
+        "1b28": "10",
+        "1b2c": "10",
+        "1b30": "10",
+        "1b34": "10",
+        "1b38": "10",
+        "1b3c": "10",
+        "1b40": "10",
+        "1b44": "10",
+        "1b48": "10",
+        "1b4c": "10",
+        "1b50": "10",
+        "1b54": "10",
+        "1b58": "10",
+        "1b5c": "10",
+        "1b60": "10",
+        "1b64": "10",
+        "1b68": "10",
+        "1b6c": "10",
+        "1b70": "10",
+        "1b74": "10",
+        "1b78": "10",
+        "1b7c": "10",
+        "3fc0": "24"
+      }
+    },
+    "normal": {
+      "counters": {
+        "background_samples": 49152,
+        "composite_slots": 49152,
+        "occupancy_tests": 128,
+        "sat_scans": 6144,
+        "sprite_pattern_bytes": 32
+      },
+      "description": "Graphics I, display enabled, 32 SAT entries with no $D0 terminator; the first four entries draw on each of lines 17 through 24 and the field publishes.",
+      "registers": {
+        "r0": 0,
+        "r1": 64,
+        "r2": 22,
+        "r3": 255,
+        "r4": 8,
+        "r5": 182,
+        "r6": 0,
+        "r7": 4
+      },
+      "total": 104608,
+      "vram_writes": {
+        "0000": "f0",
+        "0001": "f0",
+        "0002": "f0",
+        "0003": "f0",
+        "0004": "f0",
+        "0005": "f0",
+        "0006": "f0",
+        "0007": "f0",
+        "1b00": "10",
+        "1b04": "10",
+        "1b08": "10",
+        "1b0c": "10",
+        "1b10": "10",
+        "1b14": "10",
+        "1b18": "10",
+        "1b1c": "10",
+        "1b20": "10",
+        "1b24": "10",
+        "1b28": "10",
+        "1b2c": "10",
+        "1b30": "10",
+        "1b34": "10",
+        "1b38": "10",
+        "1b3c": "10",
+        "1b40": "10",
+        "1b44": "10",
+        "1b48": "10",
+        "1b4c": "10",
+        "1b50": "10",
+        "1b54": "10",
+        "1b58": "10",
+        "1b5c": "10",
+        "1b60": "10",
+        "1b64": "10",
+        "1b68": "10",
+        "1b6c": "10",
+        "1b70": "10",
+        "1b74": "10",
+        "1b78": "10",
+        "1b7c": "10",
+        "3fc0": "24"
+      }
+    },
+    "terminator": {
+      "counters": {
+        "background_samples": 49152,
+        "composite_slots": 49152,
+        "occupancy_tests": 0,
+        "sat_scans": 192,
+        "sprite_pattern_bytes": 0
+      },
+      "description": "Graphics I, display enabled, SAT first Y byte $D0; the prepass counts the terminator read and stops.",
+      "registers": {
+        "r0": 0,
+        "r1": 64,
+        "r2": 22,
+        "r3": 255,
+        "r4": 8,
+        "r5": 182,
+        "r6": 0,
+        "r7": 4
+      },
+      "total": 98496,
+      "vram_writes": {
+        "0000": "f0",
+        "0001": "f0",
+        "0002": "f0",
+        "0003": "f0",
+        "0004": "f0",
+        "0005": "f0",
+        "0006": "f0",
+        "0007": "f0",
+        "1b00": "d0",
+        "3fc0": "24"
+      }
+    }
+  },
+  "counter_definitions": {
+    "active_display": "192 active lines times 256 active dots per field.",
+    "composite": "A composite slot is counted for every active display pixel while display is enabled; a non-zero sprite color replaces the sampled background pixel and a transparent sprite pixel leaves it unchanged.",
+    "display_off": "Every counter is zero when R1 bit 6 is clear; the field still publishes a supported backdrop frame.",
+    "terminator": "The prepass counts the $D0 read itself and stops; a missing $D0 counts all 32 entries."
+  },
+  "counter_schema": {
+    "background_samples": "One per active display pixel where the latched mode's sampler runs (Graphics I or Graphics II).",
+    "composite_slots": "One per active display pixel while display is enabled, independent of the latched mode.",
+    "occupancy_tests": "One per visible set sprite pattern pixel tested for occupancy, including each magnified sub-pixel.",
+    "sat_scans": "One per SAT Y-byte read in the per-active-line prepass, including the terminator read and every one of 32 reads when no $D0 appears.",
+    "sprite_pattern_bytes": "One per sprite pattern byte read for each drawn sprite line: one for an 8x8 sprite and two for a 16x16 sprite.",
+    "total": "The sum of the five named counters."
+  },
+  "derivation": "Counts are derived from the documented counter rules and this recipe alone, never from the C renderer. Each active field has 192 lines and 256 dots, so background_samples and composite_slots are 49152 when display is enabled. The normal SAT has no $D0, so each line reads all 32 entries: 32 times 192 equals 6144 sat_scans. Each of the 32 entries stores Y $10 with a zero X, name and color byte, so the four lowest-index entries draw on each of lines 17 through 24: 4 sprites times 8 lines equals 32 sprite_pattern_bytes, and the pattern row $F0 sets four bits per sprite-line, so 4 bits times 4 sprites times 8 lines equals 128 occupancy_tests. The sprite delta is 32 plus 128 equals 160, so the normal total rises from 104448 to 104608. The terminator case reads one entry per line: 192 sat_scans. The display-off case reads no SAT and samples no pixels, so every counter is zero. The naive control scans all 32 entries at every active display pixel: 32 times 49152 equals 1572864 sat_scans, which is exactly the naive total minus its background and composite counters. The frozen margin is 15 times the normal total; the naive total is 15.975 times the normal total 104608.",
+  "kind": "sprite-stress-work",
+  "naive": {
+    "counters": {
+      "background_samples": 49152,
+      "composite_slots": 49152,
+      "occupancy_tests": 0,
+      "sat_scans": 1572864,
+      "sprite_pattern_bytes": 0
+    },
+    "description": "Test-only per-pixel control: skips the per-line SAT prepass and scans up to 32 SAT entries at every active display pixel, including the terminator read, without changing rendered pixels.",
+    "total": 1671168
+  },
+  "naive_margin": 15,
+  "oracle": "tools/vdp_oracle.py",
+  "phase10_delta": {
+    "delta": 160,
+    "description": "Phase 10 deliberately re-froze this manifest because Graphics I sprite drawing, fifth-sprite status and collision entered the counted path. The five-counter schema and the recipe are unchanged; only the two previously-zero sprite counters move. This delta is recorded, not loosened, widened or replaced.",
+    "naive_margin": 15,
+    "naive_ratio": 15.975,
+    "naive_total": 1671168,
+    "occupancy_tests": {
+      "after": 128,
+      "before": 0
+    },
+    "sprite_pattern_bytes": {
+      "after": 32,
+      "before": 0
+    },
+    "total": {
+      "after": 104608,
+      "before": 104448
+    }
+  },
+  "schema": 1,
+  "source_citation": "TI TMS9918A/TMS9928A/TMS9929A Video Display Processors Data Manual, November 1982: SAT layout and $D0 terminator, active display geometry and the per-line sprite scan.",
+  "source_sha256": "bea3a31955aaa038c6ec9f3821f8bb420cd5ec142e3440611551a620fdc1f506",
+  "workload": {
+    "active_dots": 256,
+    "active_lines": 192,
+    "display_enable_bit": "r1 bit 6",
+    "sat_base": "1b00",
+    "sat_entries": 32,
+    "sat_terminator": "d0"
+  }
+}

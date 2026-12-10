@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "name": "floooh/chips Z80 core",
+  "source_url": "https://github.com/floooh/chips/blob/7ef8776f637a6424ac615da64de6b968b06de791/chips/z80.h",
+  "source_commit": "7ef8776f637a6424ac615da64de6b968b06de791",
+  "vendored_path": "third_party/chips/z80.h",
+  "sha256": "6ca70ffd91b1bdbaf00f7a41e7092b326145fd1c95dcdd7bb01183370de734f3",
+  "license": "zlib/libpng license",
+  "notice": "The upstream license notice is retained unchanged in the vendored header.",
+  "review": {
+    "source_identity_verified": true,
+    "digest_verified_before_admission": true,
+    "notice_retained": true,
+    "altered": false,
+    "reviewed_on": "2026-11-10"
+  },
+  "build_policy": "Vendored source; no package-manager install or automatic build fetch."
+}
