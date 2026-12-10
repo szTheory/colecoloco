@@ -212,7 +212,7 @@
   },
   "schema": 1,
   "source_citation": "TI TMS9918A/TMS9928A/TMS9929A Video Display Processors Data Manual, November 1982: SAT layout and $D0 terminator, active display geometry and the per-line sprite scan.",
-  "source_sha256": "bea3a31955aaa038c6ec9f3821f8bb420cd5ec142e3440611551a620fdc1f506",
+  "source_sha256": "3c8e522e4252b53245e3382446ab939122ad31b54924191916e08a41e4783911",
   "workload": {
     "active_dots": 256,
     "active_lines": 192,

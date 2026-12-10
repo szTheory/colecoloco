@@ -24,6 +24,10 @@ jobs:
         run: make -C libretro
       - name: Run headless adapter smoke
         run: make -C libretro test
+      - name: Configure and build core VDP test
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --target test_vdp -j 4
+      - name: Run VDP contract and 16K-selector regression
+        run: ./build/test_vdp build/generated/fixtures/video.bin
       - name: Package release artifact
         run: ./scripts/package-release.sh
       - name: Upload artifact

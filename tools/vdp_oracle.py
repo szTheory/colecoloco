@@ -144,11 +144,11 @@ def mode_name(registers: dict[int, int]) -> str:
 
 
 def config_supported(registers: dict[int, int]) -> bool:
-    """Graphics I and II are supported; Text/Multicolor/external/4 KiB are not."""
+    """Graphics I and II are supported; Text/Multicolor/external video are not.
+    R1 bit 7 is the 4/16K VRAM selector and is accepted; the model uses 16 KiB."""
     return (
         mode_name(registers) in ("graphics_i", "graphics_ii")
         and (registers.get(0, 0) & 0x01) == 0
-        and (registers.get(1, 0) & 0x80) == 0
     )
 
 
@@ -491,10 +491,11 @@ def refusal_facts() -> dict:
         "status": "VIDEO_UNSUPPORTED",
         "publishes": False,
         "description": (
-            "Text (R1 bit 4), Multicolor (R1 bit 3), external video (R0 bit 0), "
-            "4 KiB VRAM (R1 bit 7) and illegal mode combinations are refused with "
-            "VIDEO_UNSUPPORTED and publish no frame, with display enabled or "
-            "blank. Refusal takes precedence over the display-blank backdrop."
+            "Text (R1 bit 4), Multicolor (R1 bit 3), external video (R0 bit 0) "
+            "and illegal mode combinations are refused with VIDEO_UNSUPPORTED and "
+            "publish no frame, with display enabled or blank. Refusal takes "
+            "precedence over the display-blank backdrop. R1 bit 7 is the 4/16K "
+            "VRAM selector and is accepted; the model uses 16 KiB."
         ),
         "cases": {
             "text_display_on": config_fact({0: 0x00, 1: 0x50}),
@@ -503,8 +504,6 @@ def refusal_facts() -> dict:
             "multicolor_display_off": config_fact({0: 0x00, 1: 0x08}),
             "external_video_display_on": config_fact({0: 0x01, 1: 0x40}),
             "external_video_display_off": config_fact({0: 0x01, 1: 0x00}),
-            "vram_4k_display_on": config_fact({0: 0x00, 1: 0xC0}),
-            "vram_4k_display_off": config_fact({0: 0x00, 1: 0x80}),
             "illegal_text_multicolor": config_fact({0: 0x00, 1: 0x18}),
             "illegal_graphics_ii_multicolor": config_fact({0: 0x02, 1: 0x08}),
         },
@@ -521,6 +520,7 @@ def display_off_facts() -> dict:
         ),
         "cases": {
             "graphics_i_display_off": config_fact({0: 0x00, 1: 0x00}),
+            "graphics_i_16k_display_off": config_fact({0: 0x00, 1: 0x80}),
             "graphics_ii_display_off": config_fact({0: 0x02, 1: 0x00}),
         },
     }
@@ -770,8 +770,9 @@ def build_graphics_ii_manifest() -> dict:
             "zero resolves through R7 low four bits with backdrop zero mapped to "
             "palette index one. The support predicate is derived from the same "
             "register bits: Graphics I and Graphics II are supported while Text, "
-            "Multicolor, external video, 4 KiB VRAM and illegal combinations are "
-            "refused. The C renderer and emulator captures are not inputs to this "
+            "Multicolor, external video and illegal combinations are refused. "
+            "R1 bit 7 is the 4/16K VRAM selector and is accepted; the model uses "
+            "16 KiB. The C renderer and emulator captures are not inputs to this "
             "model."
         ),
         "status_facts": status_facts(),

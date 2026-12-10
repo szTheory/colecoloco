@@ -681,6 +681,42 @@ cleanup:
     return result;
 }
 
+/* Regression: the stock ColecoVision BIOS sets R1 bit 7 for the console's
+   16 KiB VRAM. That is the normal configuration, not a 4 KiB refusal, and it
+   must publish a Graphics I frame. */
+static int test_16k_selector_supported(void) {
+    int result = 1;
+    cv_machine *machine = NULL;
+    uint8_t *blank = (uint8_t *)calloc(CV_CARTRIDGE_SIZE_BYTES, 1);
+    uint8_t pixels[CV_VIDEO_PIXEL_BYTES];
+    cv_video_frame_info info;
+
+    REQUIRE(blank != NULL, "could not allocate 16K-selector guest");
+    REQUIRE(make_machine(&machine), "could not create 16K-selector machine");
+    REQUIRE(cv_machine_load_flat_cartridge(
+                machine, (cv_byte_span){blank, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
+            "could not load 16K-selector guest");
+    seed_graphics_i_edges(machine);
+    write_vdp_register(machine, 0, UINT8_C(0x00));
+    write_vdp_register(machine, 1, UINT8_C(0xC0)); /* 16 KiB VRAM + display on */
+    REQUIRE(advance_exact(machine, UINT64_C(59736)),
+            "16K-selector Graphics I field did not complete");
+    REQUIRE(cv_machine_copy_video_frame(machine, pixels, sizeof(pixels), &info) == CV_STATUS_OK &&
+                frame_info_equals(&info, 1, UINT64_C(59736)),
+            "the BIOS-style 16K selector was refused instead of publishing a frame");
+    REQUIRE(pixels[0] == 2 && pixels[3] == 2 && pixels[4] == 4 && pixels[7] == 4 &&
+                pixels[8] == 4 && pixels[16] == 4 && pixels[17] == 4 &&
+                pixels[CV_VIDEO_ROW_BYTES] == 2 && pixels[CV_VIDEO_ROW_BYTES + 1] == 4,
+            "the 16K-selector frame differed from the independent Graphics I edges");
+    REQUIRE(machine->vdp.completed_supported,
+            "the 16K-selector field was marked unsupported");
+
+cleanup:
+    free(blank);
+    cv_machine_destroy(machine);
+    return result;
+}
+
 static int test_graphics_ii_block_boundaries(void) {
     int result = 1;
     cv_machine *machine = NULL;
@@ -726,8 +762,7 @@ cleanup:
 enum {
     TEST_TAINT_TEXT = 1,
     TEST_TAINT_MULTICOLOR,
-    TEST_TAINT_EXTERNAL_VIDEO,
-    TEST_TAINT_4KIB
+    TEST_TAINT_EXTERNAL_VIDEO
 };
 
 static int test_graphics_ii_pattern_base_high(void) {
@@ -944,48 +979,6 @@ static int test_unsupported_field_taint(unsigned int kind) {
                 frame_info_equals(&previous_info, 1, UINT64_C(59736)),
             "qualified field before the taint case was not available");
 
-    if (kind == TEST_TAINT_4KIB) {
-        uint64_t sat_scans;
-        uint64_t sprite_pattern_bytes;
-        uint64_t occupancy_tests;
-
-        label = "mid-field 4 KiB VRAM";
-        /* Tick 43549 of the second field samples dot zero of its last active
-           line (191) and latches the mode; the rest of the line is unsampled.
-           Snapshot the sprite counters so the test proves no additional work. */
-        REQUIRE(advance_exact(machine, UINT64_C(43549)),
-                "could not advance to the second field's last active line after its latch");
-        REQUIRE(machine->vdp.raster_line == 191 && machine->vdp.raster_dot == 1 &&
-                    machine->vdp.mode_latched_line == 191 &&
-                    machine->vdp.mode_latched == CV_VDP_MODE_GRAPHICS_I,
-                "did not reach line 191 just after its per-line latch");
-        sat_scans = machine->vdp.work.sat_scans;
-        sprite_pattern_bytes = machine->vdp.work.sprite_pattern_bytes;
-        occupancy_tests = machine->vdp.work.occupancy_tests;
-        write_vdp_register(machine, 1, UINT8_C(0xC0)); /* display on plus 4 KiB VRAM */
-        REQUIRE(machine->vdp.mode_latched == CV_VDP_MODE_GRAPHICS_I &&
-                    machine->vdp.mode_latched_line == 191,
-                "the mid-line 4 KiB write changed the latched mode");
-        REQUIRE(advance_exact(machine, UINT64_C(59736) - UINT64_C(43549)),
-                "the 4 KiB tainted last active line did not reach field completion");
-        memset(canary_pixels, UINT8_C(0xA5), sizeof(canary_pixels));
-        memset(&canary_info, UINT8_C(0x5A), sizeof(canary_info));
-        REQUIRE(!machine->vdp.completed_supported,
-                "a mid-line 4 KiB write did not taint the completed field");
-        REQUIRE(cv_machine_copy_video_frame(machine, canary_pixels, sizeof(canary_pixels),
-                                            &canary_info) == CV_STATUS_VIDEO_UNSUPPORTED,
-                "a mid-line 4 KiB write published a supported field");
-        REQUIRE(canary_pixels[0] == UINT8_C(0xA5) &&
-                    canary_pixels[CV_VIDEO_PIXEL_BYTES - 1] == UINT8_C(0xA5) &&
-                    ((const uint8_t *)&canary_info)[0] == UINT8_C(0x5A),
-                "the unsupported 4 KiB field altered caller outputs");
-        REQUIRE(machine->vdp.work.sat_scans == sat_scans &&
-                    machine->vdp.work.sprite_pattern_bytes == sprite_pattern_bytes &&
-                    machine->vdp.work.occupancy_tests == occupancy_tests,
-                "a mid-line 4 KiB write added sprite work after the taint");
-        goto cleanup;
-    }
-
     if (kind == TEST_TAINT_TEXT) {
         unsupported_reg = 1;
         unsupported_value = UINT8_C(0x50); /* display on plus Text (R1 bit 4) */
@@ -1052,7 +1045,6 @@ static int test_refused_configurations(void) {
         {UINT8_C(0x00), UINT8_C(0x50), "Text (R1 bit 4)"},
         {UINT8_C(0x00), UINT8_C(0x48), "Multicolor (R1 bit 3)"},
         {UINT8_C(0x01), UINT8_C(0x40), "external video (R0 bit 0)"},
-        {UINT8_C(0x00), UINT8_C(0xC0), "4 KiB VRAM (R1 bit 7)"},
         {UINT8_C(0x00), UINT8_C(0x18), "illegal Text plus Multicolor"},
         {UINT8_C(0x02), UINT8_C(0x08), "illegal Graphics II plus Multicolor"}
     };
@@ -1106,8 +1098,7 @@ static int test_display_off_precedence(void) {
     } refused[] = {
         {UINT8_C(0x00), UINT8_C(0x10), "Text display off"},
         {UINT8_C(0x00), UINT8_C(0x08), "Multicolor display off"},
-        {UINT8_C(0x01), UINT8_C(0x00), "external video display off"},
-        {UINT8_C(0x00), UINT8_C(0x80), "4 KiB VRAM display off"}
+        {UINT8_C(0x01), UINT8_C(0x00), "external video display off"}
     };
     unsigned int index;
     size_t byte;
@@ -1137,6 +1128,27 @@ static int test_display_off_precedence(void) {
         cv_machine_destroy(machine);
         machine = NULL;
     }
+
+    /* The BIOS-style 16K selector with display blank also publishes the backdrop. */
+    label = "16K display off";
+    REQUIRE(make_machine(&machine), "could not create 16K display-off machine");
+    REQUIRE(cv_machine_load_flat_cartridge(
+                machine, (cv_byte_span){blank, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
+            "could not load 16K display-off guest");
+    seed_graphics_i_edges(machine);
+    write_vdp_register(machine, 0, UINT8_C(0x00));
+    write_vdp_register(machine, 1, UINT8_C(0x80)); /* 16 KiB VRAM, display blank */
+    write_vdp_register(machine, 7, UINT8_C(0x04));
+    REQUIRE(advance_exact(machine, UINT64_C(59736)),
+            "a 16K display-off field did not complete");
+    REQUIRE(cv_machine_copy_video_frame(machine, pixels, sizeof(pixels), &info) == CV_STATUS_OK,
+            "a 16K display-off field was refused");
+    for (byte = 0; byte < CV_VIDEO_PIXEL_BYTES; ++byte) {
+        REQUIRE(pixels[byte] == 4,
+                "a 16K display-off field did not publish the backdrop");
+    }
+    cv_machine_destroy(machine);
+    machine = NULL;
 
     /* Unsupported configurations refuse even with display blank. */
     for (index = 0; index < sizeof(refused) / sizeof(refused[0]); ++index) {
@@ -1245,8 +1257,7 @@ static int test_refused_no_sprite_work(void) {
     } cases[] = {
         {UINT8_C(0x00), UINT8_C(0x50), "Text"},
         {UINT8_C(0x00), UINT8_C(0x48), "Multicolor"},
-        {UINT8_C(0x01), UINT8_C(0x40), "external video"},
-        {UINT8_C(0x00), UINT8_C(0xC0), "4 KiB VRAM"}
+        {UINT8_C(0x01), UINT8_C(0x40), "external video"}
     };
     unsigned int index;
 
@@ -2848,11 +2859,11 @@ int main(int argc, char **argv) {
     if (!test_sustained_nmi_edge_and_acknowledgement()) return EXIT_FAILURE;
     if (!test_cpu_write_is_raster_timed()) return EXIT_FAILURE;
     if (!test_graphics_i_edges_and_backdrop()) return EXIT_FAILURE;
+    if (!test_16k_selector_supported()) return EXIT_FAILURE;
     if (!test_graphics_ii_block_boundaries()) return EXIT_FAILURE;
     if (!test_unsupported_field_taint(TEST_TAINT_TEXT)) return EXIT_FAILURE;
     if (!test_unsupported_field_taint(TEST_TAINT_MULTICOLOR)) return EXIT_FAILURE;
     if (!test_unsupported_field_taint(TEST_TAINT_EXTERNAL_VIDEO)) return EXIT_FAILURE;
-    if (!test_unsupported_field_taint(TEST_TAINT_4KIB)) return EXIT_FAILURE;
     if (!test_sat_present_graphics_i_publishes()) return EXIT_FAILURE;
     if (!test_sprite_single_8x8()) return EXIT_FAILURE;
     if (!test_sprite_geometry_boundaries()) return EXIT_FAILURE;

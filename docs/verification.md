@@ -523,7 +523,8 @@ Qualified video is Graphics I or Graphics II with external video off when displa
 is enabled, including Graphics I sprites, fifth-sprite status, pattern-bit
 collision and the Graphics II background composite; a supported display-off field
 publishes the backdrop. Text (R1 bit 4), Multicolor (R1 bit 3), external video
-(R0 bit 0), 4 KiB VRAM (R1 bit 7) and mixed or illegal mode bits remain refused.
+(R0 bit 0) and mixed or illegal mode bits remain refused. R1 bit 7 is the 4/16K
+VRAM selector and is accepted; the core models 16 KiB VRAM.
 Physical fetch/reset timing, RGB/presentation, ordinary BIOS boot, physical
 controller wiring, analog sound quality, other boards/profiles and commercial
 software are outside this evidence. The PCM

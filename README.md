@@ -5,7 +5,7 @@ bounded machine. It is experimental. This repository contains the core, its
 native tests, the original fixture generator, and a Linux x86_64 libretro
 adapter for RetroArch and ES-DE.
 
-**Preview status:** the libretro adapter is `0.2.0-preview.1`. It is not a
+**Preview status:** the libretro adapter is `0.2.0-preview.2`. It is not a
 compatibility claim, not a public ABI promise, and not a retail-software
 qualification. The core software version is `0.2.0`.
 
@@ -22,10 +22,11 @@ qualification. The core software version is `0.2.0`.
 
 ## What is refused
 
-The core refuses Text and Multicolor modes, external video, 4 KiB VRAM, mixed
-or illegal mode bits, mappers, non-admitted cartridge sizes, and unsupported
-profiles. A refused field presents black in the libretro adapter and logs a
-warning. That is a refusal, not a compatibility result.
+The core refuses Text and Multicolor modes, external video, mixed or illegal
+mode bits, mappers, non-admitted cartridge sizes, and unsupported profiles. The
+R1 bit 7 4/16K VRAM selector is accepted; the core models 16 KiB VRAM. A refused
+field presents black in the libretro adapter and logs a warning. That is a
+refusal, not a compatibility result.
 
 ## Linux x86_64 libretro preview
 
@@ -77,7 +78,8 @@ multi-key keypad behavior are not qualified.
 - Experimental preview; no retail compatibility, stock-BIOS qualification,
   physical-hardware, analog-audio or A/V-sync claim.
 - No save states or rewind; `retro_serialize` returns false.
-- Text, Multicolor, external video and 4 KiB VRAM fields are refused.
+- Text, Multicolor and external video fields are refused; the R1 bit 7 4/16K
+  selector is accepted and the core models 16 KiB VRAM.
 - The libretro adapter is Linux x86_64 only in this preview. The native macOS
   viewer is a separate, paused milestone.
 - The RGB565 palette is a documented host-side approximation, not a

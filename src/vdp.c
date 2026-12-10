@@ -40,15 +40,17 @@ static cv_vdp_mode cv_vdp_decode_mode(const uint8_t registers[8]) {
     return CV_VDP_MODE_ILLEGAL;
 }
 
-/* Graphics I and Graphics II are the supported display modes. Text, Multicolor,
-   external video and 4 KiB VRAM are refused; the predicate is evaluated before
-   the display-blank return so an unsupported configuration is refused even with
-   display blank, while a supported display-off field publishes the backdrop. */
+/* Graphics I and Graphics II are the supported display modes. Text, Multicolor
+   and external video are refused; the predicate is evaluated before the
+   display-blank return so an unsupported configuration is refused even with
+   display blank, while a supported display-off field publishes the backdrop.
+   R1 bit 7 is the 4/16K VRAM selector, not a refusal: the stock BIOS sets it
+   to 1 for the ColecoVision's 16 KiB VRAM, and the core always models 16 KiB.
+   A 4 KiB guest that relies on 12-bit address wrap is not qualified. */
 static bool cv_vdp_config_supported(const cv_vdp_state *vdp) {
     return (vdp->mode_latched == CV_VDP_MODE_GRAPHICS_I ||
             vdp->mode_latched == CV_VDP_MODE_GRAPHICS_II) &&
-           (vdp->registers[0] & UINT8_C(0x01)) == 0 &&
-           (vdp->registers[1] & UINT8_C(0x80)) == 0;
+           (vdp->registers[0] & UINT8_C(0x01)) == 0;
 }
 
 /* Stored Y is signed plus one: $FF -> 0, $FE -> -1, $F8 -> -7. */
@@ -240,12 +242,11 @@ static void cv_vdp_sample_pixel(cv_machine *machine) {
         cv_vdp_begin_line(machine, y);
     }
 
-    /* External video (R0 bit 0) and 4 KiB VRAM (R1 bit 7) are configuration
-       refusals, not per-line mode properties. Evaluate both for every active
-       pixel so a mid-line write after the line latch cannot publish a field the
-       documented policy must refuse. */
-    if ((vdp->registers[0] & UINT8_C(0x01)) != 0 ||
-        (vdp->registers[1] & UINT8_C(0x80)) != 0) {
+    /* External video (R0 bit 0) is a configuration refusal, not a per-line mode
+       property. Evaluate it for every active pixel so a mid-line write after the
+       line latch cannot publish a field the documented policy must refuse. The
+       R1 bit 7 4/16K selector is accepted; the core models 16 KiB VRAM. */
+    if ((vdp->registers[0] & UINT8_C(0x01)) != 0) {
         vdp->field_supported = false;
     }
 

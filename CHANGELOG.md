@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0-preview.2 — 2026-12-10
+
+Fix the stock-BIOS boot blocker: R1 bit 7 is the 4/16K VRAM selector, where 1
+selects the ColecoVision's normal 16 KiB VRAM. The core previously required bit
+7 = 0 and refused every BIOS field as "4 KiB VRAM", leaving the display black.
+
+- Accept the 4/16K selector; the core models 16 KiB VRAM.
+- Add a BIOS-style R1=$C0 Graphics I regression test and a 16K display-off
+  backdrop test.
+- Keep Text, Multicolor and external video refusals unchanged.
+- Correct the libretro refusal warning and docs.
+- No protected BIOS, ROM or save bytes are included.
+
 ## 0.2.0-preview.1 — 2026-12-10
 
 First public Linux x86_64 libretro preview.

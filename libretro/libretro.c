@@ -337,9 +337,9 @@ static void present_frame(void) {
     }
     if (status == CV_STATUS_VIDEO_UNSUPPORTED && !logged_unsupported) {
         log_msg(RETRO_LOG_WARN,
-                "ColecoLoco: completed field uses Text, Multicolor, external video, "
-                "4 KiB VRAM or an illegal mode; showing black. This is a refusal, "
-                "not a compatibility result.\n");
+                "ColecoLoco: completed field uses Text, Multicolor, external video "
+                "or an illegal mode; showing black. This is a refusal, not a "
+                "compatibility result. The R1 bit 7 4/16K selector is accepted.\n");
         logged_unsupported = 1;
     }
     /* VIDEO_NOT_READY before the first field and unsupported fields both
@@ -385,7 +385,7 @@ unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 void retro_get_system_info(struct retro_system_info *info) {
     memset(info, 0, sizeof(*info));
     info->library_name = "ColecoLoco";
-    info->library_version = "0.2.0-preview.1";
+    info->library_version = "0.2.0-preview.2";
     info->valid_extensions = "bin|rom|col|cv";
     info->need_fullpath = true;
     info->block_extract = false;

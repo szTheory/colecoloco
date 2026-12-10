@@ -4375,9 +4375,25 @@
       }
     }
   },
-  "derivation": "Pixels are computed by an independent Python model of the documented Graphics II addressing: the name base is R2 low four bits shifted ten, the name index is reduced modulo its 768-byte extent, and the screen third selects block zero, one or two through the character code high byte. R4 bit 2 selects the pattern base and R4 bits 1:0 mask character bits 9:8; R3 bit 7 selects the color base and R3 bits 6:0 mask the top seven character bits. Each color byte is one row: the high nibble colors set pattern bits, the low nibble colors clear bits, and color zero resolves through R7 low four bits with backdrop zero mapped to palette index one. The support predicate is derived from the same register bits: Graphics I and Graphics II are supported while Text, Multicolor, external video, 4 KiB VRAM and illegal combinations are refused. The C renderer and emulator captures are not inputs to this model.",
+  "derivation": "Pixels are computed by an independent Python model of the documented Graphics II addressing: the name base is R2 low four bits shifted ten, the name index is reduced modulo its 768-byte extent, and the screen third selects block zero, one or two through the character code high byte. R4 bit 2 selects the pattern base and R4 bits 1:0 mask character bits 9:8; R3 bit 7 selects the color base and R3 bits 6:0 mask the top seven character bits. Each color byte is one row: the high nibble colors set pattern bits, the low nibble colors clear bits, and color zero resolves through R7 low four bits with backdrop zero mapped to palette index one. The support predicate is derived from the same register bits: Graphics I and Graphics II are supported while Text, Multicolor, external video and illegal combinations are refused. R1 bit 7 is the 4/16K VRAM selector and is accepted; the model uses 16 KiB. The C renderer and emulator captures are not inputs to this model.",
   "display_off_facts": {
     "cases": {
+      "graphics_i_16k_display_off": {
+        "mode": "graphics_i",
+        "publishes": true,
+        "registers": {
+          "r0": 0,
+          "r1": 128,
+          "r2": 0,
+          "r3": 0,
+          "r4": 0,
+          "r5": 0,
+          "r6": 0,
+          "r7": 0
+        },
+        "status": "OK",
+        "supported": true
+      },
       "graphics_i_display_off": {
         "mode": "graphics_i",
         "publishes": true,
@@ -4552,47 +4568,15 @@
         },
         "status": "VIDEO_UNSUPPORTED",
         "supported": false
-      },
-      "vram_4k_display_off": {
-        "mode": "graphics_i",
-        "publishes": false,
-        "registers": {
-          "r0": 0,
-          "r1": 128,
-          "r2": 0,
-          "r3": 0,
-          "r4": 0,
-          "r5": 0,
-          "r6": 0,
-          "r7": 0
-        },
-        "status": "VIDEO_UNSUPPORTED",
-        "supported": false
-      },
-      "vram_4k_display_on": {
-        "mode": "graphics_i",
-        "publishes": false,
-        "registers": {
-          "r0": 0,
-          "r1": 192,
-          "r2": 0,
-          "r3": 0,
-          "r4": 0,
-          "r5": 0,
-          "r6": 0,
-          "r7": 0
-        },
-        "status": "VIDEO_UNSUPPORTED",
-        "supported": false
       }
     },
-    "description": "Text (R1 bit 4), Multicolor (R1 bit 3), external video (R0 bit 0), 4 KiB VRAM (R1 bit 7) and illegal mode combinations are refused with VIDEO_UNSUPPORTED and publish no frame, with display enabled or blank. Refusal takes precedence over the display-blank backdrop.",
+    "description": "Text (R1 bit 4), Multicolor (R1 bit 3), external video (R0 bit 0) and illegal mode combinations are refused with VIDEO_UNSUPPORTED and publish no frame, with display enabled or blank. Refusal takes precedence over the display-blank backdrop. R1 bit 7 is the 4/16K VRAM selector and is accepted; the model uses 16 KiB.",
     "publishes": false,
     "status": "VIDEO_UNSUPPORTED"
   },
   "schema": 1,
   "source_citation": "TI TMS9918A/TMS9928A/TMS9929A Video Display Processors Data Manual, November 1982: Graphics II name/pattern/color addressing, the three screen thirds, the R3/R4 table selectors and masks, per-row color bytes, mode refusal and display-off precedence.",
-  "source_sha256": "bea3a31955aaa038c6ec9f3821f8bb420cd5ec142e3440611551a620fdc1f506",
+  "source_sha256": "3c8e522e4252b53245e3382446ab939122ad31b54924191916e08a41e4783911",
   "status_facts": {
     "f_set_tick": 43776,
     "field_publish_tick": 59736,

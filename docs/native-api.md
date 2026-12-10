@@ -334,8 +334,10 @@ tick 103512, while completed fields publish at 59736 and 119472.
 
 Supported output is Graphics I or Graphics II. Graphics I is selected with all
 mode bits clear and external video disabled; Graphics II requires R0 bit 1 set
-with R1 bits 3 and 4 clear, and both require external video and 4 KiB VRAM
-disabled. Graphics II renders 32 × 24 cells of 8 × 8 pixels: the name table is
+with R1 bits 3 and 4 clear, and both require external video disabled. R1 bit 7
+is the 4/16K VRAM selector and is accepted; the core models 16 KiB VRAM, so a
+4 KiB guest that relies on 12-bit address wrap is not qualified. Graphics II
+renders 32 × 24 cells of 8 × 8 pixels: the name table is
 at R2 low four bits × `$400`, the screen third selects the pattern/color block, R4 bit 2 and
 R3 bit 7 select the pattern and color bases, R4 bits 1:0 and R3 bits 6:0 mask
 the character code, and eight per-row color bytes color each row. When display
@@ -371,12 +373,12 @@ new NMI edge on every tick. The installed original guest reads status in its
 declared model.
 
 The returned field is qualified only for the Graphics I and Graphics II display
-rules above. Text (R1 bit 4), Multicolor (R1 bit 3), external video (R0 bit 0),
-4 KiB VRAM (R1 bit 7) and mixed or illegal mode bits are refused with
+rules above. Text (R1 bit 4), Multicolor (R1 bit 3), external video (R0 bit 0)
+and mixed or illegal mode bits are refused with
 `CV_STATUS_VIDEO_UNSUPPORTED`. Refusal is evaluated at each active line's start
-for mode bits, while external video (R0 bit 0) and 4 KiB VRAM (R1 bit 7) are
-additionally re-checked at every active pixel; a mode-bit write after the final
-active line's latch does not taint the field. RGB conversion, ordinary
+for mode bits, while external video (R0 bit 0) is additionally re-checked at
+every active pixel; a mode-bit write after the final active line's latch does
+not taint the field. The R1 bit 7 4/16K selector is accepted. RGB conversion, ordinary
 BIOS boot, physical controller wiring, analog sound quality, other profiles
 and broader hardware accuracy remain unqualified. Raw digital PCM for the
 declared diagnostic PSG model is qualified below. The available
