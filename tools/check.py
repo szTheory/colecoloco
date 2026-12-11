@@ -39,6 +39,7 @@ CONSUMER_TARGETS = (
 )
 DIAGNOSTIC_IMAGES = (
     "shim.bin", "cartridge.bin", "video.bin", "input.bin", "adapter-input.bin",
+    "adapter-text.bin",
     "av.bin", "gem-grid.bin",
     "gem-grid-counter-wrap.bin",
     "cartridge-8k.bin", "cartridge-16k.bin", "cartridge-24k.bin",
@@ -63,6 +64,7 @@ MULTI_SIZE_FIXTURE_IMAGES = (
 # these install-relative paths when it is replaced.
 POST_QUALIFICATION_FIXTURE_IMAGES = (
     "adapter-input.bin",
+    "adapter-text.bin",
 )
 MAX_METADATA_BYTES = 1024 * 1024
 MAX_DIAGNOSTIC_BYTES = 16 * 1024 * 1024

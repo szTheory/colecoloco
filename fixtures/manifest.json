@@ -3,7 +3,7 @@
   "fixture": "base-ntsc-synthetic-diagnostic-v1",
   "source": {
     "path": "fixtures/emit.py",
-    "sha256": "450650899f78953cd2151173a3d3cf2873649327bc5e2c0d55c4e9b1fd0182ab",
+    "sha256": "8fd7a88500e55a59453f3a9d4b762308b7d55fc1173893467f25f78682805003",
     "ownership": "Original project-authored source; no external assets or code."
   },
   "emitter": {
@@ -62,6 +62,11 @@
       "size": 32768,
       "sha256": "4fb3360b62f80bcb8b415c909d0c58055e754cd565dfa2efd69e5c96a192d2ef",
       "purpose": "Header-bearing copy of the input-scan guest at $8100 behind the $55AA/$800A normal-firmware header so the libretro adapter can boot it through firmware.bin."
+    },
+    "adapter-text.bin": {
+      "size": 32768,
+      "sha256": "66d2b289ea1e41994645a0a1d8e8969679245abfd3e058807b2004dbb10e0bd5",
+      "purpose": "Header-bearing Text-mode guest at $8100 that sets R0=$00 and R1=$50 so the adapter refusal diagnostic can be exercised."
     },
     "av.bin": {
       "size": 32768,

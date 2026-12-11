@@ -183,6 +183,30 @@ typedef struct cv_video_frame_info {
     uint64_t completed_at_tick;
 } cv_video_frame_info;
 
+typedef enum cv_video_mode {
+    CV_VIDEO_MODE_GRAPHICS_I = 0,
+    CV_VIDEO_MODE_GRAPHICS_II,
+    CV_VIDEO_MODE_MULTICOLOR,
+    CV_VIDEO_MODE_TEXT,
+    CV_VIDEO_MODE_ILLEGAL
+} cv_video_mode;
+
+typedef enum cv_video_refusal {
+    CV_VIDEO_REFUSAL_NONE = 0,
+    CV_VIDEO_REFUSAL_TEXT,
+    CV_VIDEO_REFUSAL_MULTICOLOR,
+    CV_VIDEO_REFUSAL_EXTERNAL_VIDEO,
+    CV_VIDEO_REFUSAL_ILLEGAL_MODE
+} cv_video_refusal;
+
+typedef struct cv_video_status_info {
+    uint32_t supported;
+    uint32_t latched_mode;
+    uint32_t refusal_reason;
+    uint64_t frame_number;
+    uint64_t completed_at_tick;
+} cv_video_status_info;
+
 typedef struct cv_audio_block_info {
     uint32_t sample_rate_hz;
     uint32_t format;
@@ -207,6 +231,10 @@ cv_status cv_machine_load_flat_cartridge(cv_machine *machine, cv_byte_span image
 /* Query outputs are written only on success. */
 cv_status cv_machine_get_profile_info(const cv_machine *machine, cv_profile_info *out);
 cv_status cv_machine_get_capabilities(const cv_machine *machine, cv_capability_mask *out);
+/* Reports the latest completed field's mode, refusal reason, frame and tick.
+   Writes the complete result only on success; before the first completed field
+   it returns CV_STATUS_VIDEO_NOT_READY and leaves the output untouched. */
+cv_status cv_machine_get_video_status(const cv_machine *machine, cv_video_status_info *out);
 cv_status cv_machine_peek_ram(const cv_machine *machine, uint16_t guest_address,
                               uint8_t *out_byte);
 /* Accepts 1..CV_MAX_ADVANCE_TICKS; a refusal leaves out and the machine unchanged. */

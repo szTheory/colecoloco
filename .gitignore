@@ -7,6 +7,7 @@ __pycache__/
 libretro/*.so
 libretro/test_adapter
 libretro/test_adapter_input
+libretro/test_adapter_diagnostics
 libretro/shim.inc
 libretro/build-fixtures/
 

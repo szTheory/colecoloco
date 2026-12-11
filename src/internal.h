@@ -45,6 +45,19 @@ typedef enum cv_vdp_mode {
     CV_VDP_MODE_ILLEGAL
 } cv_vdp_mode;
 
+/* The public cv_video_mode values are a published ABI surface; these assertions
+   keep them aligned with the internal decoder's enum. */
+_Static_assert((int)CV_VIDEO_MODE_GRAPHICS_I == (int)CV_VDP_MODE_GRAPHICS_I,
+               "public and internal Graphics I mode values must agree");
+_Static_assert((int)CV_VIDEO_MODE_GRAPHICS_II == (int)CV_VDP_MODE_GRAPHICS_II,
+               "public and internal Graphics II mode values must agree");
+_Static_assert((int)CV_VIDEO_MODE_MULTICOLOR == (int)CV_VDP_MODE_MULTICOLOR,
+               "public and internal Multicolor mode values must agree");
+_Static_assert((int)CV_VIDEO_MODE_TEXT == (int)CV_VDP_MODE_TEXT,
+               "public and internal Text mode values must agree");
+_Static_assert((int)CV_VIDEO_MODE_ILLEGAL == (int)CV_VDP_MODE_ILLEGAL,
+               "public and internal Illegal mode values must agree");
+
 /* Deterministic renderer work accounting. This is test instrumentation, not
    guest state, so it is deliberately excluded from CV_VDP_STATE_FIELDS. */
 typedef struct cv_vdp_work {
@@ -81,6 +94,18 @@ typedef struct cv_vdp_state {
     bool sprite_line_valid;
     uint16_t sprite_line_number;
     uint8_t sprites_drawn_this_line;
+    /* Diagnostic-only refusal attribution. The first unsupported cause in a
+       field is captured in field_refused_mode/field_refused_reason and
+       published to completed_mode/completed_refusal at field completion.
+       These fields are outside the Phase 16 state schema: they are
+       deliberately excluded from CV_VDP_STATE_FIELDS, so the query's mode and
+       reason do not survive a state round-trip. Phase 17 must reconsider them
+       when it freezes the save-state inventory. */
+    cv_vdp_mode completed_mode;
+    cv_video_refusal completed_refusal;
+    bool field_refused;
+    cv_vdp_mode field_refused_mode;
+    cv_video_refusal field_refused_reason;
     /* Test instrumentation, deliberately excluded from CV_VDP_STATE_FIELDS. */
     cv_vdp_work work;
 } cv_vdp_state;

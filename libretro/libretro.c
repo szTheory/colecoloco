@@ -42,7 +42,9 @@ static int16_t stereo[AUDIO_MAX * 2];
 static uint16_t palette565[16];
 static uint64_t guest_tick;
 static uint64_t frame_number;
-static int logged_unsupported;
+static int logged_first_field;
+static int logged_first_pixel;
+static uint64_t logged_refusals;
 static int logged_audio_not_ready;
 
 /* Discoverable keypad options. Values are the documented default first, so a
@@ -156,6 +158,30 @@ static void init_palette(void) {
     int i;
     for (i = 0; i < 16; i++)
         palette565[i] = to_rgb565(palette8[i][0], palette8[i][1], palette8[i][2]);
+}
+
+/* Fixed labels for the core's published enum values. The adapter never decodes
+ * VDP register bits; it only formats the query result. */
+static const char *video_mode_name(uint32_t mode) {
+    switch (mode) {
+        case CV_VIDEO_MODE_GRAPHICS_I: return "GraphicsI";
+        case CV_VIDEO_MODE_GRAPHICS_II: return "GraphicsII";
+        case CV_VIDEO_MODE_MULTICOLOR: return "Multicolor";
+        case CV_VIDEO_MODE_TEXT: return "Text";
+        case CV_VIDEO_MODE_ILLEGAL: return "IllegalMode";
+        default: return "Unknown";
+    }
+}
+
+static const char *video_refusal_name(uint32_t reason) {
+    switch (reason) {
+        case CV_VIDEO_REFUSAL_NONE: return "None";
+        case CV_VIDEO_REFUSAL_TEXT: return "Text";
+        case CV_VIDEO_REFUSAL_MULTICOLOR: return "Multicolor";
+        case CV_VIDEO_REFUSAL_EXTERNAL_VIDEO: return "ExternalVideo";
+        case CV_VIDEO_REFUSAL_ILLEGAL_MODE: return "IllegalMode";
+        default: return "Unknown";
+    }
 }
 
 static int read_file_exact(const char *path, uint8_t **out, size_t expected) {
@@ -579,17 +605,56 @@ static void present_frame(void) {
         return;
     status = cv_machine_copy_video_frame(machine, pixels, sizeof(pixels), &info);
     if (status == CV_STATUS_OK) {
+        cv_video_status_info status_info;
+        if (!logged_first_field &&
+            cv_machine_get_video_status(machine, &status_info) == CV_STATUS_OK) {
+            log_msg(RETRO_LOG_INFO,
+                    "ColecoLoco: first field frame=%llu tick=%llu mode=%s supported=yes\n",
+                    (unsigned long long)status_info.frame_number,
+                    (unsigned long long)status_info.completed_at_tick,
+                    video_mode_name(status_info.latched_mode));
+            logged_first_field = 1;
+        }
+        if (!logged_first_pixel) {
+            size_t index;
+            for (index = 0; index < sizeof(pixels); index++) {
+                if (pixels[index] != 0) {
+                    log_msg(RETRO_LOG_INFO,
+                            "ColecoLoco: first non-black pixel frame=%llu tick=%llu index=%zu\n",
+                            (unsigned long long)info.frame_number,
+                            (unsigned long long)info.completed_at_tick,
+                            index);
+                    logged_first_pixel = 1;
+                    break;
+                }
+            }
+        }
         convert_frame();
         video_cb(rgb565, FRAME_WIDTH, FRAME_HEIGHT, FRAME_PITCH);
         frame_number = info.frame_number;
         return;
     }
-    if (status == CV_STATUS_VIDEO_UNSUPPORTED && !logged_unsupported) {
-        log_msg(RETRO_LOG_WARN,
-                "ColecoLoco: completed field uses Text, Multicolor, external video "
-                "or an illegal mode; showing black. This is a refusal, not a "
-                "compatibility result. The R1 bit 7 4/16K selector is accepted.\n");
-        logged_unsupported = 1;
+    if (status == CV_STATUS_VIDEO_UNSUPPORTED) {
+        cv_video_status_info status_info;
+        if (cv_machine_get_video_status(machine, &status_info) == CV_STATUS_OK) {
+            const unsigned key = (status_info.latched_mode << 3) |
+                                 status_info.refusal_reason;
+            if (key < 64 && (logged_refusals & (UINT64_C(1) << key)) == 0) {
+                cv_profile_info profile;
+                uint32_t cart = 0;
+                if (cv_machine_get_profile_info(machine, &profile) == CV_STATUS_OK)
+                    cart = profile.cartridge_size_bytes;
+                logged_refusals |= UINT64_C(1) << key;
+                log_msg(RETRO_LOG_WARN,
+                        "ColecoLoco: refused field frame=%llu tick=%llu mode=%s "
+                        "reason=%s cart=%u; showing black\n",
+                        (unsigned long long)status_info.frame_number,
+                        (unsigned long long)status_info.completed_at_tick,
+                        video_mode_name(status_info.latched_mode),
+                        video_refusal_name(status_info.refusal_reason),
+                        cart);
+            }
+        }
     }
     /* VIDEO_NOT_READY before the first field and unsupported fields both
      * present black rather than a stale frame. */
@@ -665,7 +730,9 @@ void retro_init(void) {
     memset(black, 0, sizeof(black));
     guest_tick = 0;
     frame_number = 0;
-    logged_unsupported = 0;
+    logged_first_field = 0;
+    logged_first_pixel = 0;
+    logged_refusals = 0;
     logged_audio_not_ready = 0;
 }
 
@@ -695,15 +762,13 @@ bool retro_load_game(const struct retro_game_info *game) {
         !system_dir) {
         log_msg(RETRO_LOG_ERROR,
                 "ColecoLoco: no system directory; place an 8 KiB ColecoVision "
-                "BIOS as colecovision.rom there\n");
+                "BIOS in the system directory\n");
         return false;
     }
     if (!load_bios(system_dir, &bios)) {
         log_msg(RETRO_LOG_ERROR,
                 "ColecoLoco: missing or wrong-size BIOS. Expected exactly 8192 "
-                "bytes in %s/colecovision.rom (also tries coleco.rom, bios.bin, "
-                "coleco/bios.bin)\n",
-                system_dir);
+                "bytes named colecovision.rom in the system directory\n");
         return false;
     }
 
@@ -714,9 +779,8 @@ bool retro_load_game(const struct retro_game_info *game) {
                                   CV_CARTRIDGE_SIZE_BYTES)) {
         free(bios);
         log_msg(RETRO_LOG_ERROR,
-                "ColecoLoco: cartridge must be a flat 8192, 16384, 24576 or "
-                "32768-byte image; '%s' is missing or too large\n",
-                game->path ? game->path : "(null)");
+                "ColecoLoco: cartridge image is missing or too large; a flat "
+                "8192, 16384, 24576 or 32768-byte image is required\n");
         return false;
     } else {
         cartridge_data = cartridge;
@@ -741,8 +805,8 @@ bool retro_load_game(const struct retro_game_info *game) {
         cv_machine_destroy(machine);
         machine = NULL;
         log_msg(RETRO_LOG_ERROR,
-                "ColecoLoco: cartridge refused (%d). Flat 8192/16384/24576/32768 "
-                "bytes only; mappers and non-admitted sizes are unsupported\n",
+                "ColecoLoco: cartridge refused (%d). Flat 8192, 16384, 24576 or "
+                "32768 bytes only; mappers and non-admitted sizes are unsupported\n",
                 (int)status);
         return false;
     }
@@ -758,11 +822,13 @@ bool retro_load_game(const struct retro_game_info *game) {
     memset(black, 0, sizeof(black));
     guest_tick = 0;
     frame_number = 0;
-    logged_unsupported = 0;
+    logged_first_field = 0;
+    logged_first_pixel = 0;
+    logged_refusals = 0;
     logged_audio_not_ready = 0;
     log_msg(RETRO_LOG_INFO,
             "ColecoLoco: loaded %zu-byte cartridge with the normal firmware route; "
-            "one field = 59736 ticks, 59.9227 fields/s, 48 kHz mono PCM\n",
+            "one field = 59736 ticks, 59.9227 fields per second, 48 kHz mono PCM\n",
             cartridge_size);
     return true;
 }
@@ -781,7 +847,9 @@ void retro_reset(void) {
         log_msg(RETRO_LOG_WARN, "ColecoLoco: reset refused\n");
     guest_tick = 0;
     frame_number = 0;
-    logged_unsupported = 0;
+    logged_first_field = 0;
+    logged_first_pixel = 0;
+    logged_refusals = 0;
     logged_audio_not_ready = 0;
 }
 

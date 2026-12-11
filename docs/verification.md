@@ -411,7 +411,7 @@ manifests are test-only, so they are not part of the installed payload.
 
 | Artifact | Size | SHA-256 |
 | --- | ---: | --- |
-| `fixtures/emit.py` | Source | `450650899f78953cd2151173a3d3cf2873649327bc5e2c0d55c4e9b1fd0182ab` |
+| `fixtures/emit.py` | Source | `8fd7a88500e55a59453f3a9d4b762308b7d55fc1173893467f25f78682805003` |
 | `shim.bin` | 8192 bytes | `b7ae87171c8c3170545301326e0ab2296ac1c9a3250fe1151038dd2c24f8753f` |
 | `cartridge.bin` | 32768 bytes | `eaae50dd35642fe2fec25bbdb09fb257608785a0241c672d505d485abb550cc8` |
 | `cartridge-8k.bin` | 8192 bytes | `6f49d6a11cf1441a5d8d4adb98dbde1e933999217590347b419ff4154aaacea1` |
@@ -422,6 +422,7 @@ manifests are test-only, so they are not part of the installed payload.
 | `video-graphics-ii.bin` | 32768 bytes | `43256b8fad25532efc7c68ea2c44c4fbbf49734e9fec9f4a63f0f081110b2f4c` |
 | `input.bin` | 32768 bytes | `04d59d643cdfec41d838a252d1979be3f2b9fcffa3e1e6f5f6ec490c62f80f9d` |
 | `adapter-input.bin` | 32768 bytes | `4fb3360b62f80bcb8b415c909d0c58055e754cd565dfa2efd69e5c96a192d2ef` |
+| `adapter-text.bin` | 32768 bytes | `66d2b289ea1e41994645a0a1d8e8969679245abfd3e058807b2004dbb10e0bd5` |
 | `av.bin` | 32768 bytes | `9367408e3948eaaf04e8b15c83324e6e9bea85be19d077318bd4e41455360bbd` |
 | `gem-grid.bin` | 32768 bytes | `c926aaac8c3b75651e9352c3817457115bc786a0b6cf15387289393a53f05a47` |
 | `gem-grid-counter-wrap.bin` | 32768 bytes | `152c1d22a0351673f68ff803b30c042ea41b9f30230541c8b5882c208fcf0c0f` |
@@ -467,6 +468,11 @@ validated `$55AA`/`$800A` normal-firmware header. It boots through
 `firmware.bin`, so the libretro adapter exercises the real normal-firmware entry
 route rather than a direct-entry shortcut. The four raw bytes and image layout
 are identical to `input.bin`; only the header and entry address differ.
+
+`adapter-text.bin` is a separate header-bearing 32 KiB guest. It sets R0=`$00`
+and R1=`$50` (Text plus display on) and halts, so the adapter's query-driven
+refusal diagnostic can be exercised without protected content. Its first
+completed field is refused at tick 59,736 with the Text mode and Text reason.
 
 `av.bin` is the coordinated original guest. Its first CPU PSG writes are
 `$3F,$84,$03,$90`, independently scheduled at guest ticks `38,87,136,185`.

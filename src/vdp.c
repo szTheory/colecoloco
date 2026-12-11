@@ -53,6 +53,31 @@ static bool cv_vdp_config_supported(const cv_vdp_state *vdp) {
            (vdp->registers[0] & UINT8_C(0x01)) == 0;
 }
 
+/* Record only the first unsupported cause in a field. Mode identity takes
+   precedence over external video, so a Text field with R0 bit 0 set reports
+   Text; a Graphics I/II field with external video reports ExternalVideo. */
+static void cv_vdp_note_refusal(cv_vdp_state *vdp, cv_vdp_mode mode) {
+    if (vdp->field_refused) return;
+    vdp->field_refused = true;
+    vdp->field_refused_mode = mode;
+    switch (mode) {
+        case CV_VDP_MODE_TEXT:
+            vdp->field_refused_reason = CV_VIDEO_REFUSAL_TEXT;
+            break;
+        case CV_VDP_MODE_MULTICOLOR:
+            vdp->field_refused_reason = CV_VIDEO_REFUSAL_MULTICOLOR;
+            break;
+        case CV_VDP_MODE_ILLEGAL:
+            vdp->field_refused_reason = CV_VIDEO_REFUSAL_ILLEGAL_MODE;
+            break;
+        case CV_VDP_MODE_GRAPHICS_I:
+        case CV_VDP_MODE_GRAPHICS_II:
+        default:
+            vdp->field_refused_reason = CV_VIDEO_REFUSAL_EXTERNAL_VIDEO;
+            break;
+    }
+}
+
 /* Stored Y is the sprite top minus one. Y $00-$DF is a normal screen
    coordinate; Y $E0-$FF is a negative top bleed-in ($FF -> line 0,
    $F8 -> line -6). Only $D0 terminates the table; $C0-$DF are ordinary
@@ -130,6 +155,7 @@ static void cv_vdp_begin_line(cv_machine *machine, uint16_t line) {
 
     if (!cv_vdp_config_supported(vdp)) {
         vdp->field_supported = false;
+        cv_vdp_note_refusal(vdp, vdp->mode_latched);
         return;
     }
 
@@ -254,6 +280,7 @@ static void cv_vdp_sample_pixel(cv_machine *machine) {
        R1 bit 7 4/16K selector is accepted; the core models 16 KiB VRAM. */
     if ((vdp->registers[0] & UINT8_C(0x01)) != 0) {
         vdp->field_supported = false;
+        cv_vdp_note_refusal(vdp, vdp->mode_latched);
     }
 
 #if defined(COLECO_ENABLE_TEST_SEAMS)
@@ -294,11 +321,16 @@ static void cv_vdp_complete_field(cv_machine *machine, uint64_t completed_tick) 
     ++vdp->completed_frame_number;
     vdp->has_completed_field = true;
     vdp->completed_supported = vdp->field_supported;
+    vdp->completed_mode = vdp->field_refused ? vdp->field_refused_mode : vdp->mode_latched;
+    vdp->completed_refusal = vdp->field_refused
+                                 ? vdp->field_refused_reason
+                                 : CV_VIDEO_REFUSAL_NONE;
     vdp->completed_at_tick = completed_tick;
     if (vdp->field_supported) {
         vdp->completed_index = vdp->draw_index;
         vdp->draw_index = (uint8_t)(vdp->draw_index ^ UINT8_C(1));
     }
+    vdp->field_refused = false;
     vdp->field_supported = true;
 }
 
@@ -331,6 +363,11 @@ void cv_vdp_reset(cv_machine *machine, bool clear_vram) {
     vdp->sprite_line_valid = false;
     vdp->sprite_line_number = 0;
     vdp->sprites_drawn_this_line = 0;
+    vdp->completed_mode = CV_VDP_MODE_GRAPHICS_I;
+    vdp->completed_refusal = CV_VIDEO_REFUSAL_NONE;
+    vdp->field_refused = false;
+    vdp->field_refused_mode = CV_VDP_MODE_GRAPHICS_I;
+    vdp->field_refused_reason = CV_VIDEO_REFUSAL_NONE;
     memset(&vdp->work, 0, sizeof(vdp->work));
 }
 

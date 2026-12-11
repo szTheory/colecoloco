@@ -113,6 +113,11 @@ unchanged scan loop there, so the libretro adapter can boot it through
 `firmware.bin` using the normal-firmware route. The raw bytes and indicator
 layout are identical to `input.bin`; only the header and entry address differ.
 
+`adapter-text.bin` is a header-bearing 32 KiB guest that sets R0=`$00` and
+R1=`$50` (Text plus display on) and halts. It exists only to exercise the
+libretro adapter's query-driven refusal diagnostic; it is not a playable guest
+and makes no stock-BIOS claim.
+
 `emit.py` also creates the original coordinated 32 KiB `av.bin`. It programs
 the PSG from the actual CPU immediately after setting the stack, then installs
 an original status-reading NMI handler in RAM, initializes all scan counters

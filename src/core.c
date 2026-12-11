@@ -149,6 +149,22 @@ cv_status cv_machine_get_capabilities(const cv_machine *machine, cv_capability_m
     return CV_STATUS_OK;
 }
 
+cv_status cv_machine_get_video_status(const cv_machine *machine, cv_video_status_info *out) {
+    if (machine == NULL || out == NULL) {
+        return CV_STATUS_INVALID_ARGUMENT;
+    }
+    if (!machine->vdp.has_completed_field) {
+        return CV_STATUS_VIDEO_NOT_READY;
+    }
+    memset(out, 0, sizeof(*out));
+    out->supported = machine->vdp.completed_supported ? 1u : 0u;
+    out->latched_mode = (uint32_t)machine->vdp.completed_mode;
+    out->refusal_reason = (uint32_t)machine->vdp.completed_refusal;
+    out->frame_number = machine->vdp.completed_frame_number;
+    out->completed_at_tick = machine->vdp.completed_at_tick;
+    return CV_STATUS_OK;
+}
+
 cv_status cv_machine_peek_ram(const cv_machine *machine, uint16_t guest_address,
                               uint8_t *out_byte) {
     if (machine == NULL || out_byte == NULL) {
