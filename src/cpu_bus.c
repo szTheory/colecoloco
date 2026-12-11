@@ -5,6 +5,10 @@
 
 #include <stdint.h>
 
+/* Keep the mirrored decoder step bound honest if the pinned decoder changes. */
+_Static_assert(CV_Z80_MAX_DECODER_STEP == Z80_M1_T4,
+               "CV_Z80_MAX_DECODER_STEP must match the decoder's maximum step");
+
 enum {
     CV_IO_SELECT_NONE = 0,
     CV_IO_SELECT_80_WRITE,

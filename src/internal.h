@@ -39,6 +39,13 @@ enum {
 _Static_assert(sizeof(CV_MACHINE_STATE_MAGIC) - 1 == CV_MACHINE_STATE_MAGIC_SIZE,
                "the machine state magic must be exactly eight bytes");
 
+/* The pinned Z80 decoder switches on cpu.step and ends in
+   __builtin_unreachable(); its reachable steps are exactly the contiguous
+   range 0..Z80_M1_T4 (1708). z80.h only exposes Z80_M1_T4 to the CHIPS_IMPL
+   translation unit, so mirror the bound here and let src/cpu_bus.c assert it
+   against the decoder-owned constant. */
+#define CV_Z80_MAX_DECODER_STEP 1708
+
 enum {
     CV_BIOS_SIZE = CV_FIRMWARE_SIZE_BYTES,
     CV_CART_SIZE = CV_CARTRIDGE_SIZE_BYTES,

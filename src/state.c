@@ -401,6 +401,9 @@ static bool cv_state_decode_input(const uint8_t **cursor, const uint8_t *end,
 /* ------------------------------------------------------------------------- */
 
 static bool cv_state_validate_cpu(const z80_t *cpu) {
+    /* z80_tick() switches on step and ends in __builtin_unreachable(); the
+       pinned decoder's reachable steps are exactly 0..CV_Z80_MAX_DECODER_STEP. */
+    if (cpu->step > (uint16_t)CV_Z80_MAX_DECODER_STEP) return false;
     if (cpu->hlx_idx > UINT8_C(2)) return false;
     if (cpu->im > UINT8_C(2)) return false;
     return true;
