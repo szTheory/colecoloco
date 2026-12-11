@@ -5,7 +5,7 @@ bounded machine. It is experimental. This repository contains the core, its
 native tests, the original fixture generator, and a Linux x86_64 libretro
 adapter for RetroArch and ES-DE.
 
-**Preview status:** the libretro adapter is `0.2.0-preview.2`. It is not a
+**Preview status:** the libretro adapter is `0.2.0-preview.3`. It is not a
 compatibility claim, not a public ABI promise, and not a retail-software
 qualification. The core software version is `0.2.0`.
 
@@ -14,6 +14,8 @@ qualification. The core software version is `0.2.0`.
 - Full vendored Z80A CPU, 1 KiB RAM, and a deterministic machine.
 - Graphics I and Graphics II VDP output, including sprites with fifth-sprite
   and pattern-bit collision status.
+- The full sprite Y range: `$00–$DF` is a normal screen coordinate and only
+  `$E0–$FF` is a negative top bleed-in.
 - A declared 3-tone plus noise PSG model at 48 kHz mono PCM.
 - Two standard logical controllers with directions, fire and keypad.
 - Flat cartridges of exactly 8,192, 16,384, 24,576 or 32,768 bytes; reads at or

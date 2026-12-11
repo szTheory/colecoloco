@@ -176,8 +176,9 @@ def sparse_vram_writes(vram: list[int]) -> dict[str, str]:
 
 
 def sprite_top(y: int) -> int:
-    """Stored Y is signed plus one: $FF -> 0, $FE -> -1, $F8 -> -7."""
-    signed_y = y - 256 if y & 0x80 else y
+    """Stored Y is the top minus one. Y $00-$DF is a normal coordinate;
+    Y $E0-$FF is a negative top bleed-in ($FF -> 0, $F8 -> -6)."""
+    signed_y = y - 256 if (y & 0xE0) == 0xE0 else y
     return signed_y + 1
 
 

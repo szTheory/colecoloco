@@ -53,9 +53,15 @@ static bool cv_vdp_config_supported(const cv_vdp_state *vdp) {
            (vdp->registers[0] & UINT8_C(0x01)) == 0;
 }
 
-/* Stored Y is signed plus one: $FF -> 0, $FE -> -1, $F8 -> -7. */
+/* Stored Y is the sprite top minus one. Y $00-$DF is a normal screen
+   coordinate; Y $E0-$FF is a negative top bleed-in ($FF -> line 0,
+   $F8 -> line -6). Only $D0 terminates the table; $C0-$DF are ordinary
+   below-screen values. The earlier 0x80 mask wrongly hid every sprite in
+   the lower half (Y $80-$DF), which real cartridges use. */
 static int cv_vdp_sprite_top(uint8_t y) {
-    const int signed_y = (y & UINT8_C(0x80)) != 0 ? (int)y - 256 : (int)y;
+    const int signed_y = (y & UINT8_C(0xE0)) == UINT8_C(0xE0)
+                             ? (int)y - 256
+                             : (int)y;
     return signed_y + 1;
 }
 

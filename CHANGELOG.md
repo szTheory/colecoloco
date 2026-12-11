@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.0-preview.3 — 2026-12-10
+
+Fix lower-half sprite loss. The TMS9918A sprite Y is the top minus one:
+`$00–$DF` is a normal screen coordinate, and only `$E0–$FF` is a negative top
+bleed-in. The core used a `0x80` mask, so every sprite at `$80–$DF` was treated
+as negative and hidden — the Donkey Kong Mario, Q*bert and low-altitude Zaxxon
+symptoms from the Deck clips.
+
+- Correct the sprite Y range in the C renderer and the independent Python oracle.
+- Add a lower-half Y regression (`$90` and `$BE`) and re-emit the frozen
+  manifests.
+- Keep the preview.2 stock-BIOS 16K selector fix.
+- No protected BIOS, ROM or save bytes are included.
+
 ## 0.2.0-preview.2 — 2026-12-10
 
 Fix the stock-BIOS boot blocker: R1 bit 7 is the 4/16K VRAM selector, where 1

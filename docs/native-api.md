@@ -343,7 +343,8 @@ R3 bit 7 select the pattern and color bases, R4 bits 1:0 and R3 bits 6:0 mask
 the character code, and eight per-row color bytes color each row. When display
 is enabled, Graphics I sprites are rendered from the
 32-entry sprite attribute table with 8 × 8 and 16 × 16 sizes, magnification,
-early clock, signed Y+1 and raw X placement; only `$D0` terminates the scan and
+early clock, Y+1 placement where `$00–$DF` is a normal screen coordinate and
+`$E0–$FF` is a negative top bleed-in, and raw X placement; only `$D0` terminates the scan and
 `$C0` hides only its own sprite; the four lowest-index sprites draw on a line and
 the lowest index wins overlaps. Graphics II composites the same sprites with the
 same priority and transparency. The status byte exposes fifth-sprite 5S/FS and

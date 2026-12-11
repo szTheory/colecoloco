@@ -1405,6 +1405,26 @@ static int test_sprite_geometry_boundaries(void) {
                 pixels[0u * CV_VIDEO_ROW_BYTES + 70u] == UINT8_C(4),
             "Y=$F7, $C0 or $D1 drew a pixel instead of hiding its own sprite");
 
+    /* Y $80-$DF is the normal lower half, not negative top bleed-in. A sprite
+       at $90 starts on line 145; $BE starts on line 191, the last active line. */
+    seed_sprite_base(machine, UINT8_C(0x40));
+    seed_sprite_pattern_rows(&machine->vdp, 0, UINT8_C(0x80));
+    seed_sat_entry(&machine->vdp, 0, UINT8_C(0x90), 0x00, 0x00, UINT8_C(0x0A));
+    seed_sat_entry(&machine->vdp, 1, UINT8_C(0xBE), 0x0A, 0x00, UINT8_C(0x0B));
+    seed_sat_entry(&machine->vdp, 2, UINT8_C(0xD0), 0x00, 0x00, 0x00);
+    REQUIRE(advance_exact(machine, UINT64_C(59736)),
+            "lower-half Y field did not complete");
+    REQUIRE(cv_machine_copy_video_frame(machine, pixels, sizeof(pixels), &info) == CV_STATUS_OK &&
+                frame_info_equals(&info, 2, UINT64_C(119472)),
+            "lower-half Y field did not publish");
+    REQUIRE(pixels[145u * CV_VIDEO_ROW_BYTES + 0u] == UINT8_C(10),
+            "Y=$90 did not place the sprite on line 145 (lower-half sprite hidden)");
+    REQUIRE(pixels[191u * CV_VIDEO_ROW_BYTES + 10u] == UINT8_C(11),
+            "Y=$BE did not place the sprite on the last active line 191");
+    REQUIRE(pixels[144u * CV_VIDEO_ROW_BYTES + 0u] == UINT8_C(4) &&
+                pixels[190u * CV_VIDEO_ROW_BYTES + 10u] == UINT8_C(4),
+            "lower-half Y sprites drew above their stored top");
+
     /* X edges: raw X places the pattern at the exact left and right edges. */
     seed_sprite_base(machine, UINT8_C(0x40));
     seed_sprite_pattern_rows(&machine->vdp, 0, UINT8_C(0x80));
@@ -1414,7 +1434,7 @@ static int test_sprite_geometry_boundaries(void) {
     REQUIRE(advance_exact(machine, UINT64_C(59736)),
             "X-edge field did not complete");
     REQUIRE(cv_machine_copy_video_frame(machine, pixels, sizeof(pixels), &info) == CV_STATUS_OK &&
-                frame_info_equals(&info, 2, UINT64_C(119472)),
+                frame_info_equals(&info, 3, UINT64_C(179208)),
             "X-edge field did not publish");
     REQUIRE(pixels[17u * CV_VIDEO_ROW_BYTES + 0u] == UINT8_C(10) &&
                 pixels[17u * CV_VIDEO_ROW_BYTES + 255u] == UINT8_C(12) &&
@@ -1430,7 +1450,7 @@ static int test_sprite_geometry_boundaries(void) {
     REQUIRE(advance_exact(machine, UINT64_C(59736)),
             "early-clock field did not complete");
     REQUIRE(cv_machine_copy_video_frame(machine, pixels, sizeof(pixels), &info) == CV_STATUS_OK &&
-                frame_info_equals(&info, 3, UINT64_C(179208)),
+                frame_info_equals(&info, 4, UINT64_C(238944)),
             "early-clock field did not publish");
     REQUIRE(pixels[33u * CV_VIDEO_ROW_BYTES + 0u] == UINT8_C(4) &&
                 pixels[33u * CV_VIDEO_ROW_BYTES + 1u] == UINT8_C(4),
