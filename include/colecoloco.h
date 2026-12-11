@@ -15,6 +15,17 @@ typedef struct cv_byte_span {
     size_t size;
 } cv_byte_span;
 
+/* A borrowed mutable span. The pointer is owned by the machine and remains
+   valid only until that machine is destroyed. */
+typedef struct cv_mutable_byte_span {
+    uint8_t *data;
+    size_t size;
+} cv_mutable_byte_span;
+
+typedef enum cv_memory_region {
+    CV_MEMORY_SYSTEM_RAM = 1
+} cv_memory_region;
+
 typedef enum cv_status {
     CV_STATUS_OK = 0,
     CV_STATUS_INVALID_ARGUMENT,
@@ -32,7 +43,9 @@ typedef enum cv_status {
     CV_STATUS_VIDEO_UNSUPPORTED,
     CV_STATUS_INPUT_INVALID,
     CV_STATUS_AUDIO_NOT_READY,
-    CV_STATUS_AUDIO_BUFFER_TOO_SMALL
+    CV_STATUS_AUDIO_BUFFER_TOO_SMALL,
+    CV_STATUS_STATE_MISMATCH,
+    CV_STATUS_STATE_INVALID
 } cv_status;
 
 typedef enum cv_profile_id {
@@ -111,7 +124,10 @@ enum cv_capability_bit {
     CV_CAP_VIDEO_SPRITES = UINT64_C(1) << 5,
     CV_CAP_VIDEO_COLLISION_STATUS = UINT64_C(1) << 6,
     CV_CAP_VIDEO_GRAPHICS_II = UINT64_C(1) << 7,
-    CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE = UINT64_C(1) << 8
+    CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE = UINT64_C(1) << 8,
+    CV_CAP_SAVE_STATE = UINT64_C(1) << 9,
+    /* The borrowed mutable 1 KiB system-RAM span. */
+    CV_CAP_RAM_WRITE = UINT64_C(1) << 10
 };
 
 enum cv_controller_direction_bit {
@@ -237,6 +253,12 @@ cv_status cv_machine_get_capabilities(const cv_machine *machine, cv_capability_m
 cv_status cv_machine_get_video_status(const cv_machine *machine, cv_video_status_info *out);
 cv_status cv_machine_peek_ram(const cv_machine *machine, uint16_t guest_address,
                               uint8_t *out_byte);
+/* Returns a borrowed mutable 1,024-byte system-RAM span for
+   CV_MEMORY_SYSTEM_RAM only. The pointer is stable until destroy and is never
+   reallocated by reset, cartridge replacement or state import. An unknown
+   region or a NULL argument is refused without writing the output. */
+cv_status cv_machine_get_memory_span(cv_machine *machine, cv_memory_region region,
+                                     cv_mutable_byte_span *out);
 /* Accepts 1..CV_MAX_ADVANCE_TICKS; a refusal leaves out and the machine unchanged. */
 cv_status cv_machine_advance(cv_machine *machine, uint64_t tick_budget,
                              cv_advance_result *out);
@@ -250,6 +272,16 @@ cv_status cv_machine_copy_video_frame(const cv_machine *machine, uint8_t *pixels
 cv_status cv_machine_copy_audio_block(const cv_machine *machine, int16_t *samples,
                                      size_t sample_capacity,
                                      cv_audio_block_info *out_info);
+/* Exact machine-envelope size; a pure function of the state schema. */
+cv_status cv_machine_get_state_size(const cv_machine *machine, size_t *out_size);
+/* Writes exactly the reported size into caller-owned storage on success. Saving is
+   a pure read: the machine is never mutated. */
+cv_status cv_machine_save_state(const cv_machine *machine, uint8_t *buffer,
+                                size_t capacity, size_t *out_len);
+/* Validates the whole envelope and identity before committing. Refusal leaves the
+   machine byte-identical; success clears stale output availability. */
+cv_status cv_machine_load_state(cv_machine *machine, const uint8_t *buffer,
+                                size_t length);
 
 #ifdef __cplusplus
 }

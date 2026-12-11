@@ -50,6 +50,7 @@ cv_status cv_machine_create(const cv_machine_config *config, cv_machine **out) {
     } else {
         memcpy(machine->firmware, cv_original_synthetic_shim, sizeof(machine->firmware));
     }
+    machine->firmware_digest = cv_state_fnv1a64(machine->firmware, CV_BIOS_SIZE);
     cv_vdp_reset(machine, true);
     cv_input_reset(machine);
     cv_psg_reset(machine);
@@ -106,6 +107,7 @@ cv_status cv_machine_load_flat_cartridge(cv_machine *machine, cv_byte_span image
     machine->cartridge = replacement;
     machine->cartridge_size = (uint32_t)image.size;
     machine->cartridge_kind = CV_CARTRIDGE_FLAT_ROM;
+    machine->cartridge_digest = cv_state_fnv1a64(machine->cartridge, image.size);
     memset(machine->ram, 0, sizeof(machine->ram));
     machine->guest_ticks = 0;
     cv_vdp_reset(machine, true);
@@ -145,7 +147,8 @@ cv_status cv_machine_get_capabilities(const cv_machine *machine, cv_capability_m
     *out = CV_CAP_FLAT_CARTRIDGE | CV_CAP_RAM_PEEK | CV_CAP_VIDEO_INDEXED_FRAME |
            CV_CAP_STANDARD_CONTROLLER_INPUT | CV_CAP_AUDIO_PCM_S16_MONO |
            CV_CAP_VIDEO_SPRITES | CV_CAP_VIDEO_COLLISION_STATUS |
-           CV_CAP_VIDEO_GRAPHICS_II | CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE;
+           CV_CAP_VIDEO_GRAPHICS_II | CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE |
+           CV_CAP_SAVE_STATE | CV_CAP_RAM_WRITE;
     return CV_STATUS_OK;
 }
 
@@ -174,6 +177,19 @@ cv_status cv_machine_peek_ram(const cv_machine *machine, uint16_t guest_address,
         return CV_STATUS_NOT_RAM;
     }
     *out_byte = machine->ram[guest_address & UINT16_C(0x03FF)];
+    return CV_STATUS_OK;
+}
+
+cv_status cv_machine_get_memory_span(cv_machine *machine, cv_memory_region region,
+                                     cv_mutable_byte_span *out) {
+    if (machine == NULL || out == NULL) {
+        return CV_STATUS_INVALID_ARGUMENT;
+    }
+    if (region != CV_MEMORY_SYSTEM_RAM) {
+        return CV_STATUS_INVALID_ARGUMENT;
+    }
+    out->data = machine->ram;
+    out->size = CV_RAM_SIZE_BYTES;
     return CV_STATUS_OK;
 }
 

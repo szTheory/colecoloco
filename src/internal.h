@@ -19,6 +19,26 @@ enum {
 _Static_assert(sizeof(CV_VDP_STATE_MAGIC) - 1 == CV_VDP_STATE_MAGIC_SIZE,
                "the state magic must be exactly eight bytes");
 
+/* The single production machine envelope. The header is fixed width and
+   little-endian: magic, schema, block count, payload length, flags, guest tick
+   and CRC-32. The payload is the identity block plus six state blocks. */
+enum {
+    CV_MACHINE_STATE_MAGIC_SIZE = 8,
+    CV_MACHINE_STATE_SCHEMA_VERSION = 1,
+    CV_MACHINE_STATE_BLOCK_COUNT = 6,
+    CV_MACHINE_STATE_HEADER_SIZE = 8 + 4 + 4 + 4 + 4 + 8 + 4,
+    CV_MACHINE_STATE_CRC_OFFSET = 8 + 4 + 4 + 4 + 4 + 8,
+    CV_MACHINE_STATE_IDENTITY_SIZE = 4 + 4 + 4 + 4 + 8 + 8,
+    CV_MACHINE_STATE_IDENTITY_OFFSET = CV_MACHINE_STATE_HEADER_SIZE,
+    CV_MACHINE_STATE_FIELD_LENGTH_SIZE = 4
+};
+
+/* Eight-byte machine-state magic; sizeof includes the terminating NUL. */
+#define CV_MACHINE_STATE_MAGIC "CVMSTA01"
+
+_Static_assert(sizeof(CV_MACHINE_STATE_MAGIC) - 1 == CV_MACHINE_STATE_MAGIC_SIZE,
+               "the machine state magic must be exactly eight bytes");
+
 enum {
     CV_BIOS_SIZE = CV_FIRMWARE_SIZE_BYTES,
     CV_CART_SIZE = CV_CARTRIDGE_SIZE_BYTES,
@@ -165,6 +185,82 @@ typedef struct cv_psg_state {
     bool block_available;
 } cv_psg_state;
 
+/* The machine envelope field inventory. Each list drives export, validate,
+   commit, measurement and coverage in one place. Entry shape is
+   X(type, name, count); the VDP list reuses CV_VDP_STATE_FIELDS so there is no
+   second VDP schema. Test instrumentation, pointers, host clocks and
+   output-only bytes are deliberately absent. The PSG sample block is a single
+   fixed-width `samples` entry over `audio_samples`: only the meaningful
+   block_sample_count prefix is serialized and the unused tail is zero. */
+#define CV_MACHINE_CPU_FIELDS(X) \
+    X(u16, step, 1) \
+    X(u16, addr, 1) \
+    X(u8,  dlatch, 1) \
+    X(u8,  opcode, 1) \
+    X(u8,  hlx_idx, 1) \
+    X(b,   prefix_active, 1) \
+    X(u64, pins, 1) \
+    X(u64, int_bits, 1) \
+    X(u16, pc, 1) \
+    X(u16, af, 1) \
+    X(u16, bc, 1) \
+    X(u16, de, 1) \
+    X(u16, hl, 1) \
+    X(u16, ix, 1) \
+    X(u16, iy, 1) \
+    X(u16, wz, 1) \
+    X(u16, sp, 1) \
+    X(u16, ir, 1) \
+    X(u16, af2, 1) \
+    X(u16, bc2, 1) \
+    X(u16, de2, 1) \
+    X(u16, hl2, 1) \
+    X(u8,  im, 1) \
+    X(b,   iff1, 1) \
+    X(b,   iff2, 1)
+
+#define CV_MACHINE_BUS_FIELDS(X) \
+    X(u64, pins, 1) \
+    X(b,   non_psg_wait, 1) \
+    X(b,   m1_wait_issued, 1) \
+    X(b,   bus_cycle_active, 1) \
+    X(b,   write_serviced, 1) \
+    X(b,   read_serviced, 1) \
+    X(u8,  read_latch, 1) \
+    X(u64, bus_signature, 1)
+
+#define CV_MACHINE_PSG_FIELDS(X) \
+    X(u16, tone_period, 3) \
+    X(u16, tone_elapsed, 3) \
+    X(u8,  attenuation, 4) \
+    X(u8,  latched_register, 1) \
+    X(u8,  noise_control, 1) \
+    X(u16, noise_lfsr, 1) \
+    X(u16, noise_elapsed, 1) \
+    X(u8,  tone_output, 3) \
+    X(u8,  noise_output, 1) \
+    X(u8,  divider_phase, 1) \
+    X(u8,  ready_busy_edges, 1) \
+    X(u32, sample_phase, 1) \
+    X(u64, sample_index, 1) \
+    X(samples, audio_samples, 1) \
+    X(u32, block_sample_count, 1) \
+    X(u64, block_first_sample_index, 1) \
+    X(u64, block_guest_tick_begin, 1) \
+    X(u64, block_guest_tick_end, 1) \
+    X(b,   block_available, 1)
+
+#define CV_MACHINE_INPUT_FIELDS(X) \
+    X(u8,  controller_ports[0].directions, 1) \
+    X(u8,  controller_ports[0].fire_buttons, 1) \
+    X(u16, controller_ports[0].keypad_keys, 1) \
+    X(u8,  controller_ports[1].directions, 1) \
+    X(u8,  controller_ports[1].fire_buttons, 1) \
+    X(u16, controller_ports[1].keypad_keys, 1) \
+    X(b,   controller_keypad_selected, 1)
+
+#define CV_MACHINE_VDP_FIELDS(X) CV_VDP_STATE_FIELDS(X)
+
 #if defined(COLECO_ENABLE_TEST_SEAMS)
 enum {
     CV_TEST_BUS_TRACE_CAPACITY = 4096,
@@ -205,6 +301,10 @@ struct cv_machine {
     uint8_t ram[CV_RAM_SIZE_BYTES];
     uint8_t *cartridge;
     uint32_t cartridge_size;
+    /* Cached derived identity computed once at firmware/cartridge admission.
+       Never serialized; the envelope carries the digest and compares it. */
+    uint64_t firmware_digest;
+    uint64_t cartridge_digest;
     uint64_t guest_ticks;
     cv_vdp_state vdp;
     cv_psg_state psg;
@@ -289,5 +389,8 @@ static inline void cv_test_set_naive_sprite_scan(cv_machine *machine, bool enabl
 #endif
 
 uint64_t cv_vdp_work_total(const cv_vdp_work *work);
+
+/* FNV-1a 64-bit identity digest over admitted firmware/cartridge bytes. */
+uint64_t cv_state_fnv1a64(const uint8_t *data, size_t size);
 
 #endif

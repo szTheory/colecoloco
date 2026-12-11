@@ -40,8 +40,6 @@ static uint16_t black[FRAME_WIDTH * FRAME_HEIGHT];
 static int16_t mono[AUDIO_MAX];
 static int16_t stereo[AUDIO_MAX * 2];
 static uint16_t palette565[16];
-static uint64_t guest_tick;
-static uint64_t frame_number;
 static int logged_first_field;
 static int logged_first_pixel;
 static uint64_t logged_refusals;
@@ -49,6 +47,7 @@ static int logged_audio_not_ready;
 static int logged_input_options;
 static int logged_input_active[2];
 static int logged_keypad_chord;
+static int cheat_warning_logged;
 
 /* Discoverable keypad options. Values are the documented default first, so a
  * missing or unknown frontend string falls back to L3/Shoulder/On without
@@ -682,7 +681,6 @@ static void present_frame(void) {
         }
         convert_frame();
         video_cb(rgb565, FRAME_WIDTH, FRAME_HEIGHT, FRAME_PITCH);
-        frame_number = info.frame_number;
         return;
     }
     if (status == CV_STATUS_VIDEO_UNSUPPORTED) {
@@ -780,8 +778,6 @@ void retro_init(void) {
     refresh_options();
     init_palette();
     memset(black, 0, sizeof(black));
-    guest_tick = 0;
-    frame_number = 0;
     logged_first_field = 0;
     logged_first_pixel = 0;
     logged_refusals = 0;
@@ -790,6 +786,7 @@ void retro_init(void) {
     logged_input_active[0] = 0;
     logged_input_active[1] = 0;
     logged_keypad_chord = 0;
+    cheat_warning_logged = 0;
 }
 
 void retro_deinit(void) {
@@ -876,8 +873,6 @@ bool retro_load_game(const struct retro_game_info *game) {
 
     init_palette();
     memset(black, 0, sizeof(black));
-    guest_tick = 0;
-    frame_number = 0;
     logged_first_field = 0;
     logged_first_pixel = 0;
     logged_refusals = 0;
@@ -886,6 +881,7 @@ bool retro_load_game(const struct retro_game_info *game) {
     logged_input_active[0] = 0;
     logged_input_active[1] = 0;
     logged_keypad_chord = 0;
+    cheat_warning_logged = 0;
     log_msg(RETRO_LOG_INFO,
             "ColecoLoco: loaded %zu-byte cartridge with the normal firmware route; "
             "one field = 59736 ticks, 59.9227 fields per second, 48 kHz mono PCM\n",
@@ -906,6 +902,7 @@ void retro_unload_game(void) {
         cv_machine_destroy(machine);
         machine = NULL;
     }
+    cheat_warning_logged = 0;
 }
 
 void retro_reset(void) {
@@ -913,8 +910,6 @@ void retro_reset(void) {
         return;
     if (cv_machine_reset(machine) != CV_STATUS_OK)
         log_msg(RETRO_LOG_WARN, "ColecoLoco: reset refused\n");
-    guest_tick = 0;
-    frame_number = 0;
     logged_first_field = 0;
     logged_first_pixel = 0;
     logged_refusals = 0;
@@ -922,6 +917,7 @@ void retro_reset(void) {
     logged_input_active[0] = 0;
     logged_input_active[1] = 0;
     logged_keypad_chord = 0;
+    cheat_warning_logged = 0;
 }
 
 void retro_run(void) {
@@ -948,18 +944,67 @@ void retro_run(void) {
             video_cb(black, FRAME_WIDTH, FRAME_HEIGHT, FRAME_PITCH);
         return;
     }
-    guest_tick += result.ticks_advanced;
     present_frame();
     present_audio();
 }
 
-size_t retro_serialize_size(void) { return 0; }
-bool retro_serialize(void *data, size_t size) { (void)data; (void)size; return false; }
-bool retro_unserialize(const void *data, size_t size) { (void)data; (void)size; return false; }
+static void reset_one_shot_logs(void) {
+    logged_first_field = 0;
+    logged_first_pixel = 0;
+    logged_refusals = 0;
+    logged_audio_not_ready = 0;
+    logged_input_active[0] = 0;
+    logged_input_active[1] = 0;
+    logged_keypad_chord = 0;
+}
 
-void retro_cheat_reset(void) {}
+size_t retro_serialize_size(void) {
+    size_t required = 0;
+
+    if (!machine || cv_machine_get_state_size(machine, &required) != CV_STATUS_OK)
+        return 0;
+    return required;
+}
+
+bool retro_serialize(void *data, size_t size) {
+    size_t required = 0;
+    size_t written = 0;
+
+    if (!machine || !data)
+        return false;
+    if (cv_machine_get_state_size(machine, &required) != CV_STATUS_OK)
+        return false;
+    if (size < required)
+        return false;
+    if (cv_machine_save_state(machine, (uint8_t *)data, size, &written) != CV_STATUS_OK)
+        return false;
+    return written == required;
+}
+
+bool retro_unserialize(const void *data, size_t size) {
+    if (!machine || !data)
+        return false;
+    if (cv_machine_load_state(machine, (const uint8_t *)data, size) != CV_STATUS_OK)
+        return false;
+    /* A loaded state publishes fresh output; allow the next field to log again
+     * instead of staying silent behind a pre-import one-shot flag. */
+    reset_one_shot_logs();
+    return true;
+}
+
+void retro_cheat_reset(void) { cheat_warning_logged = 0; }
+
 void retro_cheat_set(unsigned index, bool enabled, const char *code) {
-    (void)index; (void)enabled; (void)code;
+    (void)index;
+    (void)enabled;
+    (void)code;
+    if (cheat_warning_logged)
+        return;
+    cheat_warning_logged = 1;
+    log_msg(RETRO_LOG_WARN,
+            "ColecoLoco: emulator-handler cheats are ignored; only RetroArch-handled "
+            "raw RAM cheats (handler = 1) work. This core exposes only 1 KiB of system "
+            "RAM at offsets 0x0000-0x03FF; there is no core-side cheat engine.\n");
 }
 
 bool retro_load_game_special(unsigned type, const struct retro_game_info *info,
@@ -970,8 +1015,25 @@ bool retro_load_game_special(unsigned type, const struct retro_game_info *info,
 
 unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
 
-void *retro_get_memory_data(unsigned id) { (void)id; return NULL; }
-size_t retro_get_memory_size(unsigned id) { (void)id; return 0; }
+void *retro_get_memory_data(unsigned id) {
+    cv_mutable_byte_span span;
+
+    if (!machine || id != RETRO_MEMORY_SYSTEM_RAM)
+        return NULL;
+    if (cv_machine_get_memory_span(machine, CV_MEMORY_SYSTEM_RAM, &span) != CV_STATUS_OK)
+        return NULL;
+    return span.data;
+}
+
+size_t retro_get_memory_size(unsigned id) {
+    cv_mutable_byte_span span;
+
+    if (!machine || id != RETRO_MEMORY_SYSTEM_RAM)
+        return 0;
+    if (cv_machine_get_memory_span(machine, CV_MEMORY_SYSTEM_RAM, &span) != CV_STATUS_OK)
+        return 0;
+    return span.size;
+}
 
 void retro_set_controller_port_device(unsigned port, unsigned device) {
     if (device != RETRO_DEVICE_JOYPAD && device != RETRO_DEVICE_NONE)

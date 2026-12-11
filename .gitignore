@@ -8,6 +8,7 @@ libretro/*.so
 libretro/test_adapter
 libretro/test_adapter_input
 libretro/test_adapter_diagnostics
+libretro/test_adapter_state
 libretro/colecoloco_probe
 libretro/shim.inc
 libretro/build-fixtures/

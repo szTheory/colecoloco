@@ -135,7 +135,7 @@ add_custom_target(colecoloco_fixtures DEPENDS
     "${COLECO_BIOS_LIKE_NO_NMI_CART_BIN}"
     "${COLECO_GENERATED_MANIFEST}")
 
-add_library(core STATIC src/core.c src/cpu_bus.c src/vdp.c src/input.c src/psg.c)
+add_library(core STATIC src/core.c src/cpu_bus.c src/vdp.c src/input.c src/psg.c src/state.c)
 add_dependencies(core colecoloco_fixtures)
 add_library(ColecoLoco::core ALIAS core)
 set_target_properties(core PROPERTIES
