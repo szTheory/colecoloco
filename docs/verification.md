@@ -43,6 +43,29 @@ native inventory, including installed and relocated public consumers. The
 canonical check remains required for fixture provenance, package evidence and
 sanitizer runs.
 
+## Claim ladder
+
+The evidence in this document supports exactly three tiers of claim.
+
+**What the synthetic/model and canonical evidence proves.** The machine is a
+deterministic, bounded C11 core: the same inputs and advance schedule reproduce
+the same outputs. It admits flat cartridges of exactly 8,192, 16,384, 24,576 or
+32,768 bytes, renders Graphics I, Graphics II and sprites, saves and restores
+state with deterministic rewind, exposes exactly the 1 KiB system-RAM map to a
+host, and works through both an installed and a relocated consumer package. The
+causal must-fail controls show the oracles can fail for their named reasons.
+
+**What it cannot prove.** The evidence cannot prove stock BIOS boot, retail
+cartridge behavior, physical controller behavior, hardware accuracy, analog
+audio, or broad ColecoVision compatibility. It does not exercise Text mode or
+Multicolor, which remain refused. It is model-derived digital evidence, not a
+recording or measurement from a physical console.
+
+**Over-claim boundary.** No result extends into a retail-compatibility claim, a
+netplay or runahead determinism claim, a mappers/SGM/ADAM/PAL claim, or a claim
+that a full LibFuturo adapter exists. The LibFuturo fit report is doc-only and
+selects no adapter.
+
 ## Exact evidence inventory
 
 The normal evidence inventory is fixed independently from observed output. It
