@@ -23,6 +23,12 @@ checked only by the native work-gate tests. Wall time and any fields-per-second
 rate are observations for a host, never a pass threshold. These checks do not
 claim a performance result or a new VDP mode.
 
+The installed libretro adapter uses `cv_machine_get_video_status` to name a
+refused field's latched mode, refusal reason, frame and tick once per distinct
+cause, and to report the first field and first non-black pixel. The query is
+diagnostic only; it does not change the qualified subset or the frame-copy
+contract.
+
 ## Refusal and evidence summary
 
 | Public operation | Refusal behavior | Evidence |

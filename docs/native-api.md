@@ -127,6 +127,7 @@ unchanged, except `cv_machine_create`: when `out` is non-NULL it is set to
 | `cv_machine_load_flat_cartridge` | `INVALID_ARGUMENT`, `CONTENT_TOO_LARGE`, `CONTENT_INVALID`, `NO_MEMORY` | Success copies exactly 8,192, 16,384, 24,576 or 32,768 bytes and starts a fresh session; refusal preserves the prior session. |
 | `cv_machine_get_profile_info` | `INVALID_ARGUMENT` | Writes the complete result only on success. |
 | `cv_machine_get_capabilities` | `INVALID_ARGUMENT` | Writes the complete mask only on success. |
+| `cv_machine_get_video_status` | `INVALID_ARGUMENT`, `VIDEO_NOT_READY` | Reports the latest completed field; writes the complete result only on success and leaves the output untouched before the first field. |
 | `cv_machine_peek_ram` | `INVALID_ARGUMENT`, `NOT_RAM` | Writes the byte only for the mirrored RAM window `$6000–$7FFF`. |
 | `cv_machine_advance` | `INVALID_ARGUMENT`, `CARTRIDGE_REQUIRED`, `TIME_OVERFLOW` | Validates the entire budget before work; refusal leaves result, guest time and devices unchanged. |
 | `cv_machine_copy_video_frame` | `INVALID_ARGUMENT`, `BUFFER_TOO_SMALL`, `VIDEO_NOT_READY`, `VIDEO_UNSUPPORTED` | Refusal leaves pixel bytes, metadata and machine continuation unchanged. |
@@ -329,6 +330,41 @@ available and unchanged. A long advance may complete several fields; the API
 returns only the latest completed field. The F status flag and NMI event happen
 at different times from frame publication: first F at tick 43776 and next F at
 tick 103512, while completed fields publish at 59736 and 119472.
+
+## Video status query
+
+`cv_machine_get_video_status` is an additive, non-mutating query. It writes only
+on success and never changes guest state, pixels or continuation. Before the
+first completed field it returns `CV_STATUS_VIDEO_NOT_READY` and leaves the
+caller output byte-identical; a NULL machine or output returns
+`CV_STATUS_INVALID_ARGUMENT`. After a completed field it returns
+`CV_STATUS_OK` and writes a complete `cv_video_status_info`:
+
+| Field | Meaning |
+| --- | --- |
+| `uint32_t supported` | `1` for a published field, `0` for a refused field. |
+| `uint32_t latched_mode` | Latest completed field's first unsupported latched mode, or its last active line's mode when supported. |
+| `uint32_t refusal_reason` | `CV_VIDEO_REFUSAL_NONE` for a supported field; otherwise the first refusal cause. |
+| `uint64_t frame_number` | Completed-field counter, starting at `1`. |
+| `uint64_t completed_at_tick` | Exact guest tick of completion (59736 for frame 1, 119472 for frame 2). |
+
+The public enums are `cv_video_mode` (`GRAPHICS_I=0`, `GRAPHICS_II=1`,
+`MULTICOLOR=2`, `TEXT=3`, `ILLEGAL=4`) and `cv_video_refusal` (`NONE=0`,
+`TEXT=1`, `MULTICOLOR=2`, `EXTERNAL_VIDEO=3`, `ILLEGAL_MODE=4`). Refusal
+precedence is mode first, then external video: a Text, Multicolor or Illegal
+mode reports that mode and its matching reason even when R0 bit 0 is also set;
+a Graphics I/II field reports `EXTERNAL_VIDEO` only for R0 bit 0. The refusal
+cause is captured once at the first active-line latch or per-pixel external
+video observation and published when the field completes.
+
+The diagnostic fields `completed_mode`, `completed_refusal` and the
+`field_refused*` members are internal and diagnostic-only. They are deliberately
+excluded from `CV_VDP_STATE_FIELDS`, so the query's mode and reason are not
+preserved by a state round-trip; a state import still reproduces the same
+supported/refused frame output because the frame buffers and completion
+metadata are part of the schema. Phase 17 must reconsider these fields when it
+freezes the save-state inventory. `cv_video_frame_info` and
+`cv_machine_copy_video_frame` are unchanged by this query.
 
 ## Declared video subset and timing model
 

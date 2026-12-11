@@ -595,6 +595,128 @@ static int same_cpu_without_time(const cv_machine *left, const cv_machine *right
            left->pins == right->pins && same_ram(left, right);
 }
 
+static uint64_t api_service_io(cv_machine *machine, uint16_t port, uint8_t value) {
+    const uint64_t control = Z80_IORQ | Z80_WR;
+    uint64_t serviced;
+    (void)cv_bus_service(machine, 0);
+    serviced = cv_bus_service(machine, Z80_MAKE_PINS(control, port, value));
+    (void)cv_bus_service(machine, 0);
+    return serviced;
+}
+
+static void api_write_vdp_register(cv_machine *machine, uint8_t index, uint8_t value) {
+    (void)api_service_io(machine, UINT16_C(0x00A1), value);
+    (void)api_service_io(machine, UINT16_C(0x00A1),
+                         (uint8_t)(UINT8_C(0x80) | (index & UINT8_C(0x07))));
+}
+
+static int test_video_status_query(const char *fixture) {
+    int result = 1;
+    cv_machine_config config = synthetic_config();
+    cv_machine *machine = NULL;
+    cv_machine *control = NULL;
+    cv_video_status_info info;
+    cv_video_status_info second;
+    cv_video_status_info canary;
+    cv_video_status_info canary_before;
+    cv_video_frame_info frame;
+    uint8_t pixels[CV_VIDEO_PIXEL_BYTES];
+
+    API_CHECK(cv_machine_create(&config, &machine) == CV_STATUS_OK &&
+                  cv_machine_create(&config, &control) == CV_STATUS_OK,
+              "could not create video-status machines");
+    API_CHECK(load_fixture(machine, fixture) && load_fixture(control, fixture),
+              "could not load the video-status fixture");
+
+    memset(&canary, 0xA5, sizeof(canary));
+    memcpy(&canary_before, &canary, sizeof(canary));
+    API_CHECK(cv_machine_get_video_status(NULL, &canary) == CV_STATUS_INVALID_ARGUMENT &&
+                  memcmp(&canary, &canary_before, sizeof(canary)) == 0,
+              "NULL machine query changed its caller output");
+    API_CHECK(cv_machine_get_video_status(machine, NULL) == CV_STATUS_INVALID_ARGUMENT,
+              "query with no output pointer must be refused");
+    API_CHECK(cv_machine_get_video_status(machine, &canary) == CV_STATUS_VIDEO_NOT_READY &&
+                  memcmp(&canary, &canary_before, sizeof(canary)) == 0,
+              "not-ready query changed its caller output");
+
+    API_CHECK(run_ticks(machine, 59736) && run_ticks(control, 59736),
+              "could not complete the first field");
+    API_CHECK(cv_machine_get_video_status(machine, &info) == CV_STATUS_OK &&
+                  info.supported == 1 &&
+                  info.latched_mode == CV_VIDEO_MODE_GRAPHICS_I &&
+                  info.refusal_reason == CV_VIDEO_REFUSAL_NONE &&
+                  info.frame_number == 1 && info.completed_at_tick == 59736,
+              "first supported field status is wrong");
+    API_CHECK(cv_machine_copy_video_frame(machine, pixels, sizeof(pixels), &frame) ==
+                  CV_STATUS_OK &&
+                  frame.frame_number == info.frame_number &&
+                  frame.completed_at_tick == info.completed_at_tick,
+              "query and frame metadata disagree for the supported field");
+    API_CHECK(cv_machine_get_video_status(machine, &second) == CV_STATUS_OK &&
+                  memcmp(&info, &second, sizeof(info)) == 0,
+              "consecutive query calls disagree");
+    API_CHECK(run_ticks(machine, 1) && run_ticks(control, 1) &&
+                  same_cpu_continuation(machine, control) && same_ram(machine, control),
+              "querying changed the machine continuation");
+    cv_machine_destroy(control);
+    control = NULL;
+
+    api_write_vdp_register(machine, 1, UINT8_C(0x50)); /* Text plus display on. */
+    API_CHECK(run_ticks(machine, 59735), "Text field did not complete");
+    API_CHECK(cv_machine_get_video_status(machine, &info) == CV_STATUS_OK &&
+                  info.supported == 0 &&
+                  info.latched_mode == CV_VIDEO_MODE_TEXT &&
+                  info.refusal_reason == CV_VIDEO_REFUSAL_TEXT &&
+                  info.frame_number == 2 && info.completed_at_tick == 119472,
+              "Text refusal status is wrong");
+    API_CHECK(cv_machine_copy_video_frame(machine, pixels, sizeof(pixels), &frame) ==
+                  CV_STATUS_VIDEO_UNSUPPORTED,
+              "Text field must be refused by the frame copy");
+
+    api_write_vdp_register(machine, 1, UINT8_C(0x48)); /* Multicolor plus display on. */
+    API_CHECK(run_ticks(machine, 59736), "Multicolor field did not complete");
+    API_CHECK(cv_machine_get_video_status(machine, &info) == CV_STATUS_OK &&
+                  info.supported == 0 &&
+                  info.latched_mode == CV_VIDEO_MODE_MULTICOLOR &&
+                  info.refusal_reason == CV_VIDEO_REFUSAL_MULTICOLOR,
+              "Multicolor refusal status is wrong");
+
+    api_write_vdp_register(machine, 1, UINT8_C(0x00)); /* Graphics I, display off. */
+    api_write_vdp_register(machine, 0, UINT8_C(0x01)); /* External video. */
+    API_CHECK(run_ticks(machine, 59736), "external-video field did not complete");
+    API_CHECK(cv_machine_get_video_status(machine, &info) == CV_STATUS_OK &&
+                  info.supported == 0 &&
+                  info.latched_mode == CV_VIDEO_MODE_GRAPHICS_I &&
+                  info.refusal_reason == CV_VIDEO_REFUSAL_EXTERNAL_VIDEO,
+              "external-video refusal status is wrong");
+
+    api_write_vdp_register(machine, 0, UINT8_C(0x00));
+    api_write_vdp_register(machine, 1, UINT8_C(0x18)); /* R1 bits 3 and 4: illegal. */
+    API_CHECK(run_ticks(machine, 59736), "illegal-mode field did not complete");
+    API_CHECK(cv_machine_get_video_status(machine, &info) == CV_STATUS_OK &&
+                  info.supported == 0 &&
+                  info.latched_mode == CV_VIDEO_MODE_ILLEGAL &&
+                  info.refusal_reason == CV_VIDEO_REFUSAL_ILLEGAL_MODE,
+              "illegal-mode refusal status is wrong");
+
+    api_write_vdp_register(machine, 0, UINT8_C(0x01));
+    api_write_vdp_register(machine, 1, UINT8_C(0x50)); /* Text plus external video. */
+    API_CHECK(run_ticks(machine, 59736), "mixed-mode field did not complete");
+    API_CHECK(cv_machine_get_video_status(machine, &info) == CV_STATUS_OK &&
+                  info.supported == 0 &&
+                  info.latched_mode == CV_VIDEO_MODE_TEXT &&
+                  info.refusal_reason == CV_VIDEO_REFUSAL_TEXT,
+              "mixed Text and external video must report Text first");
+    API_CHECK(cv_machine_get_video_status(machine, &second) == CV_STATUS_OK &&
+                  memcmp(&info, &second, sizeof(info)) == 0,
+              "consecutive refusal queries disagree");
+
+cleanup:
+    cv_machine_destroy(machine);
+    cv_machine_destroy(control);
+    return result;
+}
+
 static int test_refusal_transactionality(const char *fixture) {
     int result = 1;
     cv_machine_config config = synthetic_config();
@@ -677,6 +799,8 @@ static int test_refusal_transactionality(const char *fixture) {
               "advance with no result pointer must be refused");
     API_CHECK(same_ram(machine, control),
               "query refusals or missing result output changed live RAM");
+    API_CHECK(test_video_status_query(fixture),
+              "video-status query contract failed");
     puts("EVIDENCE api.refusal_transaction:passed");
 
 cleanup:
