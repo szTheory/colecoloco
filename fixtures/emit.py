@@ -850,10 +850,19 @@ def emit_graphics_ii_fixture() -> bytes:
     return bytes(cart)
 
 
-def emit_input_fixture() -> bytes:
-    """Build an original guest that scans both controller modes into RAM and VDP patterns."""
+def emit_input_fixture(*, header: bool = False) -> bytes:
+    """Build an original guest that scans both controller modes into RAM and VDP patterns.
+
+    The default image is headerless for direct-entry consumers. With header=True
+    the same scan loop is placed at $8100 behind the validated $55AA/$800A
+    normal-firmware header so the adapter can boot it through firmware.bin.
+    """
     cart = bytearray(32768)
     assembler = Assembler(0x8000, cart)
+    if header:
+        cart[0:2] = b"\x55\xAA"
+        cart[0x0A:0x0C] = b"\x00\x81"
+        assembler.pc = 0x8100
     assembler.emit(0x31, 0xFF, 0x7F)  # LD SP,$7FFF
     assembler.emit(0xF3)  # DI: this guest does not use interrupts.
     assembler.emit(0x3E, 0x00, 0x32, 0x84, 0x60)  # Clear scan counter $6084/$6085.
@@ -1300,6 +1309,7 @@ def main() -> int:
     shim, cartridge = emit_fixtures()
     video = emit_video_fixture()
     input_fixture = emit_input_fixture()
+    adapter_input_fixture = emit_input_fixture(header=True)
     av_fixture = emit_av_fixture()
     game_fixture = emit_gem_grid_fixture()
     game_counter_wrap_fixture = emit_gem_grid_fixture(0xFFFC)
@@ -1316,6 +1326,7 @@ def main() -> int:
     cartridge_path = args.out_dir / "cartridge.bin"
     video_path = args.out_dir / "video.bin"
     input_path = args.out_dir / "input.bin"
+    adapter_input_path = args.out_dir / "adapter-input.bin"
     av_path = args.out_dir / "av.bin"
     game_path = args.out_dir / "gem-grid.bin"
     game_counter_wrap_path = args.out_dir / "gem-grid-counter-wrap.bin"
@@ -1324,6 +1335,7 @@ def main() -> int:
     cartridge_path.write_bytes(cartridge)
     video_path.write_bytes(video)
     input_path.write_bytes(input_fixture)
+    adapter_input_path.write_bytes(adapter_input_fixture)
     av_path.write_bytes(av_fixture)
     game_path.write_bytes(game_fixture)
     game_counter_wrap_path.write_bytes(game_counter_wrap_fixture)
@@ -1349,6 +1361,8 @@ def main() -> int:
             "cartridge.bin": {"size": len(cartridge), "sha256": digest(cartridge)},
             "video.bin": {"size": len(video), "sha256": digest(video)},
             "input.bin": {"size": len(input_fixture), "sha256": digest(input_fixture)},
+            "adapter-input.bin": {"size": len(adapter_input_fixture),
+                                  "sha256": digest(adapter_input_fixture)},
             "av.bin": {"size": len(av_fixture), "sha256": digest(av_fixture)},
             "gem-grid.bin": {"size": len(game_fixture), "sha256": digest(game_fixture)},
             "gem-grid-counter-wrap.bin": {

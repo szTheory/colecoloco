@@ -45,6 +45,85 @@ static uint64_t frame_number;
 static int logged_unsupported;
 static int logged_audio_not_ready;
 
+/* Discoverable keypad options. Values are the documented default first, so a
+ * missing or unknown frontend string falls back to L3/Shoulder/On without
+ * indexing any array with the raw string. */
+enum {
+    OPTION_MODIFIER_L3 = 0,
+    OPTION_MODIFIER_R3 = 1,
+    OPTION_MODIFIER_DISABLED = 2,
+    OPTION_LAYOUT_SHOULDER = 0,
+    OPTION_LAYOUT_SELECT = 1,
+    OPTION_LAYOUT_NUMERIC = 2
+};
+
+typedef struct adapter_options {
+    unsigned modifier;
+    unsigned layout;
+    int suppress;
+} adapter_options;
+
+typedef struct keypad_map_entry {
+    unsigned id;
+    uint16_t bit;
+} keypad_map_entry;
+
+static adapter_options options = {
+    OPTION_MODIFIER_L3, OPTION_LAYOUT_SHOULDER, 1
+};
+
+static struct retro_core_option_v2_definition core_options[] = {
+    {
+        "colecoloco_keypad_modifier",
+        "Keypad Modifier",
+        NULL,
+        "Hold this button to turn the face, D-pad and shoulder buttons into the "
+        "12-key keypad. Use R3 or Disabled if a frontend hotkey intercepts L3.",
+        NULL,
+        NULL,
+        {
+            {"L3", "L3 (left stick click)"},
+            {"R3", "R3 (right stick click)"},
+            {"Disabled", "Disabled (keyboard only)"},
+            {NULL, NULL}
+        },
+        "L3"
+    },
+    {
+        "colecoloco_keypad_layout",
+        "Keypad Layout",
+        NULL,
+        "Shoulder: 0=A 1=B 2=X 3=Y 4=L 5=R 6=L2 7=R2 8=Up 9=Down *=Left #=Right. "
+        "Select: 6=Select 7=Start. Numeric: 0=Down 1=A 2=B 3=X 4=Y 5=L 6=R 7=L2 "
+        "8=R2 9=Up *=Left #=Right.",
+        NULL,
+        NULL,
+        {
+            {"Shoulder", "Shoulder (default)"},
+            {"Select", "Select/Start for 6/7"},
+            {"Numeric", "Numeric (1=A)"},
+            {NULL, NULL}
+        },
+        "Shoulder"
+    },
+    {
+        "colecoloco_keypad_suppress",
+        "Suppress Direction/Fire While Keypad Held",
+        NULL,
+        "When On, holding the modifier and selecting a keypad key sends only that "
+        "keypad key with no direction or fire. The keyboard keypad is not suppressed.",
+        NULL,
+        NULL,
+        {
+            {"On", "On"},
+            {"Off", "Off"},
+            {NULL, NULL}
+        },
+        "On"
+    },
+    {0}
+};
+
 /* Documented host-side approximation of the TMS9918A palette. The core emits
  * final four-bit indices; this table is a presentation choice, not a
  * hardware-calibrated colour measurement. Index 0 is unused by the core. */
@@ -177,6 +256,72 @@ static int load_bios(const char *system_dir, uint8_t **out) {
     return 0;
 }
 
+static unsigned option_index(const char *key, const char *const *names, unsigned count) {
+    struct retro_variable var;
+    unsigned i;
+
+    var.key = key;
+    var.value = NULL;
+    if (!environ_cb || !environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) || !var.value)
+        return 0;
+    for (i = 0; i < count; i++) {
+        if (strcmp(var.value, names[i]) == 0)
+            return i;
+    }
+    return 0;
+}
+
+static void refresh_options(void) {
+    static const char *const modifiers[] = {"L3", "R3", "Disabled"};
+    static const char *const layouts[] = {"Shoulder", "Select", "Numeric"};
+    static const char *const suppress_values[] = {"On", "Off"};
+
+    options.modifier = option_index("colecoloco_keypad_modifier", modifiers, 3);
+    options.layout = option_index("colecoloco_keypad_layout", layouts, 3);
+    options.suppress = option_index("colecoloco_keypad_suppress", suppress_values, 2) == 0;
+}
+
+static void register_core_options(void) {
+    unsigned version = 0;
+    unsigned i;
+
+    if (!environ_cb)
+        return;
+    if (!environ_cb(RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION, &version) || version == 0)
+        return;
+    if (version >= 2) {
+        struct retro_core_options_v2 options_v2;
+        options_v2.categories = NULL;
+        options_v2.definitions = core_options;
+        /* A false return means "no categories", not a failed registration. */
+        (void)environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2, &options_v2);
+        return;
+    }
+    {
+        struct retro_core_option_definition options_v1[4];
+        memset(options_v1, 0, sizeof(options_v1));
+        for (i = 0; i < 3; i++) {
+            options_v1[i].key = core_options[i].key;
+            options_v1[i].desc = core_options[i].desc;
+            options_v1[i].info = core_options[i].info;
+            memcpy(options_v1[i].values, core_options[i].values,
+                   sizeof(options_v1[i].values));
+            options_v1[i].default_value = core_options[i].default_value;
+        }
+        (void)environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS, options_v1);
+    }
+}
+
+static int modifier_pressed(unsigned port) {
+    unsigned id;
+
+    if (!input_state_cb || options.modifier == OPTION_MODIFIER_DISABLED)
+        return 0;
+    id = options.modifier == OPTION_MODIFIER_R3 ? RETRO_DEVICE_ID_JOYPAD_R3
+                                                : RETRO_DEVICE_ID_JOYPAD_L3;
+    return input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, id) != 0;
+}
+
 static uint8_t normalize_directions(uint8_t directions) {
     if ((directions & CV_DIRECTION_NORTH) && (directions & CV_DIRECTION_SOUTH))
         directions = (uint8_t)(directions & ~CV_DIRECTION_SOUTH);
@@ -220,13 +365,17 @@ static uint16_t keyboard_keys(void) {
     return normalize_keys(keys);
 }
 
-/* Hold L3 to turn the D-pad and face/shoulder buttons into the 12-key keypad.
- * This is a documented convenience mapping; the keyboard is the faithful path. */
+/* Hold the configured modifier to turn the D-pad and face/shoulder buttons into
+ * the 12-key keypad. This is a documented convenience mapping; the keyboard is
+ * the faithful path. Keypad precedence is the lowest set bit in the documented
+ * order 0,1,...,9,*, #, matching normalize_keys and the core's single-key rule.
+ *
+ * Shoulder (default): 0=A 1=B 2=X 3=Y 4=L 5=R 6=L2 7=R2 8=Up 9=Down *=Left #=Right
+ * Select:             6=Select 7=Start (rest as Shoulder)
+ * Numeric:            0=Down 1=A 2=B 3=X 4=Y 5=L 6=R 7=L2 8=R2 9=Up *=Left #=Right
+ */
 static uint16_t gamepad_keys(unsigned port) {
-    static const struct {
-        unsigned id;
-        uint16_t bit;
-    } map[] = {
+    static const keypad_map_entry shoulder_map[] = {
         {RETRO_DEVICE_ID_JOYPAD_A, CV_KEYPAD_0},
         {RETRO_DEVICE_ID_JOYPAD_B, CV_KEYPAD_1},
         {RETRO_DEVICE_ID_JOYPAD_X, CV_KEYPAD_2},
@@ -240,14 +389,52 @@ static uint16_t gamepad_keys(unsigned port) {
         {RETRO_DEVICE_ID_JOYPAD_LEFT, CV_KEYPAD_STAR},
         {RETRO_DEVICE_ID_JOYPAD_RIGHT, CV_KEYPAD_HASH}
     };
-    uint16_t keys = 0;
+    static const keypad_map_entry select_map[] = {
+        {RETRO_DEVICE_ID_JOYPAD_A, CV_KEYPAD_0},
+        {RETRO_DEVICE_ID_JOYPAD_B, CV_KEYPAD_1},
+        {RETRO_DEVICE_ID_JOYPAD_X, CV_KEYPAD_2},
+        {RETRO_DEVICE_ID_JOYPAD_Y, CV_KEYPAD_3},
+        {RETRO_DEVICE_ID_JOYPAD_L, CV_KEYPAD_4},
+        {RETRO_DEVICE_ID_JOYPAD_R, CV_KEYPAD_5},
+        {RETRO_DEVICE_ID_JOYPAD_SELECT, CV_KEYPAD_6},
+        {RETRO_DEVICE_ID_JOYPAD_START, CV_KEYPAD_7},
+        {RETRO_DEVICE_ID_JOYPAD_UP, CV_KEYPAD_8},
+        {RETRO_DEVICE_ID_JOYPAD_DOWN, CV_KEYPAD_9},
+        {RETRO_DEVICE_ID_JOYPAD_LEFT, CV_KEYPAD_STAR},
+        {RETRO_DEVICE_ID_JOYPAD_RIGHT, CV_KEYPAD_HASH}
+    };
+    static const keypad_map_entry numeric_map[] = {
+        {RETRO_DEVICE_ID_JOYPAD_DOWN, CV_KEYPAD_0},
+        {RETRO_DEVICE_ID_JOYPAD_A, CV_KEYPAD_1},
+        {RETRO_DEVICE_ID_JOYPAD_B, CV_KEYPAD_2},
+        {RETRO_DEVICE_ID_JOYPAD_X, CV_KEYPAD_3},
+        {RETRO_DEVICE_ID_JOYPAD_Y, CV_KEYPAD_4},
+        {RETRO_DEVICE_ID_JOYPAD_L, CV_KEYPAD_5},
+        {RETRO_DEVICE_ID_JOYPAD_R, CV_KEYPAD_6},
+        {RETRO_DEVICE_ID_JOYPAD_L2, CV_KEYPAD_7},
+        {RETRO_DEVICE_ID_JOYPAD_R2, CV_KEYPAD_8},
+        {RETRO_DEVICE_ID_JOYPAD_UP, CV_KEYPAD_9},
+        {RETRO_DEVICE_ID_JOYPAD_LEFT, CV_KEYPAD_STAR},
+        {RETRO_DEVICE_ID_JOYPAD_RIGHT, CV_KEYPAD_HASH}
+    };
+    const keypad_map_entry *map;
+    size_t count;
     size_t i;
+    uint16_t keys = 0;
 
-    if (!input_state_cb)
+    if (!input_state_cb || !modifier_pressed(port))
         return 0;
-    if (!input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3))
-        return 0;
-    for (i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+    if (options.layout == OPTION_LAYOUT_SELECT) {
+        map = select_map;
+        count = sizeof(select_map) / sizeof(select_map[0]);
+    } else if (options.layout == OPTION_LAYOUT_NUMERIC) {
+        map = numeric_map;
+        count = sizeof(numeric_map) / sizeof(numeric_map[0]);
+    } else {
+        map = shoulder_map;
+        count = sizeof(shoulder_map) / sizeof(shoulder_map[0]);
+    }
+    for (i = 0; i < count; i++) {
         if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, map[i].id))
             keys |= map[i].bit;
     }
@@ -298,9 +485,17 @@ static void update_inputs(void) {
         if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A))
             fire |= CV_FIRE_RIGHT;
 
+        /* Read the keyboard keypad first (Port 1 only); then the gamepad chord.
+         * Only the gamepad chord suppresses directions and fire, so a keyboard
+         * keypad key stays simultaneous with movement. */
         keys = (port == 0) ? keyboard_keys() : 0;
-        if (keys == 0)
+        if (keys == 0) {
             keys = gamepad_keys(port);
+            if (keys != 0 && options.suppress) {
+                directions = 0;
+                fire = 0;
+            }
+        }
 
         inputs.ports[port].directions = normalize_directions(directions);
         inputs.ports[port].fire_buttons = fire;
@@ -409,6 +604,8 @@ void retro_init(void) {
     log_cb = NULL;
     if (environ_cb && environ_cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &logger))
         log_cb = logger.log;
+    register_core_options();
+    refresh_options();
     init_palette();
     memset(black, 0, sizeof(black));
     guest_tick = 0;
@@ -536,12 +733,17 @@ void retro_reset(void) {
 void retro_run(void) {
     cv_advance_result result;
     cv_status status;
+    bool options_updated = false;
 
     if (!machine) {
         if (video_cb)
             video_cb(black, FRAME_WIDTH, FRAME_HEIGHT, FRAME_PITCH);
         return;
     }
+    if (environ_cb &&
+        environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &options_updated) &&
+        options_updated)
+        refresh_options();
     if (input_poll_cb)
         input_poll_cb();
     update_inputs();

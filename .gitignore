@@ -6,6 +6,7 @@ __pycache__/
 # Generated libretro build outputs.
 libretro/*.so
 libretro/test_adapter
+libretro/test_adapter_input
 libretro/shim.inc
 libretro/build-fixtures/
 

@@ -6,6 +6,7 @@ CFLAGS ?= -O2 -fPIC -std=c11 -Wall -Wextra -I../include -I../third_party/chips -
 SRC := libretro.c ../src/core.c ../src/cpu_bus.c ../src/vdp.c ../src/input.c ../src/psg.c
 TARGET := colecoloco_libretro.so
 TEST := test_adapter
+TEST_INPUT := test_adapter_input
 SHIM := shim.inc
 FIXTURE_DIR := build-fixtures
 
@@ -28,11 +29,15 @@ $(TARGET): $(SRC) libretro.h ../include/colecoloco.h $(SHIM)
 $(TEST): $(SRC) test_adapter.c libretro.h ../include/colecoloco.h $(SHIM)
 	$(CC) $(CFLAGS) $(SRC) test_adapter.c -o $@
 
-test: $(TEST)
+$(TEST_INPUT): $(SRC) test_adapter_input.c libretro.h ../include/colecoloco.h $(SHIM)
+	$(CC) $(CFLAGS) $(SRC) test_adapter_input.c -o $@
+
+test: $(TEST) $(TEST_INPUT)
 	./$(TEST) $(FIXTURE_DIR) $(FIXTURE_DIR)/gem-grid.bin
+	./$(TEST_INPUT) $(FIXTURE_DIR) $(FIXTURE_DIR)/adapter-input.bin
 
 clean:
-	rm -f $(TARGET) $(TEST) $(SHIM)
+	rm -f $(TARGET) $(TEST) $(TEST_INPUT) $(SHIM)
 	rm -rf $(FIXTURE_DIR)
 
 .PHONY: all clean test

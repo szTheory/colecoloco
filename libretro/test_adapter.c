@@ -25,6 +25,15 @@ static unsigned video_calls;
 static unsigned audio_frames;
 static uint16_t last_frame[FRAME_WIDTH * FRAME_HEIGHT];
 static int have_frame;
+static unsigned options_registered;
+static unsigned descriptor_count;
+static int joypad_state[16];
+static int key_state[512];
+
+static void log_sink(enum retro_log_level level, const char *fmt, ...) {
+    (void)level;
+    (void)fmt;
+}
 
 static bool environment_cb(unsigned cmd, void *data) {
     switch (cmd) {
@@ -36,6 +45,45 @@ static bool environment_cb(unsigned cmd, void *data) {
         case RETRO_ENVIRONMENT_GET_CAN_DUPE:
             *(bool *)data = true;
             return true;
+        case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
+            *(unsigned *)data = 2;
+            return true;
+        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2: {
+            const struct retro_core_options_v2 *options_v2 =
+                (const struct retro_core_options_v2 *)data;
+            const struct retro_core_option_v2_definition *definitions =
+                options_v2 ? options_v2->definitions : NULL;
+            options_registered = 0;
+            if (definitions) {
+                while (definitions[options_registered].key)
+                    options_registered++;
+            }
+            return true;
+        }
+        case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS: {
+            const struct retro_input_descriptor *descriptors =
+                (const struct retro_input_descriptor *)data;
+            descriptor_count = 0;
+            if (descriptors) {
+                while (descriptors[descriptor_count].description)
+                    descriptor_count++;
+            }
+            return true;
+        }
+        case RETRO_ENVIRONMENT_GET_VARIABLE: {
+            struct retro_variable *var = (struct retro_variable *)data;
+            if (var)
+                var->value = NULL;
+            return false;
+        }
+        case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+            *(bool *)data = false;
+            return true;
+        case RETRO_ENVIRONMENT_GET_LOG_INTERFACE: {
+            struct retro_log_callback *logger = (struct retro_log_callback *)data;
+            logger->log = log_sink;
+            return true;
+        }
         default:
             return false;
     }
@@ -63,10 +111,10 @@ static size_t audio_batch_cb(const int16_t *data, size_t frames) {
 static void input_poll_cb(void) {}
 
 static int16_t input_state_cb(unsigned port, unsigned device, unsigned index, unsigned id) {
-    (void)port;
-    (void)device;
-    (void)index;
-    (void)id;
+    if (device == RETRO_DEVICE_JOYPAD && index == 0 && port < 2 && id < 16)
+        return joypad_state[id] ? 1 : 0;
+    if (device == RETRO_DEVICE_KEYBOARD && id < 512)
+        return key_state[id] ? 1 : 0;
     return 0;
 }
 
@@ -115,8 +163,10 @@ int main(int argc, char **argv) {
             break;
         }
     }
-    printf("video_calls=%u audio_frames=%u have_frame=%d nonzero_pixel=%d\n",
-           video_calls, audio_frames, have_frame, nonzero);
+    printf("video_calls=%u audio_frames=%u have_frame=%d nonzero_pixel=%d "
+           "options=%u descriptors=%u\n",
+           video_calls, audio_frames, have_frame, nonzero,
+           options_registered, descriptor_count);
 
     if (video_calls != EXPECTED_FIELDS) {
         fprintf(stderr, "expected %u video callbacks, got %u\n", EXPECTED_FIELDS, video_calls);

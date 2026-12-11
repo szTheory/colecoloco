@@ -107,6 +107,12 @@ the image expectation comes from the listed table layout, not emulator
 output. The NOP delay is a guest diagnostic interval, not a measured minimum
 settling time on physical hardware.
 
+`adapter-input.bin` is a header-bearing copy of that same scan guest. It writes
+`$55AA` at `$8000`, points the `$800A` entry field at `$8100`, and places the
+unchanged scan loop there, so the libretro adapter can boot it through
+`firmware.bin` using the normal-firmware route. The raw bytes and indicator
+layout are identical to `input.bin`; only the header and entry address differ.
+
 `emit.py` also creates the original coordinated 32 KiB `av.bin`. It programs
 the PSG from the actual CPU immediately after setting the stack, then installs
 an original status-reading NMI handler in RAM, initializes all scan counters

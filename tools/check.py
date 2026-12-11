@@ -38,7 +38,8 @@ CONSUMER_TARGETS = (
     ("colecoloco_game_consumer", "", "game"),
 )
 DIAGNOSTIC_IMAGES = (
-    "shim.bin", "cartridge.bin", "video.bin", "input.bin", "av.bin", "gem-grid.bin",
+    "shim.bin", "cartridge.bin", "video.bin", "input.bin", "adapter-input.bin",
+    "av.bin", "gem-grid.bin",
     "gem-grid-counter-wrap.bin",
     "cartridge-8k.bin", "cartridge-16k.bin", "cartridge-24k.bin",
     "video-sprites.bin", "video-graphics-ii.bin",

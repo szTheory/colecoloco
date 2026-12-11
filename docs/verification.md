@@ -411,7 +411,7 @@ manifests are test-only, so they are not part of the installed payload.
 
 | Artifact | Size | SHA-256 |
 | --- | ---: | --- |
-| `fixtures/emit.py` | Source | `3a2e0681bd03d65f89cfd0ee0172ac69430329dcd28934b492b217bdb89f622e` |
+| `fixtures/emit.py` | Source | `450650899f78953cd2151173a3d3cf2873649327bc5e2c0d55c4e9b1fd0182ab` |
 | `shim.bin` | 8192 bytes | `b7ae87171c8c3170545301326e0ab2296ac1c9a3250fe1151038dd2c24f8753f` |
 | `cartridge.bin` | 32768 bytes | `eaae50dd35642fe2fec25bbdb09fb257608785a0241c672d505d485abb550cc8` |
 | `cartridge-8k.bin` | 8192 bytes | `6f49d6a11cf1441a5d8d4adb98dbde1e933999217590347b419ff4154aaacea1` |
@@ -421,6 +421,7 @@ manifests are test-only, so they are not part of the installed payload.
 | `video-sprites.bin` | 32768 bytes | `cc9fc598d15953248bc85c76fd731fae4c86f04b0d3e527a3219253999edae5a` |
 | `video-graphics-ii.bin` | 32768 bytes | `43256b8fad25532efc7c68ea2c44c4fbbf49734e9fec9f4a63f0f081110b2f4c` |
 | `input.bin` | 32768 bytes | `04d59d643cdfec41d838a252d1979be3f2b9fcffa3e1e6f5f6ec490c62f80f9d` |
+| `adapter-input.bin` | 32768 bytes | `4fb3360b62f80bcb8b415c909d0c58055e754cd565dfa2efd69e5c96a192d2ef` |
 | `av.bin` | 32768 bytes | `9367408e3948eaaf04e8b15c83324e6e9bea85be19d077318bd4e41455360bbd` |
 | `gem-grid.bin` | 32768 bytes | `c926aaac8c3b75651e9352c3817457115bc786a0b6cf15387289393a53f05a47` |
 | `gem-grid-counter-wrap.bin` | 32768 bytes | `152c1d22a0351673f68ff803b30c042ea41b9f30230541c8b5882c208fcf0c0f` |
@@ -460,6 +461,12 @@ the four raw bytes from the submitted logical vector and documented active-low
 table, then applies the fixed pattern/name/color layout. It does not derive
 expected values from guest RAM or emulator pixels. The complete recipe is in
 `fixtures/README.md` and `fixtures/manifest.json`.
+
+`adapter-input.bin` is the same original scan guest placed at `$8100` behind the
+validated `$55AA`/`$800A` normal-firmware header. It boots through
+`firmware.bin`, so the libretro adapter exercises the real normal-firmware entry
+route rather than a direct-entry shortcut. The four raw bytes and image layout
+are identical to `input.bin`; only the header and entry address differ.
 
 `av.bin` is the coordinated original guest. Its first CPU PSG writes are
 `$3F,$84,$03,$90`, independently scheduled at guest ticks `38,87,136,185`.

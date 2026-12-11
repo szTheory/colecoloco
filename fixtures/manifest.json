@@ -3,7 +3,7 @@
   "fixture": "base-ntsc-synthetic-diagnostic-v1",
   "source": {
     "path": "fixtures/emit.py",
-    "sha256": "3a2e0681bd03d65f89cfd0ee0172ac69430329dcd28934b492b217bdb89f622e",
+    "sha256": "450650899f78953cd2151173a3d3cf2873649327bc5e2c0d55c4e9b1fd0182ab",
     "ownership": "Original project-authored source; no external assets or code."
   },
   "emitter": {
@@ -57,6 +57,11 @@
       "size": 32768,
       "sha256": "04d59d643cdfec41d838a252d1979be3f2b9fcffa3e1e6f5f6ec490c62f80f9d",
       "purpose": "Original guest that scans both standard controller ports in joystick and keypad modes, stores four raw bytes, and draws four Graphics I indicators."
+    },
+    "adapter-input.bin": {
+      "size": 32768,
+      "sha256": "4fb3360b62f80bcb8b415c909d0c58055e754cd565dfa2efd69e5c96a192d2ef",
+      "purpose": "Header-bearing copy of the input-scan guest at $8100 behind the $55AA/$800A normal-firmware header so the libretro adapter can boot it through firmware.bin."
     },
     "av.bin": {
       "size": 32768,
