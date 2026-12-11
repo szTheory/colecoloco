@@ -186,10 +186,12 @@ round-trip into a fresh machine, the refusal matrix, poison overwrite,
 coverage, reset-completeness, precision and field-wise adjacency. The separate
 libretro adapter state test proves the end-to-end `retro_serialize`/
 `retro_unserialize` path over a real machine, including rewind determinism and
-refusal without mutation. The full machine-envelope identity/CRC, two-pass
-transactional refusal, hostile-import matrix, canonical PSG sample block and
-coverage/poison/reset/precision/adjacency suites are proven by the private
-canonical check, not by the public `state.contract` test.
+refusal without mutation. The full machine-envelope versions of the
+identity/CRC, two-pass transactional refusal, hostile-import matrix, canonical
+PSG sample block, and coverage/poison/reset/precision/adjacency suites are
+proven by the full qualification harness (not included in this public
+repository); the public `state.contract` test exercises the VDP-state-visitor
+versions.
 
 The VDP state visitor remains a test-only seam. It is compiled only into
 test targets, has no declaration in `include/colecoloco.h`, and is not part of
@@ -199,8 +201,8 @@ evidence, CTest and sanitizer inventories include `state.contract` and
 
 ## Future-output oracle
 
-The private canonical check proves save-state determinism with a two-part
-future-output oracle in the private `tests/test_replay.c`. Part A runs one
+The full qualification harness proves save-state determinism with a two-part
+future-output oracle (not included in this public repository). Part A runs one
 machine uninterrupted from reset and validates its full timeline against the
 existing independent literals: the first 13 PCM samples at their sample ticks
 and the epoch frame/RAM/pixel oracle at ticks 119472, 238944, 358416 and
@@ -310,7 +312,7 @@ fields. The checker reopens the report and archive, checks the current target,
 hash, size and payload, then validates every nested proof field. Status markers
 or copied installed results cannot substitute for extracted execution.
 
-The extracted path uses only data and copied consumer sources from the private
+The extracted path uses only data and copied consumer sources from the package
 archive extraction. Before its one configure/build of the six default consumer
 targets, it separately removes or changes `gem-grid.bin`, the admitted
 `tests/consumer/game.c` oracle and `docs/gem-grid.md`. Each mutation must fail
@@ -325,7 +327,8 @@ A later build may produce different library bytes and therefore a different
 archive digest; the report is an identity for that qualification, not a
 bit-reproducible-build claim or permission to redistribute the archive.
 
-For the qualification dated 2026-11-10, the locally observed source/build
+For the qualification re-run on 2026-12-11 (the 2026-11-10 environment
+observation was re-confirmed), the locally observed source/build
 environment was CMake 4.4.3, AppleClang 21.0.0.21000101, Unix Makefiles,
 Release, Darwin arm64 and Python 3.14.4. These are observations, not source
 minimums or qualification of another platform. Source generation/build floors
@@ -378,14 +381,14 @@ normal records. When supported, each instrumented build checks sanitizer flags
 in the compile database for `src/core.c`, `src/psg.c`, `tests/test_api.c`,
 `tests/consumer/boot.c`, `tests/consumer/game.c`, `tests/test_cartridge.c`,
 `tests/test_psg.c`,
-`tests/test_replay.c`, `tests/test_state.c`, `tests/state_support.c`, and
-`tests/test_vdp_work.c`, and in
+`tests/test_replay.c`, `tests/test_state.c`, `tests/state_support.c`,
+`tests/test_vdp_work.c`, and `tests/test_bios.c`, and in
 the link commands for `test_api`, `test_boot`, `test_game`, `test_cartridge`,
-`test_psg`, `test_replay`, `test_state`, and `test_vdp_work`. It then executes
+`test_psg`, `test_replay`, `test_state`, `test_vdp_work`, and `test_bios`. It then executes
 `api.contract`,
 `boot.contract`, `game.contract`, `bus.contract`, `vdp.contract`,
 `input.contract`, `psg.contract`, `replay.contract`, `state.contract`,
-`vdp.work`, and `cartridge.contract` in
+`vdp.work`, `cartridge.contract`, and `bios.contract` in
 registration order. A minimal compiler or
 runtime probe that cannot execute produces an `unsupported` record with a
 reason; it is not counted as a pass. UBSan also runs a signed-overflow fault
@@ -496,6 +499,14 @@ manifests are test-only, so they are not part of the installed payload.
 | `av.bin` | 32768 bytes | `9367408e3948eaaf04e8b15c83324e6e9bea85be19d077318bd4e41455360bbd` |
 | `gem-grid.bin` | 32768 bytes | `c926aaac8c3b75651e9352c3817457115bc786a0b6cf15387289393a53f05a47` |
 | `gem-grid-counter-wrap.bin` | 32768 bytes | `152c1d22a0351673f68ff803b30c042ea41b9f30230541c8b5882c208fcf0c0f` |
+| `firmware.bin` | 8192 bytes | `efd161ed96b5fe1a789452a447d5ccb6b994da098dde414e82a397ddc538a9c3` |
+| `firmware-alt.bin` | 8192 bytes | `983c07f0f570d2dc40c7268d0b4d5029b8490fa54058d92cad9d472c63eb37de` |
+| `boot-a.bin` | 32768 bytes | `4953e6676d6af7df2c62b39ac04131c9c87f531353d0068ab13e1fe85596e3e6` |
+| `boot-b.bin` | 32768 bytes | `6edf13e9f0e6ced8d74bb6f86aaa4b568d72cbb1beaef49c088d3a5f88e96655` |
+| `firmware-loop.bin` | 8192 bytes | `0df1fd7f8c2810c355bdbf2d39248f1e3ce148eff11608c0aea904594c17935e` |
+| `boot-bad-signature.bin` | 32768 bytes | `ed44f047a473cf1ceb82550f9c7ac4182232490baf9e6e1551285ec6cbe0e523` |
+| `boot-bad-pointer.bin` | 32768 bytes | `4ef71c14123f9d3127024013ed7946909d17d20a001d3de5ef2aee7e28b93624` |
+| `boot-loop-entry.bin` | 32768 bytes | `848d10220b959f218888b7c6e872b3374bb8aafefff76c5fae90f047516814af` |
 
 The original RAM fixture remains byte-for-byte unchanged: its `$6080=$37`,
 `$6081=$C4` (also visible at `$7C81` through the RAM mirror), `$6082=$6D`,
