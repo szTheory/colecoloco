@@ -80,7 +80,8 @@
     "video.modes_installed",
     "video.modes_relocated",
     "control.cartridge_wrong_extent",
-    "control.cartridge_wrong_size"
+    "control.cartridge_wrong_size",
+    "boot.bios_model"
   ],
   "required_ctest": [
     "installed.tracer",
@@ -96,7 +97,8 @@
     "state.contract",
     "vdp.work",
     "vdp.work_naive",
-    "cartridge.contract"
+    "cartridge.contract",
+    "bios.contract"
   ],
   "boot_result_groups": [
     "normal_copy",

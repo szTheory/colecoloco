@@ -208,6 +208,106 @@ def emit_adapter_text_fixture() -> bytes:
     return bytes(cart)
 
 
+def emit_bios_like_firmware(identity: int, *, text_mode: bool = False) -> bytes:
+    """Emit an original BIOS-like startup model firmware (model test, not stock BIOS).
+
+    The positive and no-NMI images validate the $55AA/$800A header and jump
+    through it. They install a read-status NMI handler at the $0066 vector. The
+    text control sets R1=$50 and loops without validating or entering a cart.
+    """
+    image = bytearray(8192)
+    assembler = Assembler(0, image)
+    assembler.pc = 0
+    assembler.jp("main")
+    if not text_mode:
+        assembler.pc = 0x66
+        assembler.jp("nmi_handler")
+        assembler.pc = 0x100
+        assembler.label("nmi_handler")
+        assembler.emit(0xDB, 0xA1)              # IN A,($A1): acknowledge status.
+        assembler.emit(0x32, 0x80, 0x60)        # LD ($6080),A
+        assembler.emit(0x21, 0x81, 0x60)        # LD HL,$6081
+        assembler.emit(0x34)                    # INC (HL)
+        assembler.emit(0x20, 0x02)              # JR NZ,+2: skip the high byte.
+        assembler.emit(0x23)                    # INC HL
+        assembler.emit(0x34)                    # INC (HL)
+        assembler.emit(0xED, 0x45)              # RETN
+    assembler.pc = 0x200
+    assembler.label("main")
+    assembler.emit(0xF3)                        # DI
+    assembler.emit(0x31, 0xF0, 0x73)            # LD SP,$73F0
+
+    def write_register(register: int, value: int) -> None:
+        assembler.emit(0x3E, value, 0xD3, 0xA1)
+        assembler.emit(0x3E, 0x80 | register, 0xD3, 0xA1)
+
+    def set_vram_write_address(address: int) -> None:
+        assembler.emit(0x3E, address & 0xFF, 0xD3, 0xA1)
+        assembler.emit(0x3E, ((address >> 8) & 0x3F) | 0x40, 0xD3, 0xA1)
+
+    write_register(1, 0x00)  # Clear VDP interrupt enable explicitly.
+    if text_mode:
+        write_register(1, 0x50)  # Text plus display on; VDP IE off.
+        assembler.emit(0x3E, identity, 0x32, 0x00, 0x60)  # Firmware identity.
+        assembler.label("loop")
+        assembler.jp("loop")
+        assembler.resolve()
+        return bytes(image)
+
+    write_register(1, 0xC0)  # 16 KiB VRAM selector plus display on; VDP IE off.
+    assembler.emit(0x3E, identity, 0x32, 0x00, 0x60)  # Firmware identity.
+    write_register(0, 0x00)
+    write_register(2, 0x06)  # Name base $1800.
+    write_register(3, 0xFF)  # Color base $3FC0.
+    write_register(4, 0x00)  # Pattern base $0000.
+    write_register(5, 0x36)  # Sprite attribute base $1B00.
+    write_register(7, 0x00)
+
+    # Documented Graphics I title: pattern 0 rows $F0 with color byte $24.
+    set_vram_write_address(0x0000)
+    for _ in range(8):
+        assembler.emit(0x3E, 0xF0, 0xD3, 0xA0)
+    set_vram_write_address(0x3FC0)
+    assembler.emit(0x3E, 0x24, 0xD3, 0xA0)
+
+    # Validate the header signature and the little-endian entry pointer.
+    assembler.emit(0x3A, 0x00, 0x80, 0xFE, 0x55)
+    assembler.jp_nz("bad_signature")
+    assembler.emit(0x3A, 0x01, 0x80, 0xFE, 0xAA)
+    assembler.jp_nz("bad_signature")
+    assembler.emit(0x2A, 0x0A, 0x80, 0xCB, 0x7C)  # LD HL,($800A); BIT 7,H
+    assembler.jp_z("bad_pointer")
+    assembler.emit(0xE9)  # JP (HL)
+    assembler.label("bad_signature")
+    assembler.emit(0x3E, 0xE1, 0x32, 0x04, 0x60)
+    assembler.jp("failure_loop")
+    assembler.label("bad_pointer")
+    assembler.emit(0x3E, 0xE2, 0x32, 0x04, 0x60)
+    assembler.label("failure_loop")
+    assembler.jp("failure_loop")
+    assembler.resolve()
+    return bytes(image)
+
+
+def emit_bios_like_cart(*, signature: bytes = b"\x55\xAA", marker: int = 0xC7,
+                        enable_nmi: bool = True) -> bytes:
+    """Emit an original 32 KiB BIOS-like model cartridge for the startup regression."""
+    image = bytearray(32768)
+    image[0:3] = signature + b"\x76"
+    image[0x0A:0x0C] = b"\x00\x81"
+    assembler = Assembler(0x8000, image)
+    assembler.pc = 0x8100
+    assembler.emit(0x3E, marker, 0x32, 0x02, 0x60)  # Entry marker.
+    if enable_nmi:
+        assembler.emit(0x3E, 0xE0, 0xD3, 0xA1)  # R1=$E0: IE on, display on, 16K.
+        assembler.emit(0x3E, 0x81, 0xD3, 0xA1)
+    assembler.emit(0x3E, 0xA5, 0x32, 0xFF, 0x60)  # Completion marker.
+    assembler.label("loop")
+    assembler.jp("loop")
+    assembler.resolve()
+    return bytes(image)
+
+
 def emit_boot_fixtures() -> dict[str, bytes]:
     boot_a = emit_boot_cartridge(0x8120, 0x31)
     return {
@@ -1339,6 +1439,15 @@ def main() -> int:
     game_fixture = emit_gem_grid_fixture()
     game_counter_wrap_fixture = emit_gem_grid_fixture(0xFFFC)
     boot_fixtures = emit_boot_fixtures()
+    bios_like_fixtures = {
+        "bios-like-firmware.bin": emit_bios_like_firmware(0xB0),
+        "bios-like-cart.bin": emit_bios_like_cart(marker=0xC7, enable_nmi=True),
+        "bios-like-text-firmware.bin": emit_bios_like_firmware(0xD3, text_mode=True),
+        "bios-like-bad-header-cart.bin": emit_bios_like_cart(
+            signature=b"\x00\xAA", marker=0x5D, enable_nmi=True),
+        "bios-like-no-nmi-firmware.bin": emit_bios_like_firmware(0xB1),
+        "bios-like-no-nmi-cart.bin": emit_bios_like_cart(marker=0xC8, enable_nmi=False),
+    }
     sized_fixtures = {
         "cartridge-8k.bin": emit_sized_cartridge(8192),
         "cartridge-16k.bin": emit_sized_cartridge(16384),
@@ -1367,6 +1476,8 @@ def main() -> int:
     game_path.write_bytes(game_fixture)
     game_counter_wrap_path.write_bytes(game_counter_wrap_fixture)
     for name, image in boot_fixtures.items():
+        (args.out_dir / name).write_bytes(image)
+    for name, image in bios_like_fixtures.items():
         (args.out_dir / name).write_bytes(image)
     for name, image in sized_fixtures.items():
         (args.out_dir / name).write_bytes(image)
@@ -1400,6 +1511,8 @@ def main() -> int:
             },
             **{name: {"size": len(image), "sha256": digest(image)}
                for name, image in boot_fixtures.items()},
+            **{name: {"size": len(image), "sha256": digest(image)}
+               for name, image in bios_like_fixtures.items()},
             **{name: {"size": len(image), "sha256": digest(image)}
                for name, image in sized_fixtures.items()},
             "video-sprites.bin": {"size": len(sprite_fixture), "sha256": digest(sprite_fixture)},
@@ -1707,6 +1820,31 @@ def main() -> int:
                 },
             },
             "rights": "Original project-authored source and generated bytes; no imported firmware, font, assets, or protected content; Apache-2.0.",
+        },
+        "bios_model_oracle": {
+            "scope": "Synthetic BIOS-like startup model test; not stock-BIOS evidence.",
+            "firmware": {"size": 8192, "reset_entry": "0000", "nmi_vector": "0066",
+                         "handler": "0100", "main": "0200"},
+            "header": {"signature": "55aa", "entry_pointer_address": "800a", "entry": "8100"},
+            "registers": {"firmware_r1": "c0", "positive_cart_r1": "e0"},
+            "ram": {"firmware_identity": "6000", "entry_marker": "6002",
+                    "validation_error": "6004", "status": "6080",
+                    "nmi_counter": "6081-6082", "completion": "60ff"},
+            "timing": {"first_completed_field_tick": 59736,
+                       "second_completed_field_tick": 119472,
+                       "first_nmi_tick": 43776},
+            "title": {"name_base": "1800", "pattern_base": "0000", "color_base": "3fc0",
+                      "pattern_row": "f0", "color_byte": "24",
+                      "pixel_rule": "x modulo 8 below 4 is index 2, otherwise index 4"},
+            "controls": {
+                "bios-like-text-firmware.bin":
+                    "sets R1=$50 and loops without entering a cart; the field is refused as Text",
+                "bios-like-bad-header-cart.bin":
+                    "carries 00 AA; the positive firmware writes the $E1 validation marker and never enters",
+                "bios-like-no-nmi-firmware.bin + bios-like-no-nmi-cart.bin":
+                    "sets the entry and completion markers but leaves VDP IE off, so the NMI counter stays zero",
+            },
+            "rights": "Original project-authored model fixtures; no stock firmware or protected bytes.",
         },
     }
     generated_manifest.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")

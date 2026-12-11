@@ -56,6 +56,12 @@ set(COLECO_FIRMWARE_LOOP_BIN "${COLECO_FIXTURE_DIR}/firmware-loop.bin")
 set(COLECO_BOOT_BAD_SIGNATURE_BIN "${COLECO_FIXTURE_DIR}/boot-bad-signature.bin")
 set(COLECO_BOOT_BAD_POINTER_BIN "${COLECO_FIXTURE_DIR}/boot-bad-pointer.bin")
 set(COLECO_BOOT_LOOP_ENTRY_BIN "${COLECO_FIXTURE_DIR}/boot-loop-entry.bin")
+set(COLECO_BIOS_LIKE_FIRMWARE_BIN "${COLECO_FIXTURE_DIR}/bios-like-firmware.bin")
+set(COLECO_BIOS_LIKE_CART_BIN "${COLECO_FIXTURE_DIR}/bios-like-cart.bin")
+set(COLECO_BIOS_LIKE_TEXT_FIRMWARE_BIN "${COLECO_FIXTURE_DIR}/bios-like-text-firmware.bin")
+set(COLECO_BIOS_LIKE_BAD_HEADER_CART_BIN "${COLECO_FIXTURE_DIR}/bios-like-bad-header-cart.bin")
+set(COLECO_BIOS_LIKE_NO_NMI_FIRMWARE_BIN "${COLECO_FIXTURE_DIR}/bios-like-no-nmi-firmware.bin")
+set(COLECO_BIOS_LIKE_NO_NMI_CART_BIN "${COLECO_FIXTURE_DIR}/bios-like-no-nmi-cart.bin")
 set(COLECO_GENERATED_MANIFEST "${COLECO_FIXTURE_DIR}/manifest.generated.json")
 set(COLECO_DIAGNOSTIC_INSTALL_DIR "${CMAKE_INSTALL_DATADIR}/colecoloco/diagnostic")
 set(COLECO_DIAGNOSTIC_DOCDIR "${COLECO_DIAGNOSTIC_INSTALL_DIR}/docs")
@@ -89,6 +95,11 @@ add_custom_command(
            "${COLECO_BOOT_A_BIN}" "${COLECO_BOOT_B_BIN}"
            "${COLECO_FIRMWARE_LOOP_BIN}" "${COLECO_BOOT_BAD_SIGNATURE_BIN}"
            "${COLECO_BOOT_BAD_POINTER_BIN}" "${COLECO_BOOT_LOOP_ENTRY_BIN}"
+           "${COLECO_BIOS_LIKE_FIRMWARE_BIN}" "${COLECO_BIOS_LIKE_CART_BIN}"
+           "${COLECO_BIOS_LIKE_TEXT_FIRMWARE_BIN}"
+           "${COLECO_BIOS_LIKE_BAD_HEADER_CART_BIN}"
+           "${COLECO_BIOS_LIKE_NO_NMI_FIRMWARE_BIN}"
+           "${COLECO_BIOS_LIKE_NO_NMI_CART_BIN}"
            "${COLECO_GENERATED_MANIFEST}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${COLECO_FIXTURE_DIR}"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/emit.py"
@@ -117,6 +128,11 @@ add_custom_target(colecoloco_fixtures DEPENDS
     "${COLECO_BOOT_A_BIN}" "${COLECO_BOOT_B_BIN}"
     "${COLECO_FIRMWARE_LOOP_BIN}" "${COLECO_BOOT_BAD_SIGNATURE_BIN}"
     "${COLECO_BOOT_BAD_POINTER_BIN}" "${COLECO_BOOT_LOOP_ENTRY_BIN}"
+    "${COLECO_BIOS_LIKE_FIRMWARE_BIN}" "${COLECO_BIOS_LIKE_CART_BIN}"
+    "${COLECO_BIOS_LIKE_TEXT_FIRMWARE_BIN}"
+    "${COLECO_BIOS_LIKE_BAD_HEADER_CART_BIN}"
+    "${COLECO_BIOS_LIKE_NO_NMI_FIRMWARE_BIN}"
+    "${COLECO_BIOS_LIKE_NO_NMI_CART_BIN}"
     "${COLECO_GENERATED_MANIFEST}")
 
 add_library(core STATIC src/core.c src/cpu_bus.c src/vdp.c src/input.c src/psg.c)
@@ -189,6 +205,12 @@ install(FILES
     "${COLECO_BOOT_BAD_SIGNATURE_BIN}"
     "${COLECO_BOOT_BAD_POINTER_BIN}"
     "${COLECO_BOOT_LOOP_ENTRY_BIN}"
+    "${COLECO_BIOS_LIKE_FIRMWARE_BIN}"
+    "${COLECO_BIOS_LIKE_CART_BIN}"
+    "${COLECO_BIOS_LIKE_TEXT_FIRMWARE_BIN}"
+    "${COLECO_BIOS_LIKE_BAD_HEADER_CART_BIN}"
+    "${COLECO_BIOS_LIKE_NO_NMI_FIRMWARE_BIN}"
+    "${COLECO_BIOS_LIKE_NO_NMI_CART_BIN}"
     "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/manifest.json"
     "${COLECO_GENERATED_MANIFEST}"
     DESTINATION "${COLECO_DIAGNOSTIC_INSTALL_DIR}")
@@ -401,6 +423,19 @@ if(BUILD_TESTING)
         C_STANDARD_REQUIRED YES
         C_EXTENSIONS NO)
     add_test(NAME cartridge.contract COMMAND test_cartridge "${COLECO_CARTRIDGE_BIN}")
+
+    add_executable(test_bios tests/test_bios.c)
+    target_link_libraries(test_bios PRIVATE ColecoLoco::core)
+    target_compile_definitions(test_bios PRIVATE COLECO_ENABLE_TEST_SEAMS=1)
+    if(COLECO_SANITIZER_COMPILE_OPTIONS)
+        target_compile_options(test_bios PRIVATE ${COLECO_SANITIZER_COMPILE_OPTIONS})
+        target_link_options(test_bios PRIVATE ${COLECO_SANITIZER_LINK_OPTIONS})
+    endif()
+    set_target_properties(test_bios PROPERTIES
+        C_STANDARD 11
+        C_STANDARD_REQUIRED YES
+        C_EXTENSIONS NO)
+    add_test(NAME bios.contract COMMAND test_bios "${COLECO_FIXTURE_DIR}")
 
     if(COLECO_ENABLE_UBSAN)
         add_executable(test_ubsan_fault_control tests/test_ubsan_fault_control.c)

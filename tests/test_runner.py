@@ -106,11 +106,12 @@ EXPECTED_IDS = (
     "video.modes_relocated",
     "control.cartridge_wrong_extent",
     "control.cartridge_wrong_size",
+    "boot.bios_model",
 )
 EXPECTED_CTEST = (
     "installed.tracer", "api.contract", "boot.contract", "game.contract", "bus.contract", "harness.contract",
     "vdp.contract", "input.contract", "psg.contract", "replay.contract", "state.contract", "vdp.work",
-    "vdp.work_naive", "cartridge.contract",
+    "vdp.work_naive", "cartridge.contract", "bios.contract",
 )
 EXPECTED_GAME_SCENARIOS = tuple(
     {"name": name, "script": script, "epochs": len(script)}
@@ -2352,7 +2353,8 @@ class SanitizerControls(unittest.TestCase):
                        ROOT / "tests/test_psg.c",
                        ROOT / "tests/test_replay.c",
                        ROOT / "tests/test_state.c", ROOT / "tests/state_support.c",
-                       ROOT / "tests/test_vdp_work.c", ROOT / "tests/test_cartridge.c")
+                       ROOT / "tests/test_vdp_work.c", ROOT / "tests/test_cartridge.c",
+                       ROOT / "tests/test_bios.c")
             entries = [
                 {"file": str(source), "command": f"cc -fsanitize=address -c {source}"}
                 for source in sources
@@ -2360,7 +2362,7 @@ class SanitizerControls(unittest.TestCase):
             (build_dir / "compile_commands.json").write_text(
                 json.dumps(entries), encoding="utf-8")
             for target in ("test_api", "test_boot", "test_game", "test_psg", "test_replay",
-                           "test_state", "test_vdp_work", "test_cartridge"):
+                           "test_state", "test_vdp_work", "test_cartridge", "test_bios"):
                 target_dir = build_dir / "CMakeFiles" / f"{target}.dir"
                 target_dir.mkdir(parents=True)
                 (target_dir / "link.txt").write_text(
@@ -2373,7 +2375,7 @@ class SanitizerControls(unittest.TestCase):
                 "test_game": "instrumented",
                 "test_psg": "instrumented", "test_replay": "instrumented",
                 "test_state": "instrumented", "test_vdp_work": "instrumented",
-                "test_cartridge": "instrumented"})
+                "test_cartridge": "instrumented", "test_bios": "instrumented"})
 
             entries[0]["command"] = f"cc -c {sources[0]}"
             (build_dir / "compile_commands.json").write_text(
@@ -2399,6 +2401,7 @@ class SanitizerControls(unittest.TestCase):
                 ROOT / "tests/test_psg.c", ROOT / "tests/test_replay.c",
                 ROOT / "tests/test_state.c", ROOT / "tests/state_support.c",
                 ROOT / "tests/test_vdp_work.c", ROOT / "tests/test_cartridge.c",
+                ROOT / "tests/test_bios.c",
             )
             entries = [
                 {"file": str(source), "command": f"cc -fsanitize=undefined -c {source}"}
@@ -2407,7 +2410,7 @@ class SanitizerControls(unittest.TestCase):
             (build_dir / "compile_commands.json").write_text(
                 json.dumps(entries), encoding="utf-8")
             for target in ("test_api", "test_boot", "test_game", "test_psg", "test_replay",
-                           "test_state", "test_vdp_work", "test_cartridge"):
+                           "test_state", "test_vdp_work", "test_cartridge", "test_bios"):
                 target_dir = build_dir / "CMakeFiles" / f"{target}.dir"
                 target_dir.mkdir(parents=True)
                 (target_dir / "link.txt").write_text(
@@ -2465,6 +2468,7 @@ class SanitizerControls(unittest.TestCase):
                         '<testcase name="state.contract" />'
                         '<testcase name="vdp.work" />'
                         '<testcase name="cartridge.contract" />'
+                        '<testcase name="bios.contract" />'
                         "</testsuite></testsuites>", encoding="utf-8")
                     result = successful_result
                     if location == "stdout":

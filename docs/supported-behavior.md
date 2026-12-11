@@ -47,8 +47,8 @@ pointer is mapped or safe. Except for `cv_machine_create` setting a supplied
 handle output to `NULL`, refusals preserve caller outputs and machine state.
 See [the native API reference](native-api.md) for status numbers, exact
 precedence and operation-level postconditions, and [verification and
-evidence](verification.md) for all 80 normal records, fourteen CTest cases,
-eleven-contract ASan/UBSan runs, corruption controls, archive round-trip and the
+evidence](verification.md) for all 81 normal records, fifteen CTest cases,
+twelve-contract ASan/UBSan runs, corruption controls, archive round-trip and the
 bounded installed Release benchmark. The archive qualification runs one
 default six-consumer build from extracted package data after six named missing
 or changed game image/oracle/rules controls refuse and exact bytes are restored

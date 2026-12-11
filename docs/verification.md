@@ -38,7 +38,7 @@ ctest --test-dir build --output-on-failure
 
 The harness command checks fixed inventories, parser/refusal behavior,
 symlink-safe fixture output, sanitizer reports/instrumentation and causal
-runner/RAM/video/input/audio/boot/game controls. CTest executes the exact fourteen-test
+runner/RAM/video/input/audio/boot/game controls. CTest executes the exact fifteen-test
 native inventory, including installed and relocated public consumers. The
 canonical check remains required for fixture provenance, package evidence and
 sanitizer runs.
@@ -46,14 +46,14 @@ sanitizer runs.
 ## Exact evidence inventory
 
 The normal evidence inventory is fixed independently from observed output. It
-contains exactly 80 records for the qualified diagnostic package; each ID must
+contains exactly 81 records for the qualified diagnostic package; each ID must
 occur once with status `passed`.
 Missing, duplicate, unexpected, skipped or unsupported records fail the
-canonical check. CTest discovery contains exactly these fourteen tests, in
+canonical check. CTest discovery contains exactly these fifteen tests, in
 registration order: `installed.tracer`, `api.contract`, `boot.contract`,
 `game.contract`, `bus.contract`, `harness.contract`, `vdp.contract`,
 `input.contract`, `psg.contract`, `replay.contract`, `state.contract`,
-`vdp.work`, `vdp.work_naive`, `cartridge.contract`.
+`vdp.work`, `vdp.work_naive`, `cartridge.contract`, `bios.contract`.
 
 | ID | Evidence source |
 | --- | --- |
@@ -137,12 +137,13 @@ registration order: `installed.tracer`, `api.contract`, `boot.contract`,
 | `video.modes_relocated` | Relocated package independently proves the same sprite and Graphics II scenes |
 | `control.cartridge_wrong_extent` | Mutated above-extent expectation fails at the named cartridge extent comparison |
 | `control.cartridge_wrong_size` | Mutated 16 KiB profile size expectation fails at the named cartridge size comparison |
+| `boot.bios_model` | Synthetic BIOS-like startup model regression with four causal must-fail controls; model test, not stock-BIOS evidence |
 
-The exact 80 IDs are also maintained in `tests/inventory.json`; result text is
-not substituted for an executed assertion. Fourteen CTest cases remain a separate
-exact inventory. ASan and UBSan are separate runs of eleven native contracts
+The exact 81 IDs are also maintained in `tests/inventory.json`; result text is
+not substituted for an executed assertion. Fifteen CTest cases remain a separate
+exact inventory. ASan and UBSan are separate runs of twelve native contracts
 (`api`, `boot`, `game`, `bus`, `vdp`, `input`, `psg`, `replay`, `state`,
-`vdp.work` and `cartridge.contract`); the installed
+`vdp.work`, `cartridge.contract` and `bios.contract`); the installed
 benchmark is not built or repeated in sanitizer lanes.
 
 ## State visitor boundary
@@ -309,7 +310,7 @@ boot/play for the declared original fixtures, not broader hardware accuracy,
 stock firmware or retail-title compatibility, hosted CI, physical hardware,
 or redistribution rights.
 
-`sanitizer.asan` and `sanitizer.ubsan` are reported separately from those 80
+`sanitizer.asan` and `sanitizer.ubsan` are reported separately from those 81
 normal records. When supported, each instrumented build checks sanitizer flags
 in the compile database for `src/core.c`, `src/psg.c`, `tests/test_api.c`,
 `tests/consumer/boot.c`, `tests/consumer/game.c`, `tests/test_cartridge.c`,
@@ -411,7 +412,7 @@ manifests are test-only, so they are not part of the installed payload.
 
 | Artifact | Size | SHA-256 |
 | --- | ---: | --- |
-| `fixtures/emit.py` | Source | `8fd7a88500e55a59453f3a9d4b762308b7d55fc1173893467f25f78682805003` |
+| `fixtures/emit.py` | Source | `00710a0171ee30ccd939b242c9d043ce623fd99633e94e2254594ab78536c31c` |
 | `shim.bin` | 8192 bytes | `b7ae87171c8c3170545301326e0ab2296ac1c9a3250fe1151038dd2c24f8753f` |
 | `cartridge.bin` | 32768 bytes | `eaae50dd35642fe2fec25bbdb09fb257608785a0241c672d505d485abb550cc8` |
 | `cartridge-8k.bin` | 8192 bytes | `6f49d6a11cf1441a5d8d4adb98dbde1e933999217590347b419ff4154aaacea1` |
@@ -423,6 +424,12 @@ manifests are test-only, so they are not part of the installed payload.
 | `input.bin` | 32768 bytes | `04d59d643cdfec41d838a252d1979be3f2b9fcffa3e1e6f5f6ec490c62f80f9d` |
 | `adapter-input.bin` | 32768 bytes | `4fb3360b62f80bcb8b415c909d0c58055e754cd565dfa2efd69e5c96a192d2ef` |
 | `adapter-text.bin` | 32768 bytes | `66d2b289ea1e41994645a0a1d8e8969679245abfd3e058807b2004dbb10e0bd5` |
+| `bios-like-firmware.bin` | 8192 bytes | `15e186835650dd8bf8dd32b1fbee0e014a75fccfcc4714999a40e4488785db36` |
+| `bios-like-cart.bin` | 32768 bytes | `302654a88d331c477d73c9fbf7574f5bcb8ba0435862fe9afc4e4ca8a85da0b5` |
+| `bios-like-text-firmware.bin` | 8192 bytes | `8f5442f9724e573dcb11e30582aa78afc323114c6192fc4816a748987e56404b` |
+| `bios-like-bad-header-cart.bin` | 32768 bytes | `2feed56c85d6d5983f59ba05972db57f1716cf73ca9ebea7f8c13c11f734425a` |
+| `bios-like-no-nmi-firmware.bin` | 8192 bytes | `d97fc6d4a7347241af408d8700d630dc26f92744b9a0eafdbc9944058248371a` |
+| `bios-like-no-nmi-cart.bin` | 32768 bytes | `8fbccfc0e0759f51840adfa4dea638d1a13ccfbcac862eecf7172d2cf5b6cb28` |
 | `av.bin` | 32768 bytes | `9367408e3948eaaf04e8b15c83324e6e9bea85be19d077318bd4e41455360bbd` |
 | `gem-grid.bin` | 32768 bytes | `c926aaac8c3b75651e9352c3817457115bc786a0b6cf15387289393a53f05a47` |
 | `gem-grid-counter-wrap.bin` | 32768 bytes | `152c1d22a0351673f68ff803b30c042ea41b9f30230541c8b5882c208fcf0c0f` |
@@ -473,6 +480,22 @@ are identical to `input.bin`; only the header and entry address differ.
 and R1=`$50` (Text plus display on) and halts, so the adapter's query-driven
 refusal diagnostic can be exercised without protected content. Its first
 completed field is refused at tick 59,736 with the Text mode and Text reason.
+
+The `bios-like-*` fixtures are a synthetic BIOS-like startup model regression,
+not stock-BIOS evidence. `bios-like-firmware.bin` sets SP=`$73F0`, clears VDP
+interrupt enable, sets R1=`$C0` (16 KiB selector plus display on), writes a
+documented Graphics I title pattern and color byte, validates `55 AA` and the
+little-endian `$800A` entry pointer, then jumps through it. Its `$0066` vector
+runs an original handler that reads status `$A1`, stores it at `$6080`,
+increments a 16-bit counter at `$6081/$6082` and returns with `RETN`.
+`bios-like-cart.bin` sets entry and completion markers, sets R1=`$E0` (VDP IE
+on) and loops; frames publish at 59,736 and 119,472 with the first NMI at
+43,776. The four controls fail causally: `bios-like-text-firmware.bin` sets
+R1=`$50` and loops without entering a cartridge; `bios-like-bad-header-cart.bin`
+carries `00 AA`, so the positive firmware writes `$E1` and never enters;
+`bios-like-no-nmi-firmware.bin` plus `bios-like-no-nmi-cart.bin` set the
+firmware, entry and completion markers but leave VDP IE off, so the NMI counter
+stays zero.
 
 `av.bin` is the coordinated original guest. Its first CPU PSG writes are
 `$3F,$84,$03,$90`, independently scheduled at guest ticks `38,87,136,185`.

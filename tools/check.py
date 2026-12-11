@@ -47,6 +47,9 @@ DIAGNOSTIC_IMAGES = (
     "firmware.bin", "firmware-alt.bin", "boot-a.bin", "boot-b.bin",
     "firmware-loop.bin", "boot-bad-signature.bin", "boot-bad-pointer.bin",
     "boot-loop-entry.bin",
+    "bios-like-firmware.bin", "bios-like-cart.bin",
+    "bios-like-text-firmware.bin", "bios-like-bad-header-cart.bin",
+    "bios-like-no-nmi-firmware.bin", "bios-like-no-nmi-cart.bin",
 )
 BOOT_FIXTURE_NAMES = (
     "firmware.bin", "firmware-alt.bin", "boot-a.bin", "boot-b.bin",
@@ -65,6 +68,12 @@ MULTI_SIZE_FIXTURE_IMAGES = (
 POST_QUALIFICATION_FIXTURE_IMAGES = (
     "adapter-input.bin",
     "adapter-text.bin",
+    "bios-like-firmware.bin",
+    "bios-like-cart.bin",
+    "bios-like-text-firmware.bin",
+    "bios-like-bad-header-cart.bin",
+    "bios-like-no-nmi-firmware.bin",
+    "bios-like-no-nmi-cart.bin",
 )
 MAX_METADATA_BYTES = 1024 * 1024
 MAX_DIAGNOSTIC_BYTES = 16 * 1024 * 1024
@@ -405,6 +414,7 @@ REQUIRED_EVIDENCE_IDS = (
     "video.modes_relocated",
     "control.cartridge_wrong_extent",
     "control.cartridge_wrong_size",
+    "boot.bios_model",
 )
 REQUIRED_CTEST_NAMES = (
     "installed.tracer",
@@ -421,11 +431,13 @@ REQUIRED_CTEST_NAMES = (
     "vdp.work",
     "vdp.work_naive",
     "cartridge.contract",
+    "bios.contract",
 )
 SANITIZER_IDS = ("sanitizer.asan", "sanitizer.ubsan")
 SANITIZER_CTEST_NAMES = (
     "api.contract", "boot.contract", "game.contract", "bus.contract", "vdp.contract", "input.contract",
     "psg.contract", "replay.contract", "state.contract", "vdp.work", "cartridge.contract",
+    "bios.contract",
 )
 EVIDENCE_RE = re.compile(
     r"(?:\s*\d+:\s*)?EVIDENCE ([a-z0-9_.-]+):(passed|failed|skipped|unsupported)(?:\s+(.*))?$")
@@ -1089,13 +1101,19 @@ def verify_docs_claims(docs_dir: Path) -> None:
     for needle in ("8,192", "16,384", "24,576", "32,768",
                    "CV_CAP_VIDEO_SPRITES", "CV_CAP_VIDEO_COLLISION_STATUS",
                    "CV_CAP_VIDEO_GRAPHICS_II", "CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE",
-                   "cartridge_size_bytes", "$FF", "synthetic", "retail"):
+                   "cartridge_size_bytes", "$FF", "synthetic", "retail",
+                   "81 normal records", "fifteen CTest cases",
+                   "twelve-contract ASan/UBSan runs"):
         if needle not in supported:
             raise CheckFailure(
                 f"installed supported-behavior.md omits the required claim: {needle}")
     for name, text in docs.items():
         for stale in ("sprites unsupported", "sprites are not supported",
-                      "physical controls, sprites, other VDP modes"):
+                      "physical controls, sprites, other VDP modes",
+                      "exactly 80 records", "80 IDs", "those 80",
+                      "fourteen-test", "these fourteen tests", "Fourteen CTest",
+                      "eleven native contracts", "80 normal records",
+                      "fourteen CTest cases", "eleven-contract"):
             if stale in text:
                 raise CheckFailure(
                     f"installed {name} retains a stale claim: {stale}")
@@ -1106,7 +1124,8 @@ def verify_docs_claims(docs_dir: Path) -> None:
         if needle not in native:
             raise CheckFailure(f"installed native-api.md omits the required claim: {needle}")
     verification = docs["verification.md"]
-    for needle in ("80", "fourteen", "eleven", "cartridge.contract",
+    for needle in ("exactly 81 records", "fifteen-test", "twelve native contracts",
+                   "boot.bios_model", "bios.contract", "cartridge.contract",
                    "vdp.graphics_ii", "vdp.sprites", "vdp.fifth_sprite_status", "vdp.collision",
                    "cartridge.admission", "cartridge.extent", "cartridge.refusal",
                    "cartridge.capability", "cartridge.installed", "cartridge.relocated",
@@ -2773,7 +2792,14 @@ def _validate_archive_payload_map(payload: object) -> dict:
 def _validate_archive_payload_shape(payload: dict, expected_payload: dict,
                                     allowed_missing: set[str] | tuple[str, ...] = ()) -> None:
     _validate_archive_payload_map(expected_payload)
-    if set(payload) != set(expected_payload) - set(allowed_missing):
+    payload_keys = set(payload)
+    expected_keys = set(expected_payload)
+    # A prior report may omit exactly the allowed new artifacts, but it may also
+    # already contain them when it was written after their introduction. Every
+    # prior path must still exist in the current tree, and only allowed paths
+    # may be absent.
+    if (not payload_keys <= expected_keys or
+            not (expected_keys - payload_keys) <= set(allowed_missing)):
         raise CheckFailure("previous package qualification payload has an unexpected path inventory")
     for name, item in payload.items():
         if item["type"] != expected_payload[name]["type"]:
@@ -3501,6 +3527,7 @@ def validate_sanitizer_instrumentation(build_dir: Path, sanitizer: str) -> dict:
         (ROOT / "src/core.c").resolve(): "src/core.c",
         (ROOT / "src/psg.c").resolve(): "src/psg.c",
         (ROOT / "tests/test_api.c").resolve(): "tests/test_api.c",
+        (ROOT / "tests/test_bios.c").resolve(): "tests/test_bios.c",
         (ROOT / "tests/test_cartridge.c").resolve(): "tests/test_cartridge.c",
         (ROOT / "tests/consumer/boot.c").resolve(): "tests/consumer/boot.c",
         (ROOT / "tests/consumer/game.c").resolve(): "tests/consumer/game.c",
@@ -3538,7 +3565,7 @@ def validate_sanitizer_instrumentation(build_dir: Path, sanitizer: str) -> dict:
     link_records = {}
     generator = read_cmake_cache(build_dir).get("CMAKE_GENERATOR")
     for target in ("test_api", "test_boot", "test_game", "test_psg", "test_replay", "test_state",
-                   "test_vdp_work", "test_cartridge"):
+                   "test_vdp_work", "test_cartridge", "test_bios"):
         link_file = build_dir / "CMakeFiles" / f"{target}.dir" / "link.txt"
         if link_file.is_file():
             link_text = link_file.read_text(encoding="utf-8", errors="replace")

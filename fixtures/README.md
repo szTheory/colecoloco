@@ -118,6 +118,29 @@ R1=`$50` (Text plus display on) and halts. It exists only to exercise the
 libretro adapter's query-driven refusal diagnostic; it is not a playable guest
 and makes no stock-BIOS claim.
 
+## Synthetic BIOS-like startup model (model test, not stock-BIOS evidence)
+
+The `bios-like-*` fixtures are an original model regression for the normal
+firmware `R1=$C0` / `55 AA` / entry / status / NMI path. They are a model test:
+they do not contain, imitate or prove any stock BIOS and are not a
+compatibility claim. `bios-like-firmware.bin` sets SP=`$73F0`, clears VDP
+interrupt enable, sets R1=`$C0`, writes a documented Graphics I title pattern
+and color byte, validates `55 AA` at `$8000`/`$8001` and the little-endian
+`$800A` pointer, then jumps through it. Its `$0066` vector runs an original
+handler that reads status `$A1`, stores it at `$6080`, increments a 16-bit
+counter at `$6081/$6082` and returns with `RETN`. `bios-like-cart.bin` sets
+entry and completion markers, sets R1=`$E0` (VDP IE on) and loops; frames
+publish at 59,736 and 119,472 ticks with the first NMI at 43,776.
+
+Four controls make the causal claims testable. `bios-like-text-firmware.bin`
+sets R1=`$50` and loops without validating or entering any cartridge, so the
+field is refused as Text. `bios-like-bad-header-cart.bin` carries `00 AA`; the
+positive firmware writes its `$E1` validation marker and never enters it.
+`bios-like-no-nmi-firmware.bin` and `bios-like-no-nmi-cart.bin` set the
+firmware, entry and completion markers but leave VDP IE off, so the NMI counter
+stays zero. All six images are original project-authored work under the Apache
+License, Version 2.0; no protected firmware or game bytes are included.
+
 `emit.py` also creates the original coordinated 32 KiB `av.bin`. It programs
 the PSG from the actual CPU immediately after setting the stack, then installs
 an original status-reading NMI handler in RAM, initializes all scan counters

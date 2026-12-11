@@ -3,7 +3,7 @@
   "fixture": "base-ntsc-synthetic-diagnostic-v1",
   "source": {
     "path": "fixtures/emit.py",
-    "sha256": "8fd7a88500e55a59453f3a9d4b762308b7d55fc1173893467f25f78682805003",
+    "sha256": "00710a0171ee30ccd939b242c9d043ce623fd99633e94e2254594ab78536c31c",
     "ownership": "Original project-authored source; no external assets or code."
   },
   "emitter": {
@@ -113,6 +113,36 @@
       "size": 32768,
       "purpose": "Valid-signature header control whose $8120 entry deliberately loops."
     },
+    "bios-like-firmware.bin": {
+      "sha256": "15e186835650dd8bf8dd32b1fbee0e014a75fccfcc4714999a40e4488785db36",
+      "size": 8192,
+      "purpose": "Synthetic BIOS-like model firmware (R1=$C0, 55 AA header validation, entry jump and $0066 NMI handler); model test, not stock-BIOS evidence."
+    },
+    "bios-like-cart.bin": {
+      "sha256": "302654a88d331c477d73c9fbf7574f5bcb8ba0435862fe9afc4e4ca8a85da0b5",
+      "size": 32768,
+      "purpose": "Synthetic BIOS-like positive cartridge with a 55 AA header, $8100 entry, markers and R1=$E0 (VDP IE on)."
+    },
+    "bios-like-text-firmware.bin": {
+      "sha256": "8f5442f9724e573dcb11e30582aa78afc323114c6192fc4816a748987e56404b",
+      "size": 8192,
+      "purpose": "Causal must-fail control firmware that sets R1=$50 and loops without validating or entering a cartridge."
+    },
+    "bios-like-bad-header-cart.bin": {
+      "sha256": "2feed56c85d6d5983f59ba05972db57f1716cf73ca9ebea7f8c13c11f734425a",
+      "size": 32768,
+      "purpose": "Causal must-fail control cartridge with an 00 AA header; the positive firmware writes $E1 and never enters."
+    },
+    "bios-like-no-nmi-firmware.bin": {
+      "sha256": "d97fc6d4a7347241af408d8700d630dc26f92744b9a0eafdbc9944058248371a",
+      "size": 8192,
+      "purpose": "Synthetic BIOS-like firmware with the same handler but VDP IE left off; pairs with the no-NMI cartridge."
+    },
+    "bios-like-no-nmi-cart.bin": {
+      "sha256": "8fbccfc0e0759f51840adfa4dea638d1a13ccfbcac862eecf7172d2cf5b6cb28",
+      "size": 32768,
+      "purpose": "Causal must-fail control cartridge that sets entry and completion markers but leaves VDP IE off."
+    },
     "gem-grid.bin": {
       "sha256": "c926aaac8c3b75651e9352c3817457115bc786a0b6cf15387289393a53f05a47",
       "size": 32768,
@@ -184,21 +214,79 @@
       "r7": "04"
     },
     "vram": {
-      "pattern_0_rows": ["00", "00", "00", "00", "00", "00", "00", "00"],
+      "pattern_0_rows": [
+        "00",
+        "00",
+        "00",
+        "00",
+        "00",
+        "00",
+        "00",
+        "00"
+      ],
       "sprite_pattern_base": "1000",
-      "sprite_patterns": ["00", "01", "02", "03", "04"],
-      "sprite_pattern_rows": ["ff", "ff", "ff", "ff", "ff", "ff", "ff", "ff"],
+      "sprite_patterns": [
+        "00",
+        "01",
+        "02",
+        "03",
+        "04"
+      ],
+      "sprite_pattern_rows": [
+        "ff",
+        "ff",
+        "ff",
+        "ff",
+        "ff",
+        "ff",
+        "ff",
+        "ff"
+      ],
       "color_base": "3fc0",
       "color_byte": "24",
       "sat_base": "1b00"
     },
     "sprite_entries": [
-      {"entry": 0, "y": "1f", "x": "00", "name": "00", "color": "0a"},
-      {"entry": 1, "y": "1f", "x": "04", "name": "01", "color": "0c"},
-      {"entry": 2, "y": "1f", "x": "10", "name": "02", "color": "0d"},
-      {"entry": 3, "y": "1f", "x": "18", "name": "03", "color": "0e"},
-      {"entry": 4, "y": "1f", "x": "20", "name": "04", "color": "0f"},
-      {"entry": 5, "y": "d0", "terminator": true}
+      {
+        "entry": 0,
+        "y": "1f",
+        "x": "00",
+        "name": "00",
+        "color": "0a"
+      },
+      {
+        "entry": 1,
+        "y": "1f",
+        "x": "04",
+        "name": "01",
+        "color": "0c"
+      },
+      {
+        "entry": 2,
+        "y": "1f",
+        "x": "10",
+        "name": "02",
+        "color": "0d"
+      },
+      {
+        "entry": 3,
+        "y": "1f",
+        "x": "18",
+        "name": "03",
+        "color": "0e"
+      },
+      {
+        "entry": 4,
+        "y": "1f",
+        "x": "20",
+        "name": "04",
+        "color": "0f"
+      },
+      {
+        "entry": 5,
+        "y": "d0",
+        "terminator": true
+      }
     ],
     "ram": {
       "first_status": "6081",
@@ -1410,5 +1498,51 @@
       "guest_ticks": 238944,
       "literal_poll_count": 4
     }
+  },
+  "bios_model_oracle": {
+    "scope": "Synthetic BIOS-like startup model test; not stock-BIOS evidence.",
+    "firmware": {
+      "size": 8192,
+      "reset_entry": "0000",
+      "nmi_vector": "0066",
+      "handler": "0100",
+      "main": "0200"
+    },
+    "header": {
+      "signature": "55aa",
+      "entry_pointer_address": "800a",
+      "entry": "8100"
+    },
+    "registers": {
+      "firmware_r1": "c0",
+      "positive_cart_r1": "e0"
+    },
+    "ram": {
+      "firmware_identity": "6000",
+      "entry_marker": "6002",
+      "validation_error": "6004",
+      "status": "6080",
+      "nmi_counter": "6081-6082",
+      "completion": "60ff"
+    },
+    "timing": {
+      "first_completed_field_tick": 59736,
+      "second_completed_field_tick": 119472,
+      "first_nmi_tick": 43776
+    },
+    "title": {
+      "name_base": "1800",
+      "pattern_base": "0000",
+      "color_base": "3fc0",
+      "pattern_row": "f0",
+      "color_byte": "24",
+      "pixel_rule": "x modulo 8 below 4 is index 2, otherwise index 4"
+    },
+    "controls": {
+      "bios-like-text-firmware.bin": "sets R1=$50 and loops without entering a cart; the field is refused as Text",
+      "bios-like-bad-header-cart.bin": "carries 00 AA; the positive firmware writes the $E1 validation marker and never enters",
+      "bios-like-no-nmi-firmware.bin + bios-like-no-nmi-cart.bin": "sets the entry and completion markers but leaves VDP IE off, so the NMI counter stays zero"
+    },
+    "rights": "Original project-authored model fixtures; no stock firmware or protected bytes."
   }
 }
