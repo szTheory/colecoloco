@@ -256,6 +256,55 @@ static int load_bios(const char *system_dir, uint8_t **out) {
     return 0;
 }
 
+/* Controls-screen metadata for the default Shoulder layout. Descriptors label
+ * the controls; they do not remap them. The option values change the runtime
+ * mapping, while this list reflects the default. The modifier is described on
+ * each keypad entry so the chord is discoverable. */
+static struct retro_input_descriptor input_descriptors[] = {
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "D-pad Up"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "D-pad Down"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "D-pad Left"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "D-pad Right"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "Left Fire"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Right Fire"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Keypad 0 (hold L3)"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "Keypad 1 (hold L3)"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X, "Keypad 2 (hold L3)"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y, "Keypad 3 (hold L3)"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L, "Keypad 4 (hold L3)"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R, "Keypad 5 (hold L3)"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "Keypad 6 (hold L3)"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "Keypad 7 (hold L3)"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "Keypad 8 (hold L3)"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "Keypad 9 (hold L3)"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "Keypad * (hold L3)"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Keypad # (hold L3)"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "D-pad Up"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "D-pad Down"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "D-pad Left"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "D-pad Right"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "Left Fire"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Right Fire"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Keypad 0 (hold L3)"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "Keypad 1 (hold L3)"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X, "Keypad 2 (hold L3)"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y, "Keypad 3 (hold L3)"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L, "Keypad 4 (hold L3)"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R, "Keypad 5 (hold L3)"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "Keypad 6 (hold L3)"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "Keypad 7 (hold L3)"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "Keypad 8 (hold L3)"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "Keypad 9 (hold L3)"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "Keypad * (hold L3)"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Keypad # (hold L3)"},
+    {0, 0, 0, 0, NULL}
+};
+
+static void register_input_descriptors(void) {
+    if (environ_cb)
+        (void)environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, input_descriptors);
+}
+
 static unsigned option_index(const char *key, const char *const *names, unsigned count) {
     struct retro_variable var;
     unsigned i;
@@ -351,7 +400,12 @@ static uint16_t keyboard_keys(void) {
         {RETROK_4, CV_KEYPAD_4}, {RETROK_5, CV_KEYPAD_5},
         {RETROK_6, CV_KEYPAD_6}, {RETROK_7, CV_KEYPAD_7},
         {RETROK_8, CV_KEYPAD_8}, {RETROK_9, CV_KEYPAD_9},
-        {RETROK_ASTERISK, CV_KEYPAD_STAR}, {RETROK_HASH, CV_KEYPAD_HASH}
+        /* The faithful star/hash keys plus common keyboard aliases. US layouts
+         * may deliver Shift+8/Shift+3 as RETROK_8/RETROK_3, which are already
+         * keypad 8/3, so these aliases are documented rather than universal. */
+        {RETROK_ASTERISK, CV_KEYPAD_STAR}, {RETROK_MINUS, CV_KEYPAD_STAR},
+        {RETROK_KP_MULTIPLY, CV_KEYPAD_STAR},
+        {RETROK_HASH, CV_KEYPAD_HASH}, {RETROK_EQUALS, CV_KEYPAD_HASH}
     };
     uint16_t keys = 0;
     size_t i;
@@ -605,6 +659,7 @@ void retro_init(void) {
     if (environ_cb && environ_cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &logger))
         log_cb = logger.log;
     register_core_options();
+    register_input_descriptors();
     refresh_options();
     init_palette();
     memset(black, 0, sizeof(black));

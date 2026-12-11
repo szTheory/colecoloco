@@ -214,6 +214,10 @@ static void check_scan(const char *name, uint8_t p1_joy, uint8_t p1_keypad,
 int main(int argc, char **argv) {
     struct retro_system_info system_info;
     struct retro_game_info game;
+    unsigned i;
+    unsigned port0 = 0;
+    unsigned port1 = 0;
+    unsigned keypad_descriptors = 0;
 
     if (argc != 3) {
         fprintf(stderr, "usage: %s <system-dir> <adapter-input-cartridge>\n", argv[0]);
@@ -235,6 +239,26 @@ int main(int argc, char **argv) {
         fprintf(stderr, "FAIL: expected 3 registered core options, got %u\n",
                 options_registered);
         failures++;
+    }
+    if (!descriptors) {
+        fprintf(stderr, "FAIL: no input descriptors were registered\n");
+        failures++;
+    } else {
+        for (i = 0; i < descriptor_count; i++) {
+            if (descriptors[i].port == 0)
+                port0++;
+            else if (descriptors[i].port == 1)
+                port1++;
+            if (descriptors[i].description &&
+                strstr(descriptors[i].description, "Keypad") != NULL)
+                keypad_descriptors++;
+        }
+        if (port0 != 18 || port1 != 18 || keypad_descriptors != 24) {
+            fprintf(stderr,
+                    "FAIL: descriptors port0=%u port1=%u keypad=%u, expected 18/18/24\n",
+                    port0, port1, keypad_descriptors);
+            failures++;
+        }
     }
 
     retro_get_system_info(&system_info);
@@ -297,6 +321,60 @@ int main(int argc, char **argv) {
     press_key(RETROK_1);
     run_fields();
     check_scan("keyboard key 1 with direction", 0x7E, 0x7D, 0x7F);
+
+    /* Select layout maps Select/Start to keypad 6/7. */
+    clear_input();
+    set_options(NULL, "Select", "On");
+    press(0, RETRO_DEVICE_ID_JOYPAD_L3);
+    press(0, RETRO_DEVICE_ID_JOYPAD_SELECT);
+    run_fields();
+    check_scan("Select layout L3+Select", 0x7F, 0x7E, 0x7F);
+
+    clear_input();
+    set_options(NULL, "Select", "On");
+    press(0, RETRO_DEVICE_ID_JOYPAD_L3);
+    press(0, RETRO_DEVICE_ID_JOYPAD_START);
+    run_fields();
+    check_scan("Select layout L3+Start", 0x7F, 0x75, 0x7F);
+
+    /* Numeric layout maps A to keypad 1. */
+    clear_input();
+    set_options(NULL, "Numeric", "On");
+    press(0, RETRO_DEVICE_ID_JOYPAD_L3);
+    press(0, RETRO_DEVICE_ID_JOYPAD_A);
+    run_fields();
+    check_scan("Numeric layout L3+A", 0x7F, 0x7D, 0x7F);
+
+    /* Every documented keyboard alias maps to star or hash. */
+    clear_input();
+    set_options(NULL, NULL, "On");
+    press_key(RETROK_ASTERISK);
+    run_fields();
+    check_scan("keyboard asterisk", 0x7F, 0x79, 0x7F);
+
+    clear_input();
+    set_options(NULL, NULL, "On");
+    press_key(RETROK_MINUS);
+    run_fields();
+    check_scan("keyboard minus alias", 0x7F, 0x79, 0x7F);
+
+    clear_input();
+    set_options(NULL, NULL, "On");
+    press_key(RETROK_KP_MULTIPLY);
+    run_fields();
+    check_scan("keyboard keypad multiply alias", 0x7F, 0x79, 0x7F);
+
+    clear_input();
+    set_options(NULL, NULL, "On");
+    press_key(RETROK_HASH);
+    run_fields();
+    check_scan("keyboard hash", 0x7F, 0x76, 0x7F);
+
+    clear_input();
+    set_options(NULL, NULL, "On");
+    press_key(RETROK_EQUALS);
+    run_fields();
+    check_scan("keyboard equals alias", 0x7F, 0x76, 0x7F);
 
     retro_unload_game();
     retro_deinit();
