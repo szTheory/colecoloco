@@ -4,10 +4,12 @@
 CC ?= cc
 CFLAGS ?= -O2 -fPIC -std=c11 -Wall -Wextra -I../include -I../third_party/chips -I.
 SRC := libretro.c ../src/core.c ../src/cpu_bus.c ../src/vdp.c ../src/input.c ../src/psg.c
+CORE_SRC := ../src/core.c ../src/cpu_bus.c ../src/vdp.c ../src/input.c ../src/psg.c
 TARGET := colecoloco_libretro.so
 TEST := test_adapter
 TEST_INPUT := test_adapter_input
 TEST_DIAGNOSTICS := test_adapter_diagnostics
+PROBE := colecoloco_probe
 SHIM := shim.inc
 FIXTURE_DIR := build-fixtures
 
@@ -36,13 +38,18 @@ $(TEST_INPUT): $(SRC) test_adapter_input.c libretro.h ../include/colecoloco.h $(
 $(TEST_DIAGNOSTICS): $(SRC) test_adapter_diagnostics.c libretro.h ../include/colecoloco.h $(SHIM)
 	$(CC) $(CFLAGS) $(SRC) test_adapter_diagnostics.c -o $@
 
+$(PROBE): $(CORE_SRC) colecoloco_probe.c ../include/colecoloco.h $(SHIM)
+	$(CC) $(CFLAGS) $(CORE_SRC) colecoloco_probe.c -o $@
+
+probe: $(PROBE)
+
 test: $(TEST) $(TEST_INPUT) $(TEST_DIAGNOSTICS)
 	./$(TEST) $(FIXTURE_DIR) $(FIXTURE_DIR)/gem-grid.bin
 	./$(TEST_INPUT) $(FIXTURE_DIR) $(FIXTURE_DIR)/adapter-input.bin
 	./$(TEST_DIAGNOSTICS) $(FIXTURE_DIR) Makefile
 
 clean:
-	rm -f $(TARGET) $(TEST) $(TEST_INPUT) $(TEST_DIAGNOSTICS) $(SHIM)
+	rm -f $(TARGET) $(TEST) $(TEST_INPUT) $(TEST_DIAGNOSTICS) $(PROBE) $(SHIM)
 	rm -rf $(FIXTURE_DIR)
 
-.PHONY: all clean test
+.PHONY: all clean test probe

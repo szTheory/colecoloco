@@ -103,6 +103,10 @@ and Shift+3 arrive as keypad 8 and 3 rather than `*` and `#`.
 
 #### Steam Deck, ES-DE and Steam Input collision checklist
 
+See [docs/steamdeck-input.md](docs/steamdeck-input.md) for the full checklist,
+the adapter's `input options` / `input active` / `keypad chord` diagnostics and
+the one short physical check.
+
 Before relying on the keypad chord:
 
 - Confirm L3 and R3 are not bound to a RetroArch hotkey.

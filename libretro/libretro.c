@@ -46,6 +46,9 @@ static int logged_first_field;
 static int logged_first_pixel;
 static uint64_t logged_refusals;
 static int logged_audio_not_ready;
+static int logged_input_options;
+static int logged_input_active[2];
+static int logged_keypad_chord;
 
 /* Discoverable keypad options. Values are the documented default first, so a
  * missing or unknown frontend string falls back to L3/Shoulder/On without
@@ -356,6 +359,35 @@ static void refresh_options(void) {
     options.suppress = option_index("colecoloco_keypad_suppress", suppress_values, 2) == 0;
 }
 
+/* Fixed labels for the active option values. The input diagnostic logs these
+ * names and numeric values only; it never interpolates a caller string. */
+static const char *modifier_name(unsigned modifier) {
+    switch (modifier) {
+        case OPTION_MODIFIER_R3: return "R3";
+        case OPTION_MODIFIER_DISABLED: return "Disabled";
+        case OPTION_MODIFIER_L3:
+        default: return "L3";
+    }
+}
+
+static const char *layout_name(unsigned layout) {
+    switch (layout) {
+        case OPTION_LAYOUT_SELECT: return "Select";
+        case OPTION_LAYOUT_NUMERIC: return "Numeric";
+        case OPTION_LAYOUT_SHOULDER:
+        default: return "Shoulder";
+    }
+}
+
+static unsigned keypad_index(uint16_t keys) {
+    unsigned index;
+    for (index = 0; index < 12; index++) {
+        if (keys & (uint16_t)(1u << index))
+            return index;
+    }
+    return 0;
+}
+
 static void register_core_options(void) {
     unsigned version = 0;
     unsigned i;
@@ -533,6 +565,7 @@ static void update_inputs(void) {
         uint8_t directions = 0;
         uint8_t fire = 0;
         uint16_t keys;
+        int chord = 0;
         int16_t axis_x;
         int16_t axis_y;
 
@@ -571,10 +604,28 @@ static void update_inputs(void) {
         keys = (port == 0) ? keyboard_keys() : 0;
         if (keys == 0) {
             keys = gamepad_keys(port);
-            if (keys != 0 && options.suppress) {
-                directions = 0;
-                fire = 0;
+            if (keys != 0) {
+                chord = 1;
+                if (options.suppress) {
+                    directions = 0;
+                    fire = 0;
+                }
             }
+        }
+
+        /* One-time input diagnostics: the first non-zero input per port shows
+         * which port the frontend actually drives, and the first gamepad
+         * keypad chord shows which modifier and key reached the core. */
+        if (!logged_input_active[port] &&
+            (directions != 0 || fire != 0 || keys != 0)) {
+            log_msg(RETRO_LOG_INFO, "ColecoLoco: input active port=%u\n", port);
+            logged_input_active[port] = 1;
+        }
+        if (chord && !logged_keypad_chord) {
+            log_msg(RETRO_LOG_INFO,
+                    "ColecoLoco: keypad chord port=%u key=%u modifier=%s\n",
+                    port, keypad_index(keys), modifier_name(options.modifier));
+            logged_keypad_chord = 1;
         }
 
         inputs.ports[port].directions = normalize_directions(directions);
@@ -735,6 +786,10 @@ void retro_init(void) {
     logged_first_pixel = 0;
     logged_refusals = 0;
     logged_audio_not_ready = 0;
+    logged_input_options = 0;
+    logged_input_active[0] = 0;
+    logged_input_active[1] = 0;
+    logged_keypad_chord = 0;
 }
 
 void retro_deinit(void) {
@@ -827,10 +882,22 @@ bool retro_load_game(const struct retro_game_info *game) {
     logged_first_pixel = 0;
     logged_refusals = 0;
     logged_audio_not_ready = 0;
+    logged_input_options = 0;
+    logged_input_active[0] = 0;
+    logged_input_active[1] = 0;
+    logged_keypad_chord = 0;
     log_msg(RETRO_LOG_INFO,
             "ColecoLoco: loaded %zu-byte cartridge with the normal firmware route; "
             "one field = 59736 ticks, 59.9227 fields per second, 48 kHz mono PCM\n",
             cartridge_size);
+    refresh_options();
+    if (!logged_input_options) {
+        log_msg(RETRO_LOG_INFO,
+                "ColecoLoco: input options modifier=%s layout=%s suppress=%s\n",
+                modifier_name(options.modifier), layout_name(options.layout),
+                options.suppress ? "On" : "Off");
+        logged_input_options = 1;
+    }
     return true;
 }
 
@@ -852,6 +919,9 @@ void retro_reset(void) {
     logged_first_pixel = 0;
     logged_refusals = 0;
     logged_audio_not_ready = 0;
+    logged_input_active[0] = 0;
+    logged_input_active[1] = 0;
+    logged_keypad_chord = 0;
 }
 
 void retro_run(void) {

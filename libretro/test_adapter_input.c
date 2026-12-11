@@ -10,6 +10,7 @@
 
 #include "libretro.h"
 
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,9 +47,37 @@ static uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
 
 static uint16_t color_index2;
 static uint16_t color_index4;
+
+/* Capture every adapter log line so the input diagnostic can be asserted. */
+static char log_text[32768];
+static size_t log_used;
+
 static void log_sink(enum retro_log_level level, const char *fmt, ...) {
+    va_list args;
+    int written;
     (void)level;
-    (void)fmt;
+    if (log_used + 1 >= sizeof(log_text))
+        return;
+    va_start(args, fmt);
+    written = vsnprintf(log_text + log_used, sizeof(log_text) - log_used, fmt, args);
+    va_end(args);
+    if (written > 0) {
+        size_t add = (size_t)written;
+        if (add >= sizeof(log_text) - log_used)
+            add = sizeof(log_text) - log_used - 1;
+        log_used += add;
+    }
+}
+
+static unsigned log_count(const char *needle) {
+    unsigned count = 0;
+    const char *cursor = log_text;
+    size_t length = strlen(needle);
+    while ((cursor = strstr(cursor, needle)) != NULL) {
+        count++;
+        cursor += length;
+    }
+    return count;
 }
 
 static bool environment_cb(unsigned cmd, void *data) {
@@ -282,6 +311,13 @@ int main(int argc, char **argv) {
     run_fields();
     check_scan("defaults L3+B suppress On", 0x7F, 0x7D, 0x7F);
 
+    /* Port 1 input proves the adapter reports activity on the second port. */
+    clear_input();
+    set_options(NULL, NULL, "On");
+    press(1, RETRO_DEVICE_ID_JOYPAD_B);
+    run_fields();
+    check_scan("port 1 activity", 0x7F, 0x7F, 0x7F);
+
     /* Suppression Off keeps the B fire bit while submitting keypad 1. */
     clear_input();
     set_options(NULL, NULL, "Off");
@@ -375,6 +411,29 @@ int main(int argc, char **argv) {
     press_key(RETROK_EQUALS);
     run_fields();
     check_scan("keyboard equals alias", 0x7F, 0x76, 0x7F);
+
+    /* The adapter logs the active options once per load, the first input per
+     * port once, and the first gamepad keypad chord once. */
+    if (log_count("input options modifier=") != 1) {
+        fprintf(stderr, "FAIL: expected one input options line, got %u\n",
+                log_count("input options modifier="));
+        failures++;
+    }
+    if (log_count("input active port=0") != 1) {
+        fprintf(stderr, "FAIL: expected one port 0 activity line, got %u\n",
+                log_count("input active port=0"));
+        failures++;
+    }
+    if (log_count("input active port=1") != 1) {
+        fprintf(stderr, "FAIL: expected one port 1 activity line, got %u\n",
+                log_count("input active port=1"));
+        failures++;
+    }
+    if (log_count("keypad chord") != 1 ||
+        !strstr(log_text, "keypad chord port=0 key=1 modifier=L3")) {
+        fprintf(stderr, "FAIL: expected one L3 keypad 1 chord line\n");
+        failures++;
+    }
 
     retro_unload_game();
     retro_deinit();
