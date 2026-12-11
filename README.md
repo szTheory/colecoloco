@@ -54,18 +54,65 @@ The core name is `ColecoLoco`; the libretro core file is
 
 ### Controls
 
-| ColecoVision input | Controller | Keyboard (P1) |
+| ColecoVision input | Controller | Keyboard (Port 1 only) |
 | --- | --- | --- |
 | P1/P2 directions | D-pad or left stick | Arrow keys or WASD |
 | Left fire | B | `Z` or Left Ctrl |
 | Right fire | A | `X` or Right Ctrl |
-| Keypad 0–9, `*`, `#` | Hold **L3**, then use A/B/X/Y/L/R/L2/R2/D-pad | `0`–`9`, `-` for `*`, `=` for `#` |
+| Keypad 0–9, `*`, `#` | Hold **L3**, then A/B/X/Y/L/R/L2/R2/D-pad | `0`–`9`, `*`, `#`, `-` or keypad multiply for `*`, and `=` for `#` |
 
-The adapter normalizes opposite directions and multiple keypad keys before
-calling the core, because the core refuses those combinations. The keyboard
-keypad mapping is the faithful path; the L3 gamepad mapping is a convenience
-for Steam Deck and other controllers. Physical controller wiring and
-multi-key keypad behavior are not qualified.
+Keypad 1 is **hold L3 + B** by default. The adapter normalizes opposite
+directions and multiple keypad keys before calling the core, because the core
+refuses those combinations. The keyboard keypad is the faithful path and is
+**Port 1 only**; the L3 gamepad mapping is a convenience for Steam Deck and
+other controllers. Physical controller wiring and multi-key keypad behavior are
+not qualified.
+
+#### Keypad options (next preview, source)
+
+The source tree adds three core options for the next preview; the published
+`0.2.0-preview.3` artifact predates them.
+
+- `colecoloco_keypad_modifier` — `L3` (default), `R3` or `Disabled`.
+- `colecoloco_keypad_layout` — `Shoulder` (default), `Select` or `Numeric`.
+- `colecoloco_keypad_suppress` — `On` (default) or `Off`. When `On`, holding the
+  modifier and selecting a keypad key sends only that keypad key with no
+  direction or fire.
+
+Hold the modifier, then press the listed button:
+
+| Key | Shoulder (default) | Select | Numeric |
+| --- | --- | --- | --- |
+| 0 | A | A | Down |
+| 1 | B | B | A |
+| 2 | X | X | B |
+| 3 | Y | Y | X |
+| 4 | L | L | Y |
+| 5 | R | R | L |
+| 6 | L2 | Select | R |
+| 7 | R2 | Start | L2 |
+| 8 | Up | Up | R2 |
+| 9 | Down | Down | Up |
+| `*` | Left | Left | Left |
+| `#` | Right | Right | Right |
+
+At most one keypad key is submitted per port. If several are held, the lowest
+key wins in the order 0,1,...,9,`*`,`#`. The keyboard `*`/`#` aliases are `*`,
+`#`, `-` or keypad multiply for `*`, and `=` for `#`. On some layouts Shift+8
+and Shift+3 arrive as keypad 8 and 3 rather than `*` and `#`.
+
+#### Steam Deck, ES-DE and Steam Input collision checklist
+
+Before relying on the keypad chord:
+
+- Confirm L3 and R3 are not bound to a RetroArch hotkey.
+- Disable RetroArch's `input_menu_toggle_gamepad_combo`.
+- Confirm Steam Input passes L3/R3 through to RetroArch.
+- If the chord still does not reach the core, switch the modifier to `R3` or
+  `Disabled` and use the keyboard path.
+
+The completed observation is recorded privately and is not part of this public
+document.
 
 ### BIOS and content
 

@@ -14,4 +14,4 @@ firmware_count = 1
 firmware0_desc = "ColecoVision BIOS (8 KiB)"
 firmware0_path = "colecovision.rom"
 firmware0_opt = "false"
-notes = "Requires an exactly 8192-byte ColecoVision BIOS named colecovision.rom in the system directory. Flat 8192/16384/24576/32768-byte cartridges only; mappers, SGM/ADAM, Text, Multicolor and external video are refused. The R1 bit 7 4/16K selector is accepted and the core models 16 KiB VRAM. Keypad: keyboard 0-9, *, #; or hold L3 and use the face/D-pad/L/R/L2/R2 buttons. No save states. No retail compatibility claim."
+notes = "Requires an exactly 8192-byte ColecoVision BIOS named colecovision.rom in the system directory. Flat 8192/16384/24576/32768-byte cartridges only; mappers, SGM/ADAM, Text, Multicolor and external video are refused. The R1 bit 7 4/16K selector is accepted and the core models 16 KiB VRAM. Keypad: keyboard Port 1 only with 0-9, *, # (aliases: - or keypad multiply for *, = for #); or hold L3 and use the face/D-pad/L/R/L2/R2 buttons. Next preview (source) adds keypad modifier L3/R3/Disabled, layout Shoulder/Select/Numeric and suppression On/Off. No save states. No retail compatibility claim."
