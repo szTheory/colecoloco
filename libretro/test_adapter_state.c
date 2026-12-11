@@ -244,6 +244,20 @@ int main(int argc, char **argv) {
     retro_set_input_state(input_state_cb);
     retro_init();
 
+    /* A non-NULL data pointer with zero size and no path is invalid and must be
+     * refused before any file read (previously it fell through to fopen(NULL)). */
+    {
+        struct retro_game_info invalid;
+        memset(&invalid, 0, sizeof(invalid));
+        invalid.data = (const void *)"x";
+        invalid.size = 0;
+        invalid.path = NULL;
+        if (retro_load_game(&invalid)) {
+            fprintf(stderr, "retro_load_game accepted zero-size data with no path\n");
+            return 1;
+        }
+    }
+
     if (retro_serialize_size() != 0) {
         fprintf(stderr, "serialize size is nonzero before a machine is loaded\n");
         return 1;

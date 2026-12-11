@@ -806,8 +806,10 @@ bool retro_load_game(const struct retro_game_info *game) {
     cv_status status;
     enum retro_pixel_format format = RETRO_PIXEL_FORMAT_RGB565;
 
-    if (!game || (!game->path && !game->data)) {
-        log_msg(RETRO_LOG_ERROR, "ColecoLoco: no cartridge supplied\n");
+    if (!game || (!game->path && (!game->data || game->size == 0))) {
+        log_msg(RETRO_LOG_ERROR,
+                "ColecoLoco: no usable cartridge supplied; provide a path or "
+                "nonzero-size data\n");
         return false;
     }
     if (!environ_cb ||
