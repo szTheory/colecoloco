@@ -58,6 +58,12 @@ MULTI_SIZE_FIXTURE_IMAGES = (
     "cartridge-8k.bin", "cartridge-16k.bin", "cartridge-24k.bin",
     "video-sprites.bin", "video-graphics-ii.bin",
 )
+# Images introduced during the 0.2.0 development cycle after earlier 0.2.0
+# qualification reports were written; a valid prior report may omit exactly
+# these install-relative paths when it is replaced.
+POST_QUALIFICATION_FIXTURE_IMAGES = (
+    "adapter-input.bin",
+)
 MAX_METADATA_BYTES = 1024 * 1024
 MAX_DIAGNOSTIC_BYTES = 16 * 1024 * 1024
 MAX_SUBPROCESS_OUTPUT_BYTES = MAX_METADATA_BYTES
@@ -2806,10 +2812,11 @@ def validate_existing_qualification_report(report_path: Path, qualification: Pat
         raise CheckFailure("existing package qualification package.json does not prove ownership")
     payload = _validate_archive_payload_map(previous.get("payload"))
     if expected_payload is not None:
-        allowed_missing = set()
+        allowed_missing = {key for key in expected_payload
+                           if PurePosixPath(key).name in POST_QUALIFICATION_FIXTURE_IMAGES}
         if version == "0.1.0":
-            allowed_missing = {key for key in expected_payload
-                               if PurePosixPath(key).name in MULTI_SIZE_FIXTURE_IMAGES}
+            allowed_missing |= {key for key in expected_payload
+                                if PurePosixPath(key).name in MULTI_SIZE_FIXTURE_IMAGES}
         _validate_archive_payload_shape(payload, expected_payload, allowed_missing)
     digest = previous.get("archive_sha256")
     archive_size = previous.get("archive_bytes")
