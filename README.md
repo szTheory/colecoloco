@@ -5,9 +5,9 @@ bounded machine. It is experimental. This repository contains the core, its
 native tests, the original fixture generator, and a Linux x86_64 libretro
 adapter for RetroArch and ES-DE.
 
-**Preview status:** the libretro adapter is `0.2.0-preview.3`. It is not a
+**Preview status:** the libretro adapter is `0.3.0-preview.1`. It is not a
 compatibility claim, not a public ABI promise, and not a retail-software
-qualification. The core software version is `0.2.0`.
+qualification. The core software version is `0.3.0`.
 
 ## What works
 
@@ -68,10 +68,9 @@ refuses those combinations. The keyboard keypad is the faithful path and is
 other controllers. Physical controller wiring and multi-key keypad behavior are
 not qualified.
 
-#### Keypad options (next preview, source)
+#### Keypad options
 
-The source tree adds three core options for the next preview; the published
-`0.2.0-preview.3` artifact predates them.
+The source tree and this preview ship three core options:
 
 - `colecoloco_keypad_modifier` — `L3` (default), `R3` or `Disabled`.
 - `colecoloco_keypad_layout` — `Shoulder` (default), `Select` or `Numeric`.
@@ -118,6 +117,41 @@ Before relying on the keypad chord:
 The completed observation is recorded privately and is not part of this public
 document.
 
+### Save states, rewind and cheats
+
+The adapter implements `retro_serialize_size`, `retro_serialize` and
+`retro_unserialize`. The state size is stable and exact: `retro_serialize_size`
+returns `0` before a game is loaded and the core's exact envelope size after
+load, and it does not grow across `retro_run` or `retro_reset`. Serialization is
+allocation-free and returns `false` on a NULL or short buffer; unserialization
+returns `false` on a NULL buffer, a wrong length, a different content identity or
+any core refusal. A loaded state publishes fresh output, so the next field and
+audio block are not stale.
+
+RetroArch owns the rewind buffer and calls serialize/unserialize; the core keeps
+no rewind ring. The state is roughly 140 KiB, so RetroArch's default 20 MiB
+rewind buffer holds roughly 140 states, or about two to three seconds at 59.92
+fields per second. Raise `rewind_buffer_size` for a longer rewind window.
+
+Cheats use the frontend's memory map. Only `RETRO_MEMORY_SYSTEM_RAM` is exposed:
+1 KiB of system RAM through `retro_get_memory_data`/`retro_get_memory_size`.
+`SAVE_RAM`, `RTC`, `VIDEO_RAM` and `ROM` return `NULL`/`0`; VRAM, firmware and
+cartridge memory are never exposed. A RetroArch `.cht` entry addresses the flat
+1 KiB span:
+
+- `cheatN_address` is a flat decimal offset `0x0000`–`0x03FF` into system RAM
+  (the guest sees the same bytes mirrored at `$6000`–`$7FFF`).
+- `cheatN_value` is the decimal byte to write.
+- Write `cheatN_handler = 1` and `cheatN_cheat_type = 1` for a
+  RetroArch-handled raw RAM write. The `address` and `value` fields are
+  decimal, not hexadecimal.
+
+`handler = 0` (emulator-handled) cheats are ignored with one loud log, because
+there is no core-side cheat engine. A RAM cheat changes guest state and therefore
+later save states and replays. The core makes no netplay or runahead determinism
+claim; `.info` declares `savestate_features = "serialized"`, not
+`deterministic`.
+
 ### BIOS and content
 
 - BIOS: exactly 8,192 bytes; supplied by you; never included in this repository
@@ -130,7 +164,8 @@ document.
 
 - Experimental preview; no retail compatibility, stock-BIOS qualification,
   physical-hardware, analog-audio or A/V-sync claim.
-- No save states or rewind; `retro_serialize` returns false.
+- No netplay or runahead determinism claim; the serialized state is host-local
+  and not portable across schema versions or content changes.
 - Text, Multicolor and external video fields are refused; the R1 bit 7 4/16K
   selector is accepted and the core models 16 KiB VRAM.
 - The libretro adapter is Linux x86_64 only in this preview. The native macOS

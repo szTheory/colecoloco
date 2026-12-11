@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.0-preview.1 — 2026-12-11
+
+Add save states, rewind and a truthful frontend memory map.
+
+- Core `0.3.0` adds `cv_machine_get_state_size`, `cv_machine_save_state` and
+  `cv_machine_load_state` into caller-owned storage, plus a borrowed mutable
+  1 KiB system-RAM span (`cv_machine_get_memory_span`, `CV_CAP_RAM_WRITE`).
+- The state is a fixed-width little-endian envelope with FNV-1a content identity,
+  CRC-32 integrity, a canonical PSG sample block and a two-pass
+  validate-then-commit loader; every refusal leaves the live machine
+  byte-identical and a loaded state publishes fresh output.
+- Adapter `0.3.0-preview.1` implements `retro_serialize_size`,
+  `retro_serialize`, `retro_unserialize`, `retro_get_memory_data` and
+  `retro_get_memory_size` for `RETRO_MEMORY_SYSTEM_RAM` only. The callbacks are
+  allocation-free, return `false` on refusal and never expose VRAM, firmware or
+  cartridge memory.
+- `retro_cheat_set` logs one loud refusal explaining that only RetroArch-handled
+  raw RAM cheats (`handler = 1`) work, that only 1 KiB of system RAM at offsets
+  `0x0000`–`0x03FF` is exposed, and that there is no core-side cheat engine.
+- Document save states, rewind, the `.cht` decimal address/value convention,
+  rewind sizing and the no-netplay/runahead claim boundary.
+- No protected BIOS, ROM or save bytes are included.
+
 ## 0.2.0-preview.3 — 2026-12-10
 
 Fix lower-half sprite loss. The TMS9918A sprite Y is the top minus one:

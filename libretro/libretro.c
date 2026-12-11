@@ -749,7 +749,7 @@ unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 void retro_get_system_info(struct retro_system_info *info) {
     memset(info, 0, sizeof(*info));
     info->library_name = "ColecoLoco";
-    info->library_version = "0.2.0-preview.3";
+    info->library_version = "0.3.0-preview.1";
     info->valid_extensions = "bin|rom|col|cv";
     info->need_fullpath = true;
     info->block_extract = false;

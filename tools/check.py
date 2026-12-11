@@ -93,7 +93,7 @@ INCREMENTAL_SOURCE_FILES = (
     "CMakeLists.txt", "cmake/ColecoLocoConfig.cmake.in", "cmake/build-identity.json.in",
     "docs/gem-grid.md", "fixtures/emit.py", "tests/consumer/av.c", "tests/consumer/boot.c",
     "tests/consumer/game.c", "src/core.c", "src/cpu_bus.c",
-    "src/vdp.c", "src/input.c", "src/psg.c",
+    "src/vdp.c", "src/input.c", "src/psg.c", "src/state.c",
 )
 CONSUMER_SUCCESS = (
     "installed consumer: passed synthetic reset, literal RAM oracle, exact budget and HALT continuation"
@@ -1093,10 +1093,12 @@ def verify_docs_claims(docs_dir: Path) -> None:
     for name in ("supported-behavior.md", "native-api.md", "verification.md"):
         docs[name] = _bounded_bytes(docs_dir / name, f"docs/{name}").decode("utf-8")
     for name, text in docs.items():
-        if "0.2.0" not in text:
-            raise CheckFailure(f"installed {name} does not state the 0.2.0 version")
-        if "0.1.0" in text:
-            raise CheckFailure(f"installed {name} still states the superseded 0.1.0 version")
+        if "0.3.0" not in text:
+            raise CheckFailure(f"installed {name} does not state the 0.3.0 version")
+        for superseded in ("0.1.0", "0.2.0"):
+            if superseded in text:
+                raise CheckFailure(
+                    f"installed {name} still states the superseded {superseded} version")
     supported = docs["supported-behavior.md"]
     for needle in ("8,192", "16,384", "24,576", "32,768",
                    "CV_CAP_VIDEO_SPRITES", "CV_CAP_VIDEO_COLLISION_STATUS",
@@ -1289,7 +1291,7 @@ def verify_installed_diagnostic(data_dir: Path, prefix: Path, build_dir: Path,
         r'^set\(CMAKE_SYSTEM_PROCESSOR "([^"]+)"\)$', system_text, re.MULTILINE)
     if configured_os is None or configured_arch is None:
         raise CheckFailure("configured target-system identity file is incomplete")
-    if (identity.get("project") != "ColecoLoco" or identity.get("version") != "0.2.0" or
+    if (identity.get("project") != "ColecoLoco" or identity.get("version") != "0.3.0" or
             identity.get("configuration") != "Release" or
             identity.get("configuration") != cache.get("CMAKE_BUILD_TYPE") or
             identity.get("compiler_id") != configured_id.group(1) or
@@ -1496,8 +1498,8 @@ def version_compatibility_controls(prefix: Path, work: Path) -> list[dict]:
     if len(package_configs) != 1:
         raise CheckFailure("version control cannot resolve one installed package config")
     records = []
-    cases = ((None, True, "unversioned"), ("0.2.0 EXACT", True, "exact"),
-             ("0.1.1", False, "older"), ("0.2.1", False, "newer"))
+    cases = ((None, True, "unversioned"), ("0.3.0 EXACT", True, "exact"),
+             ("0.2.0", False, "older"), ("0.3.1", False, "newer"))
     for request, should_pass, label in cases:
         source = work / f"version-{label}-source"
         build = work / f"version-{label}-build"
@@ -1523,7 +1525,7 @@ def version_compatibility_controls(prefix: Path, work: Path) -> list[dict]:
                 raise CheckFailure(f"installed package refused {label} version control: {combined.strip()}")
         elif (result.returncode == 0 or
               "Could not find a configuration file for package \"ColecoLoco\"" not in combined or
-              request not in combined or "0.2.0" not in combined):
+              request not in combined or "0.3.0" not in combined):
             raise CheckFailure(f"installed package did not specifically reject {label} version request")
         records.append({"request": request or "unversioned", "status": "passed"})
     return records
@@ -2715,7 +2717,7 @@ def _validate_archive_roundtrip(roundtrip: object, software_version: str) -> Non
     }
     if software_version == "0.1.0":
         expected_keys = base_keys
-    elif software_version == "0.2.0":
+    elif software_version in ("0.2.0", "0.3.0"):
         expected_keys = base_keys | {"cartridge_result", "video_modes_result"}
     else:
         raise CheckFailure(f"archive round-trip software version is not admitted: {software_version!r}")
@@ -2731,7 +2733,7 @@ def _validate_archive_roundtrip(roundtrip: object, software_version: str) -> Non
     _validate_exact_json_value(
         roundtrip["controls"], {name: "passed" for name in PACKAGE_ARCHIVE_CONTROL_NAMES},
         "archive refusal controls")
-    if software_version == "0.2.0":
+    if software_version in ("0.2.0", "0.3.0"):
         _validate_exact_json_value(roundtrip["cartridge_result"],
                                    _expected_archive_cartridge_result(),
                                    "archive cartridge proof")
@@ -2806,7 +2808,7 @@ def _validate_archive_payload_shape(payload: dict, expected_payload: dict,
             raise CheckFailure("previous package qualification payload has an unexpected path type")
 
 
-ALLOWED_PRIOR_VERSIONS = ("0.1.0", "0.2.0")
+ALLOWED_PRIOR_VERSIONS = ("0.1.0", "0.2.0", "0.3.0")
 
 
 def _expected_archive_name(target: dict, digest: str, version: str) -> str:
@@ -2982,7 +2984,7 @@ def package_archive_roundtrip(build_dir: Path, relocated_prefix: Path,
     if (not isinstance(target_os, str) or not safe_target.fullmatch(target_os) or
             not isinstance(target_arch, str) or not safe_target.fullmatch(target_arch)):
         raise CheckFailure("observed target identity cannot safely name the local qualification artifact")
-    base_name = f"colecoloco-0.2.0-{target_os}-{target_arch}-{archive_digest[:16]}"
+    base_name = f"colecoloco-0.3.0-{target_os}-{target_arch}-{archive_digest[:16]}"
     archive_name = base_name + ".tar"
     archive_relative = f"qualification/{archive_name}"
     report_relative = "qualification/package.json"
@@ -3027,13 +3029,13 @@ def package_archive_roundtrip(build_dir: Path, relocated_prefix: Path,
             "controls": controls,
             "duration_seconds": time.perf_counter() - roundtrip_started,
         }
-        _validate_archive_roundtrip(roundtrip, "0.2.0")
+        _validate_archive_roundtrip(roundtrip, "0.3.0")
     finally:
         shutil.rmtree(stage)
 
     report = {
         "schema": 2,
-        "software_version": "0.2.0",
+        "software_version": "0.3.0",
         "archive": archive_name,
         "archive_sha256": archive_digest,
         "archive_bytes": len(archive_bytes),
@@ -3059,7 +3061,7 @@ def package_archive_roundtrip(build_dir: Path, relocated_prefix: Path,
     return {
         "status": "passed", "archive": archive_relative, "report": report_relative,
         "archive_sha256": archive_digest, "archive_bytes": len(archive_bytes),
-        "software_version": "0.2.0", "observed_target": observed_target,
+        "software_version": "0.3.0", "observed_target": observed_target,
         "payload": expected,
         "boot_result": roundtrip["boot_result"],
         "game_result": roundtrip["game_result"],
@@ -3082,7 +3084,7 @@ def verify_package_archive_artifact(build_dir: Path, archive_record: dict,
     }
     if (type(archive_record) is not dict or set(archive_record) != record_keys or
             archive_record.get("status") != "passed" or
-            archive_record.get("software_version") != "0.2.0"):
+            archive_record.get("software_version") != "0.3.0"):
         raise CheckFailure("installed package archive round-trip evidence is malformed")
     archive_ref = archive_record.get("archive")
     report_ref = archive_record.get("report")
@@ -3091,7 +3093,7 @@ def verify_package_archive_artifact(build_dir: Path, archive_record: dict,
     archive_size = archive_record.get("archive_bytes")
     if (type(digest) is not str or not re.fullmatch(r"[0-9a-f]{64}", digest) or
             type(archive_size) is not int or archive_size <= 0 or
-            archive_ref != f"qualification/{_expected_archive_name(expected_target, digest, '0.2.0')}" or
+            archive_ref != f"qualification/{_expected_archive_name(expected_target, digest, '0.3.0')}" or
             report_ref != "qualification/package.json"):
         raise CheckFailure("installed package archive paths are not bounded relative qualification paths")
     payload = _validate_archive_payload_map(archive_record.get("payload"))
@@ -3145,7 +3147,7 @@ def verify_package_archive_artifact(build_dir: Path, archive_record: dict,
     report = _load_bounded_json(report_path, "package qualification report")
     expected_report = {
         "schema": 2,
-        "software_version": "0.2.0",
+        "software_version": "0.3.0",
         "archive": Path(archive_ref).name,
         "archive_sha256": digest,
         "archive_bytes": archive_size,
@@ -3774,7 +3776,7 @@ def canonical_check(build_dir: Path) -> dict:
         if (not isinstance(actual, dict) or actual.get("type") != "file" or
                 actual.get("size") != record.get("size") or actual.get("sha256") != record.get("sha256")):
             raise CheckFailure(f"installed package evidence lost independent image identity for {name}")
-    expected_version_requests = ["unversioned", "0.2.0 EXACT", "0.1.1", "0.2.1"]
+    expected_version_requests = ["unversioned", "0.3.0 EXACT", "0.2.0", "0.3.1"]
     version_cases = package_data.get("version_cases")
     if (not isinstance(version_cases, list) or
             [case.get("request") for case in version_cases if isinstance(case, dict)] != expected_version_requests or

@@ -143,7 +143,7 @@ EXPECTED_INCREMENTAL_SOURCE_FILES = (
     "CMakeLists.txt", "cmake/ColecoLocoConfig.cmake.in", "cmake/build-identity.json.in",
     "docs/gem-grid.md", "fixtures/emit.py", "tests/consumer/av.c", "tests/consumer/boot.c",
     "tests/consumer/game.c", "src/core.c", "src/cpu_bus.c",
-    "src/vdp.c", "src/input.c", "src/psg.c",
+    "src/vdp.c", "src/input.c", "src/psg.c", "src/state.c",
 )
 EXPECTED_BENCHMARK_CHECKS = (
     "literal_ram", "literal_input", "literal_pixels", "frame_metadata",
@@ -404,7 +404,7 @@ class BuildIdentityControls(unittest.TestCase):
         self.assertTrue(identity_path.is_file(), f"missing generated identity: {identity_path}")
         identity = json.loads(identity_path.read_text(encoding="utf-8"))
         self.assertEqual(identity["project"], "ColecoLoco")
-        self.assertEqual(identity["version"], "0.2.0")
+        self.assertEqual(identity["version"], "0.3.0")
         self.assertEqual(identity["configuration"], configuration)
         return identity
 
@@ -432,7 +432,7 @@ class BuildIdentityControls(unittest.TestCase):
                                         f"missing generated identity: {identity_path}")
                         identity = json.loads(identity_path.read_text(encoding="utf-8"))
                         self.assertEqual(identity["project"], "ColecoLoco")
-                        self.assertEqual(identity["version"], "0.2.0")
+                        self.assertEqual(identity["version"], "0.3.0")
                         self.assertEqual(identity["configuration"], configuration)
 
 
@@ -953,7 +953,7 @@ class PackageArchiveControls(unittest.TestCase):
             self.assertGreater(report["roundtrip"]["duration_seconds"], 0)
 
     def test_archive_roundtrip_validator_rejects_nested_tampering_and_bad_duration(self) -> None:
-        check._validate_archive_roundtrip(self._valid_archive_roundtrip(), "0.2.0")
+        check._validate_archive_roundtrip(self._valid_archive_roundtrip(), "0.3.0")
         mutations = (
             lambda proof: proof.update(extra="not admitted"),
             lambda proof: proof["boot_result"]["results"].update(header_boot="failed"),
@@ -972,13 +972,13 @@ class PackageArchiveControls(unittest.TestCase):
                 proof = json.loads(json.dumps(self._valid_archive_roundtrip()))
                 mutate(proof)
                 with self.assertRaises(check.CheckFailure):
-                    check._validate_archive_roundtrip(proof, "0.2.0")
+                    check._validate_archive_roundtrip(proof, "0.3.0")
         for invalid_duration in (True, "1.25", 0, -1, float("nan"), float("inf")):
             with self.subTest(duration=invalid_duration):
                 proof = self._valid_archive_roundtrip()
                 proof["duration_seconds"] = invalid_duration
                 with self.assertRaisesRegex(check.CheckFailure, "duration"):
-                    check._validate_archive_roundtrip(proof, "0.2.0")
+                    check._validate_archive_roundtrip(proof, "0.3.0")
 
     def test_extracted_archive_refusal_controls_restore_and_readmit_bytes(self) -> None:
         with tempfile.TemporaryDirectory(prefix="colecoloco-extracted-refusal-control-") as temp_name:
@@ -1100,10 +1100,10 @@ class PackageArchiveControls(unittest.TestCase):
                 report_path, qualification, target, expected_payload)
             self.assertIsNotNone(admission)
 
-            current_archive_name = check._expected_archive_name(target, digest, "0.2.0")
+            current_archive_name = check._expected_archive_name(target, digest, "0.3.0")
             (qualification / current_archive_name).write_bytes(archive)
             current_report = dict(report)
-            current_report["software_version"] = "0.2.0"
+            current_report["software_version"] = "0.3.0"
             current_report["archive"] = current_archive_name
             current_report["roundtrip"] = self._valid_archive_roundtrip()
             current_bytes = (json.dumps(current_report, sort_keys=True) + "\n").encode()
@@ -1120,7 +1120,7 @@ class PackageArchiveControls(unittest.TestCase):
                 json.loads(json.dumps(self._valid_archive_roundtrip())), "0.1.0")
         with self.assertRaisesRegex(check.CheckFailure, "not admitted"):
             check._validate_archive_roundtrip(
-                json.loads(json.dumps(self._valid_archive_roundtrip())), "0.3.0")
+                json.loads(json.dumps(self._valid_archive_roundtrip())), "0.4.0")
 
     def test_unsafe_archive_names_are_rejected_before_extraction_writes(self) -> None:
         expected = self._small_expected()

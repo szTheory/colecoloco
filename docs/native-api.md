@@ -1,4 +1,4 @@
-# Native API: qualified 0.2.0 subset
+# Native API: qualified 0.3.0 subset
 
 ColecoLoco exports a small C11 library and the CMake target
 `ColecoLoco::core`. Include `<colecoloco.h>`. The binary interface is
@@ -7,9 +7,9 @@ generated diagnostic bytes are licensed under the Apache License, Version 2.0.
 The vendored Z80 core retains its zlib/libpng notice (see
 `third_party/NOTICE.z80`).
 
-The library software version is `0.2.0`; the GSD milestone label `v1.2` is a
+The library software version is `0.3.0`; the GSD milestone label `v1.4` is a
 separate project-planning version. Package discovery accepts unversioned or
-exact `0.2.0` requests. Callers should rebuild against the exact package
+exact `0.3.0` requests. Callers should rebuild against the exact package
 version they use; this policy does not promise ABI stability.
 
 ## Build and install
@@ -33,7 +33,7 @@ imported target as follows:
 cmake_minimum_required(VERSION 3.21)
 project(host LANGUAGES C)
 
-find_package(ColecoLoco 0.2.0 EXACT CONFIG REQUIRED)
+find_package(ColecoLoco 0.3.0 EXACT CONFIG REQUIRED)
 add_executable(host main.c)
 target_link_libraries(host PRIVATE ColecoLoco::core)
 message(STATUS "Diagnostic data: ${ColecoLoco_DIAGNOSTIC_DIR}")
@@ -60,10 +60,10 @@ cmake -S host -B host-build -DCMAKE_PREFIX_PATH="$PWD/stage-moved"
 cmake --build host-build
 ```
 
-Unversioned discovery and exact `0.2.0` discovery are supported. Exact
-`0.2.0` is the only supported versioned request until a compatibility policy
-is chosen; `0.1.1` and `0.2.1` requests are refused. The installed CMake config
-exports `ColecoLoco_DIAGNOSTIC_DIR`,
+Unversioned discovery and exact `0.3.0` discovery are supported. Exact
+`0.3.0` is the only supported versioned request until a compatibility policy
+is chosen; an older and a newer versioned request are refused. The installed
+CMake config exports `ColecoLoco_DIAGNOSTIC_DIR`,
 resolved relative to the current package prefix; use this variable instead of
 constructing a data path from the default `share/colecoloco/diagnostic`
 layout. The package contains the original diagnostic images, their manifests,
@@ -132,13 +132,18 @@ unchanged, except `cv_machine_create`: when `out` is non-NULL it is set to
 | `cv_machine_advance` | `INVALID_ARGUMENT`, `CARTRIDGE_REQUIRED`, `TIME_OVERFLOW` | Validates the entire budget before work; refusal leaves result, guest time and devices unchanged. |
 | `cv_machine_copy_video_frame` | `INVALID_ARGUMENT`, `BUFFER_TOO_SMALL`, `VIDEO_NOT_READY`, `VIDEO_UNSUPPORTED` | Refusal leaves pixel bytes, metadata and machine continuation unchanged. |
 | `cv_machine_copy_audio_block` | `INVALID_ARGUMENT`, `AUDIO_NOT_READY`, `AUDIO_BUFFER_TOO_SMALL` | Refusal leaves sample bytes, metadata and machine continuation unchanged. |
+| `cv_machine_get_state_size` | `INVALID_ARGUMENT` | Reports the exact, nonzero envelope size; writes the output only on success. |
+| `cv_machine_save_state` | `INVALID_ARGUMENT`, `BUFFER_TOO_SMALL` | Writes exactly the reported size into caller-owned storage; saving is a pure read. |
+| `cv_machine_load_state` | `INVALID_ARGUMENT`, `STATE_MISMATCH`, `STATE_INVALID` | Validates the whole envelope and identity before committing; refusal leaves the machine byte-identical. |
+| `cv_machine_get_memory_span` | `INVALID_ARGUMENT` | Writes the borrowed 1 KiB system-RAM span only for `CV_MEMORY_SYSTEM_RAM`; an unknown region or NULL argument leaves the output untouched. |
 
 Status values are part of the public contract: `OK=0`, `INVALID_ARGUMENT=1`,
 `UNSUPPORTED_PROFILE=2`, `FIRMWARE_REQUIRED=3`, `UNSUPPORTED_BOOT_ROUTE=4`,
 `CONTENT_INVALID=5`, `CONTENT_TOO_LARGE=6`, `CARTRIDGE_REQUIRED=7`,
 `NOT_RAM=8`, `TIME_OVERFLOW=9`, `NO_MEMORY=10`, `VIDEO_NOT_READY=11`,
 `BUFFER_TOO_SMALL=12`, `VIDEO_UNSUPPORTED=13`, `INPUT_INVALID=14`,
-`AUDIO_NOT_READY=15` and `AUDIO_BUFFER_TOO_SMALL=16`. Status names and values
+`AUDIO_NOT_READY=15`, `AUDIO_BUFFER_TOO_SMALL=16`, `STATE_MISMATCH=17` and
+`STATE_INVALID=18`. Status names and values
 are declared in the installed header.
 
 Create refusal precedence is fixed: a missing output pointer is
@@ -187,6 +192,8 @@ does not claim every device is implemented.
 | `CV_CAP_VIDEO_COLLISION_STATUS` | `64` |
 | `CV_CAP_VIDEO_GRAPHICS_II` | `128` |
 | `CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE` | `256` |
+| `CV_CAP_SAVE_STATE` | `512` |
+| `CV_CAP_RAM_WRITE` | `1024` |
 
 Consumers should test required known bits and tolerate unknown future bits.
 The input capability qualifies the logical snapshot and CPU-visible port
@@ -359,12 +366,130 @@ video observation and published when the field completes.
 
 The diagnostic fields `completed_mode`, `completed_refusal` and the
 `field_refused*` members are internal and diagnostic-only. They are deliberately
-excluded from `CV_VDP_STATE_FIELDS`, so the query's mode and reason are not
-preserved by a state round-trip; a state import still reproduces the same
+excluded from the machine save-state schema, so the query's mode and reason are
+not preserved by a state round-trip; a state import still reproduces the same
 supported/refused frame output because the frame buffers and completion
-metadata are part of the schema. Phase 17 must reconsider these fields when it
-freezes the save-state inventory. `cv_video_frame_info` and
-`cv_machine_copy_video_frame` are unchanged by this query.
+metadata are part of the schema. After a successful import `has_completed_field`
+is cleared, so `completed_mode`/`completed_refusal` are unobservable and are
+recomputed at the next field completion. The loader also resets
+`field_refused`, `field_refused_mode` and `field_refused_reason` to their
+`cv_vdp_reset` defaults, so no destination attribution leaks. Supported content
+never sets `field_refused`; an unsupported-field mid-field save is therefore
+outside the supported-content oracle and is not claimed to resume that
+attribution. `cv_video_frame_info` and `cv_machine_copy_video_frame` are
+unchanged by this query.
+
+## Save-state API
+
+The three functions are additive and use caller-owned storage:
+
+```c
+cv_status cv_machine_get_state_size(const cv_machine *machine, size_t *out_size);
+cv_status cv_machine_save_state(const cv_machine *machine, uint8_t *buffer,
+                                size_t capacity, size_t *out_len);
+cv_status cv_machine_load_state(cv_machine *machine, const uint8_t *buffer,
+                                size_t length);
+```
+
+`cv_machine_get_state_size` reports an exact, nonzero size that is a pure
+function of the schema. It does not change across advance, reset, video/audio
+copies or a save/load cycle. `cv_machine_save_state` writes exactly that size
+into the caller buffer and sets `*out_len`; saving is a pure read and never
+mutates the machine. A one-byte-short buffer returns `CV_STATUS_BUFFER_TOO_SMALL`,
+writes no bytes and leaves `*out_len` unchanged. A NULL machine, buffer or
+output returns `CV_STATUS_INVALID_ARGUMENT`; a buffer overlapping the machine
+struct or its cartridge storage also returns `CV_STATUS_INVALID_ARGUMENT`.
+
+The capability bits `CV_CAP_SAVE_STATE` (value `512`, bit 9) and
+`CV_CAP_RAM_WRITE` (value `1024`, bit 10) are advertised. The new statuses are
+`CV_STATUS_STATE_MISMATCH` (17) and `CV_STATUS_STATE_INVALID` (18); a short save
+reuses `CV_STATUS_BUFFER_TOO_SMALL` and a NULL/aliased buffer reuses
+`CV_STATUS_INVALID_ARGUMENT`.
+
+The envelope is fixed-width little-endian with no struct `memcpy` and no
+padding. The header is an 8-byte magic `CVMSTA01`, a `uint32_t` schema version
+(1), a `uint32_t` block count (six), a `uint32_t` payload length, a `uint32_t`
+flags field, a `uint64_t` guest tick and a CRC-32 over the rest. The identity
+block carries the profile, boot route, cartridge kind, admitted cartridge size,
+an 8-byte FNV-1a firmware digest and an 8-byte FNV-1a cartridge digest (zero
+when no cartridge is loaded). The six state blocks cover CPU micro-step and bus
+continuation state, RAM, VRAM and both frame buffers, VDP registers, latches and
+status, PSG registers, phase, noise and sample counters, guest time, frame
+numbers, boot route, the input snapshot and output epochs. Pointers, padding,
+host clocks, test seams, renderer work counters and output-only bytes are
+excluded. The PSG sample block is canonical: only the meaningful
+`block_sample_count` prefix is serialized, the unused fixed-width tail is zero,
+and a nonzero tail is refused.
+
+The digests are identity, not authentication, and are not rights. The envelope
+never embeds firmware or cartridge bytes; the caller reloads the same content
+and the identity check refuses anything else. A state is host-local: it is not
+portable across schema versions, and it is refused after a content change.
+
+Loading is a two-pass validate-then-commit operation with no heap allocation.
+The loader validates magic, schema, block count, payload and field lengths,
+flags, CRC-32, identity equality, field ranges and input masks before writing
+anything. Every refusal leaves the live machine byte-identical.
+
+The exact refusal mapping is:
+
+| Condition | Status |
+| --- | --- |
+| NULL machine or buffer, or a buffer overlapping the machine struct or its cartridge storage | `CV_STATUS_INVALID_ARGUMENT` |
+| Empty, truncated, oversized, bad magic, wrong block count, wrong payload or per-field length, invalid boolean byte, out-of-range field, non-canonical PSG tail, invalid input mask or direction pair, or wrong CRC-32 | `CV_STATUS_STATE_INVALID` |
+| Schema version difference, or any identity difference (profile, boot route, cartridge kind, admitted size, firmware digest, cartridge digest) | `CV_STATUS_STATE_MISMATCH` |
+| `cv_machine_save_state` with a one-byte-short buffer | `CV_STATUS_BUFFER_TOO_SMALL` |
+
+The CRC-32 is an integrity check, not authentication. A bit flip in guest data
+(RAM, VRAM or frame pixels) presented with a recomputed CRC is accepted as a
+different valid state by design; the same flip with the original CRC is refused
+as `CV_STATUS_STATE_INVALID`. A state saved before a cartridge replacement or on
+a different boot route is refused as `CV_STATUS_STATE_MISMATCH`, while reset
+preserves identity so a pre-reset state still loads after reset.
+A successful load restores every serialized field, then clears
+`has_completed_field` and `psg.block_available`, so the next
+`cv_machine_copy_video_frame` and `cv_machine_copy_audio_block` return
+`CV_STATUS_VIDEO_NOT_READY` and `CV_STATUS_AUDIO_NOT_READY` until fresh output
+exists. The next advance matches the uninterrupted run. This is proven at named
+ticks including an instruction boundary, a mid-instruction micro-step, a
+mid-bus-cycle tick, a mid-field tick, a tick with a published output epoch and
+a tick before the first completed field, with each future endpoint anchored to
+an independent epoch boundary. Reset preserves the machine identity, so a
+pre-reset state still loads after reset; cartridge replacement changes the
+identity, so older states are refused.
+
+## Borrowed system-RAM span and frontend cheats
+
+`cv_machine_get_memory_span` returns a borrowed mutable span over the machine's
+1,024-byte system RAM for `CV_MEMORY_SYSTEM_RAM` only:
+
+```c
+cv_mutable_byte_span span;
+cv_status status = cv_machine_get_memory_span(machine, CV_MEMORY_SYSTEM_RAM, &span);
+```
+
+On success `span.data` points at the machine's `ram` array and `span.size` is
+exactly `CV_RAM_SIZE_BYTES` (1,024). The pointer is stable until
+`cv_machine_destroy` and is never reallocated by reset, cartridge replacement or
+state import; a write through the span is a guest-state mutation visible to the
+next guest read and captured by the next state save. The span exposes only
+system RAM: VRAM, firmware, cartridge and host memory are never exposed. A NULL
+machine or output, or any region other than `CV_MEMORY_SYSTEM_RAM`, returns
+`CV_STATUS_INVALID_ARGUMENT` without writing the output. `CV_CAP_RAM_WRITE`
+(value `1024`, bit 10) is advertised.
+
+The libretro adapter exposes the same 1 KiB through
+`retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM)` and
+`retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM)`; `SAVE_RAM`, `RTC`, `VIDEO_RAM`
+and `ROM` return `NULL`/`0`. RetroArch `.cht` cheats address this flat span:
+`cheatN_address` is a flat decimal offset `0x0000`–`0x03FF` into the 1 KiB
+system RAM (the guest sees it mirrored at `$6000`–`$7FFF`), and `cheatN_value`
+is the decimal byte to write. Use `cheatN_handler = 1` and
+`cheatN_cheat_type = 1` for a RetroArch-handled raw RAM write; the `address` and
+`value` fields are decimal, not hexadecimal. `handler = 0` (emulator-handled)
+cheats are refused with a single loud log, because there is no core-side cheat
+engine. A RAM cheat changes guest state and therefore later save states and
+replays; the core makes no netplay or runahead determinism claim.
 
 ## Declared video subset and timing model
 
