@@ -647,7 +647,8 @@ static void present_frame(void) {
                 logged_refusals |= UINT64_C(1) << key;
                 log_msg(RETRO_LOG_WARN,
                         "ColecoLoco: refused field frame=%llu tick=%llu mode=%s "
-                        "reason=%s cart=%u; showing black\n",
+                        "reason=%s cart=%u; showing black. The R1 bit 7 4 or 16 KiB "
+                        "selector is accepted\n",
                         (unsigned long long)status_info.frame_number,
                         (unsigned long long)status_info.completed_at_tick,
                         video_mode_name(status_info.latched_mode),
