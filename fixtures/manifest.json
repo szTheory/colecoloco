@@ -1328,7 +1328,7 @@
     "rights_and_limits": "Original asset-free Apache-2.0 qualification; no stock firmware, retail-title, physical-console, or analog-audio claim.",
     "rules": {
       "path": "docs/gem-grid.md",
-      "sha256": "ff3194edfb8c1e63d2ac0838b21ee09196c6c6ff82d29c412443465df576e174"
+      "sha256": "ad19b58dae34bb826ad19a33c67e6491f2c2d265ba5834da9bd8b4d0ed0f70dd"
     },
     "scenario_names": [
       "start",
