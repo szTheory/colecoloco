@@ -115,12 +115,12 @@ registration order: `installed.tracer`, `api.contract`, `boot.contract`,
 | `control.wrong_input` | A changed P1 joystick byte fails with a port/mode/expected/actual diagnostic |
 | `control.missing_input` | A valid structured result without the proof marker is rejected |
 | `psg.contract` | Literal tone/noise/gain/PCM vectors, register latches and READY edge behavior |
-| `replay.contract` | Five same-machine timelines, CPU/VDP/NMI WAIT boundary, complete indexed PCM oracle and the two-part named-tick future-output oracle |
+| `replay.contract` | Five same-machine timelines, CPU/VDP/NMI WAIT boundary and complete indexed PCM oracle |
 | `audio.installed` | Installed package passes public audio lifecycle and five-run replay proof |
 | `audio.relocated` | Relocated package independently passes public audio lifecycle and replay |
 | `control.wrong_audio` | One wrong literal PCM sample fails at its named sample/tick expectation |
 | `control.missing_audio` | Valid structured results without the audio/replay proof are rejected |
-| `state.contract` | Machine-envelope identity/CRC, two-pass transactional refusal, full hostile-import matrix, canonical PSG sample block and coverage/poison/reset/precision/adjacency |
+| `state.contract` | VDP state-visitor round-trip, refusal, poison, coverage, reset-completeness, precision and field-wise adjacency |
 | `vdp.work` | Frozen sprite-stress normal, display-off and terminator work counters and totals |
 | `vdp.work_naive` | Must-fail per-pixel control: frozen naive counters, exact SAT-scan attribution and the frozen margin |
 | `vdp.graphics_ii` | Graphics II block-boundary rows, table bases, masks and name extent match the frozen oracle |
@@ -155,14 +155,20 @@ machine. The fixed-width envelope binds content by FNV-1a profile/route/
 cartridge/firmware identity and CRC-32 integrity, serializes the CPU, RAM, bus,
 VDP, PSG and input blocks with a canonical PSG sample block, and loads in two
 passes (validate, then commit), so every refusal leaves the live machine
-byte-identical. `state.contract` exercises the complete hostile-import matrix
-(truncated, oversized, bad magic, schema/identity mismatch, per-field and range
-errors, boolean and input-mask errors, bad CRC, aliased buffers and short/exact
-save boundaries), the CRC-corrected guest-data bit-flip policy, and the
-coverage, poison, reset, precision and adjacency suites.
+byte-identical.
 
-The VDP state visitor (`CV_VDP_STATE_FIELDS(X)` in `src/internal.h` and
-`tests/state_support.c`) remains a test-only seam. It is compiled only into
+The public `state.contract` test exercises the VDP state visitor
+(`CV_VDP_STATE_FIELDS(X)` in `src/internal.h` and `tests/state_support.c`):
+round-trip into a fresh machine, the refusal matrix, poison overwrite,
+coverage, reset-completeness, precision and field-wise adjacency. The separate
+libretro adapter state test proves the end-to-end `retro_serialize`/
+`retro_unserialize` path over a real machine, including rewind determinism and
+refusal without mutation. The full machine-envelope identity/CRC, two-pass
+transactional refusal, hostile-import matrix, canonical PSG sample block and
+coverage/poison/reset/precision/adjacency suites are proven by the private
+canonical check, not by the public `state.contract` test.
+
+The VDP state visitor remains a test-only seam. It is compiled only into
 test targets, has no declaration in `include/colecoloco.h`, and is not part of
 the installed package; it is not a second production serializer. The exact
 evidence, CTest and sanitizer inventories include `state.contract` and
@@ -170,7 +176,8 @@ evidence, CTest and sanitizer inventories include `state.contract` and
 
 ## Future-output oracle
 
-`replay.contract` proves save-state determinism in two parts. Part A runs one
+The private canonical check proves save-state determinism with a two-part
+future-output oracle in the private `tests/test_replay.c`. Part A runs one
 machine uninterrupted from reset and validates its full timeline against the
 existing independent literals: the first 13 PCM samples at their sample ticks
 and the epoch frame/RAM/pixel oracle at ticks 119472, 238944, 358416 and
@@ -188,6 +195,10 @@ CRC, corrupt identity, corrupt the CRC and invalidate a later field; each must
 fail for its named reason, so the oracle is causally live. These literals are
 asserted only at their own reset-relative ticks; no mid-run tick is compared to
 a reset-relative literal.
+
+The public `replay.contract` test does not include this save/load oracle. It
+proves five same-machine timelines (fresh, repeat, split and two interleaved
+handles) against the independent epoch and indexed-PCM oracles.
 
 ## Deterministic renderer work gate
 
