@@ -184,11 +184,11 @@ def emit_sized_cartridge(size: int) -> bytes:
     return bytes(image)
 
 
-def emit_adapter_text_fixture() -> bytes:
-    """Build a header-bearing guest that selects Text mode for the adapter diagnostic.
+def emit_adapter_refused_fixture() -> bytes:
+    """Build a header-bearing guest that selects external video for the adapter diagnostic.
 
     The image boots through the validated $55AA/$800A normal-firmware route, sets
-    R0=$00 and R1=$50 (Text plus display on), then halts. A refused field is
+    R0=$01 (external video) and R1=$40 (Graphics I, display on), then halts. A refused field is
     expected; the guest exists only to exercise the adapter's refusal log.
     """
     cart = bytearray(32768)
@@ -201,25 +201,26 @@ def emit_adapter_text_fixture() -> bytes:
         assembler.emit(0x3E, value, 0xD3, 0xA1)
         assembler.emit(0x3E, 0x80 | register, 0xD3, 0xA1)
 
-    write_register(0, 0x00)
-    write_register(1, 0x50)  # Text mode plus display on; VDP interrupt disabled.
+    write_register(0, 0x01)  # External video on.
+    write_register(1, 0x40)  # Graphics I plus display on; VDP interrupt disabled.
     assembler.emit(0x76)  # HALT
     assembler.resolve()
     return bytes(cart)
 
 
-def emit_bios_like_firmware(identity: int, *, text_mode: bool = False) -> bytes:
+def emit_bios_like_firmware(identity: int, *, refused: bool = False) -> bytes:
     """Emit an original BIOS-like startup model firmware (model test, not stock BIOS).
 
     The positive and no-NMI images validate the $55AA/$800A header and jump
     through it. They install a read-status NMI handler at the $0066 vector. The
-    text control sets R1=$50 and loops without validating or entering a cart.
+    refused control sets R0=$01 and R1=$40 (external video) and loops without
+    validating or entering a cart.
     """
     image = bytearray(8192)
     assembler = Assembler(0, image)
     assembler.pc = 0
     assembler.jp("main")
-    if not text_mode:
+    if not refused:
         assembler.pc = 0x66
         assembler.jp("nmi_handler")
         assembler.pc = 0x100
@@ -246,8 +247,9 @@ def emit_bios_like_firmware(identity: int, *, text_mode: bool = False) -> bytes:
         assembler.emit(0x3E, ((address >> 8) & 0x3F) | 0x40, 0xD3, 0xA1)
 
     write_register(1, 0x00)  # Clear VDP interrupt enable explicitly.
-    if text_mode:
-        write_register(1, 0x50)  # Text plus display on; VDP IE off.
+    if refused:
+        write_register(0, 0x01)  # External video on.
+        write_register(1, 0x40)  # Graphics I plus display on; VDP IE off.
         assembler.emit(0x3E, identity, 0x32, 0x00, 0x60)  # Firmware identity.
         assembler.label("loop")
         assembler.jp("loop")
@@ -1434,7 +1436,7 @@ def main() -> int:
     video = emit_video_fixture()
     input_fixture = emit_input_fixture()
     adapter_input_fixture = emit_input_fixture(header=True)
-    adapter_text_fixture = emit_adapter_text_fixture()
+    adapter_refused_fixture = emit_adapter_refused_fixture()
     av_fixture = emit_av_fixture()
     game_fixture = emit_gem_grid_fixture()
     game_counter_wrap_fixture = emit_gem_grid_fixture(0xFFFC)
@@ -1442,7 +1444,7 @@ def main() -> int:
     bios_like_fixtures = {
         "bios-like-firmware.bin": emit_bios_like_firmware(0xB0),
         "bios-like-cart.bin": emit_bios_like_cart(marker=0xC7, enable_nmi=True),
-        "bios-like-text-firmware.bin": emit_bios_like_firmware(0xD3, text_mode=True),
+        "bios-like-refused-firmware.bin": emit_bios_like_firmware(0xD3, refused=True),
         "bios-like-bad-header-cart.bin": emit_bios_like_cart(
             signature=b"\x00\xAA", marker=0x5D, enable_nmi=True),
         "bios-like-no-nmi-firmware.bin": emit_bios_like_firmware(0xB1),
@@ -1461,7 +1463,7 @@ def main() -> int:
     video_path = args.out_dir / "video.bin"
     input_path = args.out_dir / "input.bin"
     adapter_input_path = args.out_dir / "adapter-input.bin"
-    adapter_text_path = args.out_dir / "adapter-text.bin"
+    adapter_refused_path = args.out_dir / "adapter-refused.bin"
     av_path = args.out_dir / "av.bin"
     game_path = args.out_dir / "gem-grid.bin"
     game_counter_wrap_path = args.out_dir / "gem-grid-counter-wrap.bin"
@@ -1471,7 +1473,7 @@ def main() -> int:
     video_path.write_bytes(video)
     input_path.write_bytes(input_fixture)
     adapter_input_path.write_bytes(adapter_input_fixture)
-    adapter_text_path.write_bytes(adapter_text_fixture)
+    adapter_refused_path.write_bytes(adapter_refused_fixture)
     av_path.write_bytes(av_fixture)
     game_path.write_bytes(game_fixture)
     game_counter_wrap_path.write_bytes(game_counter_wrap_fixture)
@@ -1501,8 +1503,8 @@ def main() -> int:
             "input.bin": {"size": len(input_fixture), "sha256": digest(input_fixture)},
             "adapter-input.bin": {"size": len(adapter_input_fixture),
                                   "sha256": digest(adapter_input_fixture)},
-            "adapter-text.bin": {"size": len(adapter_text_fixture),
-                                 "sha256": digest(adapter_text_fixture)},
+            "adapter-refused.bin": {"size": len(adapter_refused_fixture),
+                                    "sha256": digest(adapter_refused_fixture)},
             "av.bin": {"size": len(av_fixture), "sha256": digest(av_fixture)},
             "gem-grid.bin": {"size": len(game_fixture), "sha256": digest(game_fixture)},
             "gem-grid-counter-wrap.bin": {
@@ -1837,8 +1839,8 @@ def main() -> int:
                       "pattern_row": "f0", "color_byte": "24",
                       "pixel_rule": "x modulo 8 below 4 is index 2, otherwise index 4"},
             "controls": {
-                "bios-like-text-firmware.bin":
-                    "sets R1=$50 and loops without entering a cart; the field is refused as Text",
+                "bios-like-refused-firmware.bin":
+                    "sets R0=$01 and R1=$40 and loops without entering a cart; the field is refused as ExternalVideo",
                 "bios-like-bad-header-cart.bin":
                     "carries 00 AA; the positive firmware writes the $E1 validation marker and never enters",
                 "bios-like-no-nmi-firmware.bin + bios-like-no-nmi-cart.bin":

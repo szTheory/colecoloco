@@ -760,8 +760,7 @@ cleanup:
 }
 
 enum {
-    TEST_TAINT_TEXT = 1,
-    TEST_TAINT_MULTICOLOR,
+    TEST_TAINT_ILLEGAL = 1,
     TEST_TAINT_EXTERNAL_VIDEO
 };
 
@@ -979,16 +978,11 @@ static int test_unsupported_field_taint(unsigned int kind) {
                 frame_info_equals(&previous_info, 1, UINT64_C(59736)),
             "qualified field before the taint case was not available");
 
-    if (kind == TEST_TAINT_TEXT) {
+    if (kind == TEST_TAINT_ILLEGAL) {
         unsupported_reg = 1;
-        unsupported_value = UINT8_C(0x50); /* display on plus Text (R1 bit 4) */
+        unsupported_value = UINT8_C(0x58); /* display on plus R1 bits 3 and 4 */
         restored_value = UINT8_C(0x40);
-        label = "unsupported Text mode";
-    } else if (kind == TEST_TAINT_MULTICOLOR) {
-        unsupported_reg = 1;
-        unsupported_value = UINT8_C(0x48); /* display on plus Multicolor (R1 bit 3) */
-        restored_value = UINT8_C(0x40);
-        label = "unsupported Multicolor mode";
+        label = "illegal mode";
     } else {
         unsupported_reg = 0;
         unsupported_value = UINT8_C(0x01); /* external video enabled */
@@ -1042,8 +1036,6 @@ static int test_refused_configurations(void) {
         uint8_t r1;
         const char *label;
     } cases[] = {
-        {UINT8_C(0x00), UINT8_C(0x50), "Text (R1 bit 4)"},
-        {UINT8_C(0x00), UINT8_C(0x48), "Multicolor (R1 bit 3)"},
         {UINT8_C(0x01), UINT8_C(0x40), "external video (R0 bit 0)"},
         {UINT8_C(0x00), UINT8_C(0x18), "illegal Text plus Multicolor"},
         {UINT8_C(0x02), UINT8_C(0x08), "illegal Graphics II plus Multicolor"}
@@ -1096,8 +1088,6 @@ static int test_display_off_precedence(void) {
         uint8_t r1;
         const char *label;
     } refused[] = {
-        {UINT8_C(0x00), UINT8_C(0x10), "Text display off"},
-        {UINT8_C(0x00), UINT8_C(0x08), "Multicolor display off"},
         {UINT8_C(0x01), UINT8_C(0x00), "external video display off"}
     };
     unsigned int index;
@@ -1197,11 +1187,13 @@ static int test_refused_status_coherence(void) {
                 machine, (cv_byte_span){blank, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
             "could not load refused-status guest");
     seed_graphics_i_edges(machine);
-    write_vdp_register(machine, 1, UINT8_C(0x70)); /* Text, display on, IE set */
+    write_vdp_register(machine, 1, UINT8_C(0x78)); /* illegal mode, display on, IE set */
     REQUIRE(advance_exact(machine, UINT64_C(43776)),
-            "a refused Text field did not reach the F boundary");
+            "a refused illegal-mode field did not reach the F boundary");
+    REQUIRE(!machine->vdp.field_supported,
+            "the refused-status field was not refused");
     REQUIRE((machine->vdp.status & CV_VDP_STATUS_F) != 0,
-            "F did not set while the Text field was refused");
+            "F did not set while the illegal-mode field was refused");
     REQUIRE(cv_vdp_nmi_pending(machine),
             "F with IE did not assert NMI while the field was refused");
 
@@ -1225,11 +1217,13 @@ static int test_refused_status_coherence(void) {
                 machine, (cv_byte_span){blank, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
             "could not load IE-clear refused-status guest");
     seed_graphics_i_edges(machine);
-    write_vdp_register(machine, 1, UINT8_C(0x50)); /* Text, display on, IE clear */
+    write_vdp_register(machine, 1, UINT8_C(0x58)); /* illegal mode, display on, IE clear */
     REQUIRE(advance_exact(machine, UINT64_C(43776)),
-            "a refused IE-clear Text field did not reach the F boundary");
+            "a refused IE-clear illegal-mode field did not reach the F boundary");
+    REQUIRE(!machine->vdp.field_supported,
+            "the IE-clear refused-status field was not refused");
     REQUIRE((machine->vdp.status & CV_VDP_STATUS_F) != 0,
-            "F did not set while the IE-clear Text field was refused");
+            "F did not set while the IE-clear illegal-mode field was refused");
     REQUIRE(!cv_vdp_nmi_pending(machine),
             "F without IE asserted NMI while the field was refused");
     machine->vdp.status = UINT8_C(0xE5);
@@ -1255,8 +1249,7 @@ static int test_refused_no_sprite_work(void) {
         uint8_t r1;
         const char *label;
     } cases[] = {
-        {UINT8_C(0x00), UINT8_C(0x50), "Text"},
-        {UINT8_C(0x00), UINT8_C(0x48), "Multicolor"},
+        {UINT8_C(0x00), UINT8_C(0x58), "illegal mode"},
         {UINT8_C(0x01), UINT8_C(0x40), "external video"}
     };
     unsigned int index;
@@ -2145,15 +2138,15 @@ static int test_five_sprite_display_off_and_empty(void) {
                 (machine->vdp.status & CV_VDP_STATUS_FS) == 0,
             "display-off latched 5S, C or FS");
 
-    /* A refused non-Graphics-I field latches neither 5S nor C. */
-    seed_sprite_base(machine, UINT8_C(0x48));
+    /* A refused illegal-mode field latches neither 5S nor C. */
+    seed_sprite_base(machine, UINT8_C(0x58));
     seed_sprite_pattern_rows(&machine->vdp, 0, UINT8_C(0xF0));
     seed_sprite_row(&machine->vdp, 5, UINT8_C(0xFF));
     machine->vdp.status = 0;
     REQUIRE(advance_exact(machine, UINT64_C(59736)),
             "refused-mode edge field did not complete");
     REQUIRE((machine->vdp.status & (CV_VDP_STATUS_5S | CV_VDP_STATUS_C)) == 0,
-            "a refused non-Graphics-I field latched 5S or C");
+            "a refused illegal-mode field latched 5S or C");
 
     /* External video is refused before the sprite prepass. */
     seed_sprite_base(machine, UINT8_C(0x40));
@@ -2716,7 +2709,7 @@ static int test_mode_matrix(void) {
         const uint8_t r1 = (uint8_t)(UINT8_C(0x40) |
                                      (r1_b3 ? UINT8_C(0x08) : UINT8_C(0x00)) |
                                      (r1_b4 ? UINT8_C(0x10) : UINT8_C(0x00)));
-        const int supported = !r1_b3 && !r1_b4;
+        const int supported = (int)r0_b1 + (int)r1_b3 + (int)r1_b4 <= 1;
         cv_status status;
 
         REQUIRE(make_machine(&machine), "could not create mode-matrix machine");
@@ -2733,7 +2726,7 @@ static int test_mode_matrix(void) {
         status = cv_machine_copy_video_frame(machine, pixels, sizeof(pixels), &info);
         if (supported) {
             REQUIRE(status == CV_STATUS_OK && frame_info_equals(&info, 1, UINT64_C(59736)),
-                    "all-clear mode combination did not publish a frame");
+                    "supported mode combination did not publish a frame");
         } else {
             REQUIRE(status == CV_STATUS_VIDEO_UNSUPPORTED &&
                         pixels[0] == UINT8_C(0xA5) &&
@@ -2745,7 +2738,7 @@ static int test_mode_matrix(void) {
         machine = NULL;
     }
 
-    /* R1 bit 3 with R0 bit 1 clear is Multicolor, never a Graphics II frame. */
+    /* R1 bit 3 with R0 bit 1 clear is Multicolor, never a Graphics I or II frame. */
     REQUIRE(make_machine(&machine), "could not create label-hazard machine");
     REQUIRE(cv_machine_load_flat_cartridge(
                 machine, (cv_byte_span){blank, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
@@ -2755,11 +2748,9 @@ static int test_mode_matrix(void) {
     write_vdp_register(machine, 1, UINT8_C(0x48));
     REQUIRE(advance_exact(machine, UINT64_C(59736)),
             "label-hazard field did not complete");
-    memset(pixels, UINT8_C(0xA5), sizeof(pixels));
-    memset(&info, UINT8_C(0x5A), sizeof(info));
-    REQUIRE(cv_machine_copy_video_frame(machine, pixels, sizeof(pixels), &info) ==
-                CV_STATUS_VIDEO_UNSUPPORTED && pixels[0] == UINT8_C(0xA5),
-            "R1 bit 3 alone was rendered instead of refused as a non-Graphics-I mode");
+    REQUIRE(cv_machine_copy_video_frame(machine, pixels, sizeof(pixels), &info) == CV_STATUS_OK &&
+                pixels[0] == 15 && pixels[4] == 4,
+            "R1 bit 3 alone did not publish Multicolor blocks");
 
 cleanup:
     cv_machine_destroy(machine);
@@ -2861,6 +2852,537 @@ cleanup:
     return result;
 }
 
+/* Pixel literals below are copied from the vector_pixels lists of the frozen
+   text_mode_* cases in tests/fixtures/vdp-oracle-v1.json. */
+typedef struct vector_pixel {
+    uint16_t x;
+    uint16_t y;
+    uint8_t color;
+} vector_pixel;
+
+static int vectors_match(const uint8_t *pixels, const vector_pixel *vectors,
+                         size_t count) {
+    size_t index;
+    for (index = 0; index < count; ++index) {
+        const uint8_t actual = pixels[(size_t)vectors[index].y * CV_VIDEO_ROW_BYTES +
+                                      vectors[index].x];
+        if (actual != vectors[index].color) {
+            fprintf(stderr, "pixel (%u,%u) expected %u, got %u\n",
+                    (unsigned int)vectors[index].x, (unsigned int)vectors[index].y,
+                    (unsigned int)vectors[index].color, (unsigned int)actual);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Advance one whole field from the current field boundary and copy its frame. */
+static int publish_field(cv_machine *machine, uint8_t *pixels) {
+    cv_video_frame_info info;
+    return advance_exact(machine, UINT64_C(59736)) &&
+           cv_machine_copy_video_frame(machine, pixels, CV_VIDEO_PIXEL_BYTES,
+                                       &info) == CV_STATUS_OK;
+}
+
+static void seed_text_scene(cv_machine *machine) {
+    cv_vdp_state *vdp = &machine->vdp;
+    memset(vdp->vram, 0, sizeof(vdp->vram));
+    memset(vdp->registers, 0, sizeof(vdp->registers));
+    vdp->vram[UINT16_C(0x0008)] = UINT8_C(0xAB); /* pattern one row 0 */
+    vdp->vram[UINT16_C(0x000F)] = UINT8_C(0x84); /* pattern one row 7 */
+    vdp->vram[UINT16_C(0x1800)] = 1;             /* name entry 0 */
+    vdp->vram[UINT16_C(0x1800) + 40u] = 1;       /* name entry 40 */
+    vdp->vram[UINT16_C(0x1800) + 920u] = 1;      /* first cell of the last row */
+    vdp->vram[UINT16_C(0x1800) + 959u] = 1;      /* last cell */
+    vdp->registers[1] = UINT8_C(0x50);           /* Text, display on */
+    vdp->registers[2] = UINT8_C(0x06);           /* name base $1800 */
+    vdp->registers[7] = UINT8_C(0x4A);
+}
+
+/* The Text scene plus five overlapping 8x8 sprites on line zero. */
+static void seed_text_sprite_scene(cv_machine *machine) {
+    cv_vdp_state *vdp = &machine->vdp;
+    unsigned int entry;
+    seed_text_scene(machine);
+    vdp->registers[5] = UINT8_C(0x40); /* SAT base $2000 */
+    vdp->registers[6] = UINT8_C(0x01); /* sprite pattern base $0800 */
+    vdp->vram[UINT16_C(0x0800)] = UINT8_C(0xFF);
+    for (entry = 0; entry < 5; ++entry) {
+        const uint16_t address = (uint16_t)(UINT16_C(0x2000) + entry * 4u);
+        vdp->vram[address] = UINT8_C(0xFF);
+        vdp->vram[address + 1u] = (uint8_t)(entry * 2u);
+        vdp->vram[address + 3u] = (uint8_t)(entry + 1u);
+    }
+    vdp->vram[UINT16_C(0x2000) + 5u * 4u] = UINT8_C(0xD0);
+}
+
+static int test_text_mode_pixels(void) {
+    static const vector_pixel scene[] = {
+        {6, 0, 4},     {7, 0, 10},    {8, 0, 4},   {9, 0, 10},  {10, 0, 4},
+        {11, 0, 10},   {6, 8, 4},     {7, 8, 10},  {8, 8, 4},   {9, 8, 10},
+        {10, 8, 4},    {11, 8, 10},   {5, 191, 10}, {6, 191, 4}, {240, 191, 4},
+        {245, 191, 4}, {246, 191, 10}, {255, 191, 10}
+    };
+    static const vector_pixel high_base[] = {{6, 0, 4}, {7, 0, 10}};
+    static const vector_pixel name_base[] = {{6, 0, 4}, {7, 0, 10}};
+    static const vector_pixel foreground_zero[] = {{6, 0, 10}, {7, 0, 10}};
+    int result = 1;
+    cv_machine *machine = NULL;
+    uint8_t *blank = (uint8_t *)calloc(CV_CARTRIDGE_SIZE_BYTES, 1);
+    uint8_t pixels[CV_VIDEO_PIXEL_BYTES];
+    uint8_t second[CV_VIDEO_PIXEL_BYTES];
+    size_t index;
+
+    REQUIRE(blank != NULL, "could not allocate Text guest");
+    REQUIRE(make_machine(&machine), "could not create Text machine");
+    REQUIRE(cv_machine_load_flat_cartridge(
+                machine, (cv_byte_span){blank, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
+            "could not load Text guest");
+
+    seed_text_scene(machine);
+    REQUIRE(publish_field(machine, pixels), "a Text field did not publish");
+    REQUIRE(vectors_match(pixels, scene, sizeof(scene) / sizeof(scene[0])),
+            "Text cells, stride, last cell or borders differ from the frozen vectors");
+    REQUIRE(publish_field(machine, second) &&
+                memcmp(pixels, second, sizeof(pixels)) == 0,
+            "two Text fields with unchanged registers and VRAM differed");
+
+    /* Name 255 with R4 = 7 reads the pattern byte at $3FF8. */
+    memset(machine->vdp.vram, 0, sizeof(machine->vdp.vram));
+    machine->vdp.vram[UINT16_C(0x1800)] = 255;
+    machine->vdp.vram[UINT16_C(0x3FF8)] = UINT8_C(0x80);
+    machine->vdp.registers[4] = UINT8_C(0x07);
+    REQUIRE(publish_field(machine, pixels), "the high-base Text field did not publish");
+    REQUIRE(vectors_match(pixels, high_base, sizeof(high_base) / sizeof(high_base[0])),
+            "Text name 255 did not read the pattern at $3FF8");
+
+    /* R2 = 5 moves the name table to $1400. */
+    memset(machine->vdp.vram, 0, sizeof(machine->vdp.vram));
+    machine->vdp.vram[UINT16_C(0x0008)] = UINT8_C(0x80);
+    machine->vdp.vram[UINT16_C(0x1400)] = 1;
+    machine->vdp.registers[2] = UINT8_C(0x05);
+    machine->vdp.registers[4] = 0;
+    REQUIRE(publish_field(machine, pixels), "the moved-name Text field did not publish");
+    REQUIRE(vectors_match(pixels, name_base, sizeof(name_base) / sizeof(name_base[0])),
+            "Text did not read the name table selected by R2");
+
+    /* Foreground color zero shows the backdrop, not index zero. */
+    seed_text_scene(machine);
+    machine->vdp.registers[7] = UINT8_C(0x0A);
+    REQUIRE(publish_field(machine, pixels), "the foreground-zero Text field did not publish");
+    REQUIRE(vectors_match(pixels, foreground_zero,
+                          sizeof(foreground_zero) / sizeof(foreground_zero[0])),
+            "Text foreground color zero did not show the backdrop");
+
+    /* Zeroed VRAM is all backdrop, with color zero shown as index one. */
+    memset(machine->vdp.vram, 0, sizeof(machine->vdp.vram));
+    machine->vdp.registers[7] = UINT8_C(0x4A);
+    REQUIRE(publish_field(machine, pixels), "the empty Text field did not publish");
+    for (index = 0; index < CV_VIDEO_PIXEL_BYTES; ++index) {
+        REQUIRE(pixels[index] == 10, "an empty Text field was not all backdrop");
+    }
+    machine->vdp.registers[7] = UINT8_C(0x40);
+    REQUIRE(publish_field(machine, pixels), "the color-zero Text field did not publish");
+    for (index = 0; index < CV_VIDEO_PIXEL_BYTES; ++index) {
+        REQUIRE(pixels[index] == 1, "Text backdrop color zero was not index one");
+    }
+
+    /* Display blank in Text publishes the backdrop. */
+    seed_text_scene(machine);
+    machine->vdp.registers[1] = UINT8_C(0x10);
+    REQUIRE(publish_field(machine, pixels), "a display-off Text field did not publish");
+    for (index = 0; index < CV_VIDEO_PIXEL_BYTES; ++index) {
+        REQUIRE(pixels[index] == 10, "a display-off Text field was not all backdrop");
+    }
+
+cleanup:
+    free(blank);
+    cv_machine_destroy(machine);
+    return result;
+}
+
+static int test_text_mode_sprites_and_status(void) {
+    static const vector_pixel sprites[] = {{0, 0, 10}, {5, 0, 10}, {6, 0, 4}, {7, 0, 10}};
+    int result = 1;
+    cv_machine *machine = NULL;
+    uint8_t *blank = (uint8_t *)calloc(CV_CARTRIDGE_SIZE_BYTES, 1);
+    uint8_t plain[CV_VIDEO_PIXEL_BYTES];
+    uint8_t pixels[CV_VIDEO_PIXEL_BYTES];
+
+    REQUIRE(blank != NULL, "could not allocate Text sprite guest");
+    REQUIRE(make_machine(&machine), "could not create Text sprite machine");
+    REQUIRE(cv_machine_load_flat_cartridge(
+                machine, (cv_byte_span){blank, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
+            "could not load Text sprite guest");
+
+    seed_text_scene(machine);
+    machine->vdp.registers[5] = UINT8_C(0x40);
+    machine->vdp.vram[UINT16_C(0x2000)] = UINT8_C(0xD0); /* empty sprite table */
+    REQUIRE(publish_field(machine, plain), "the empty-table Text field did not publish");
+
+    seed_text_sprite_scene(machine);
+    machine->vdp.status = 0;
+    REQUIRE(publish_field(machine, pixels), "the Text sprite field did not publish");
+    REQUIRE(vectors_match(pixels, sprites, sizeof(sprites) / sizeof(sprites[0])) &&
+                memcmp(plain, pixels, sizeof(plain)) == 0,
+            "a Text field drew sprites");
+    REQUIRE((machine->vdp.status & (CV_VDP_STATUS_5S | CV_VDP_STATUS_C)) == 0,
+            "a Text field with five overlapping sprites set 5S or C");
+    REQUIRE((machine->vdp.status & CV_VDP_STATUS_F) != 0,
+            "F did not set on a Text field");
+    REQUIRE(machine->vdp.work.sat_scans == 0 &&
+                machine->vdp.work.sprite_pattern_bytes == 0 &&
+                machine->vdp.work.occupancy_tests == 0,
+            "a Text field evaluated sprites");
+
+    /* Earlier 5S, C and FS survive Text fields until a status read. */
+    machine->vdp.status = (uint8_t)(CV_VDP_STATUS_5S | CV_VDP_STATUS_C | 5u);
+    REQUIRE(publish_field(machine, pixels), "the latched-status Text field did not publish");
+    REQUIRE(machine->vdp.status ==
+                (uint8_t)(CV_VDP_STATUS_F | CV_VDP_STATUS_5S | CV_VDP_STATUS_C | 5u),
+            "a Text field changed previously latched 5S, C or FS");
+
+    /* F with IE asserts NMI at the usual tick. */
+    machine->vdp.status = 0;
+    machine->vdp.registers[1] = UINT8_C(0x70);
+    REQUIRE(advance_exact(machine, UINT64_C(43775)) && !cv_vdp_nmi_pending(machine),
+            "a Text field asserted NMI before the F boundary");
+    REQUIRE(advance_exact(machine, 1) && cv_vdp_nmi_pending(machine),
+            "a Text field did not assert NMI at the F boundary");
+
+cleanup:
+    free(blank);
+    cv_machine_destroy(machine);
+    return result;
+}
+
+/* Pixel literals below are copied from the vector_pixels lists of the frozen
+   multicolor_mode_* cases in tests/fixtures/vdp-oracle-v1.json. */
+static void seed_multicolor_scene(cv_machine *machine) {
+    cv_vdp_state *vdp = &machine->vdp;
+    memset(vdp->vram, 0, sizeof(vdp->vram));
+    memset(vdp->registers, 0, sizeof(vdp->registers));
+    vdp->vram[UINT16_C(0x1800)] = 2;
+    vdp->vram[UINT16_C(0x1800) + 32u] = 2;
+    vdp->vram[UINT16_C(0x1800) + 128u] = 2;
+    vdp->vram[UINT16_C(0x0010)] = UINT8_C(0x12);
+    vdp->vram[UINT16_C(0x0011)] = UINT8_C(0x34);
+    vdp->vram[UINT16_C(0x0012)] = UINT8_C(0x56);
+    vdp->vram[UINT16_C(0x1B00)] = UINT8_C(0xD0);
+    vdp->registers[1] = UINT8_C(0x48); /* Multicolor, display on */
+    vdp->registers[2] = UINT8_C(0x06);
+    vdp->registers[5] = UINT8_C(0x36);
+    vdp->registers[7] = UINT8_C(0x0E);
+}
+
+static int test_multicolor_pixels(void) {
+    static const vector_pixel scene[] = {
+        {0, 0, 1}, {4, 0, 2}, {0, 4, 3}, {4, 4, 4}, {0, 8, 5}, {0, 32, 1}
+    };
+    static const vector_pixel colour_zero[] = {{0, 0, 4}, {4, 0, 2}};
+    static const vector_pixel sprite[] = {{0, 0, 15}, {1, 0, 1}};
+    static const vector_pixel bases[] = {
+        {0, 0, 2},   {4, 0, 3},   {0, 4, 4},   {4, 4, 5},   {8, 0, 14},
+        {0, 16, 6},  {4, 16, 7},  {0, 20, 8},  {4, 20, 9},
+        {0, 24, 10}, {4, 24, 11}, {0, 28, 12}, {4, 28, 13}
+    };
+    static const uint8_t pattern_255[8] = {0x23, 0x45, 0x00, 0x00, 0x67, 0x89, 0xAB, 0xCD};
+    int result = 1;
+    cv_machine *machine = NULL;
+    uint8_t *blank = (uint8_t *)calloc(CV_CARTRIDGE_SIZE_BYTES, 1);
+    uint8_t pixels[CV_VIDEO_PIXEL_BYTES];
+    size_t index;
+
+    REQUIRE(blank != NULL, "could not allocate Multicolor guest");
+    REQUIRE(make_machine(&machine), "could not create Multicolor machine");
+    REQUIRE(cv_machine_load_flat_cartridge(
+                machine, (cv_byte_span){blank, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
+            "could not load Multicolor guest");
+
+    seed_multicolor_scene(machine);
+    REQUIRE(publish_field(machine, pixels), "a Multicolor field did not publish");
+    REQUIRE(vectors_match(pixels, scene, sizeof(scene) / sizeof(scene[0])),
+            "Multicolor nibbles or row cycle differ from the frozen vectors");
+
+    memset(machine->vdp.vram, 0, sizeof(machine->vdp.vram));
+    machine->vdp.vram[UINT16_C(0x1800)] = 2;
+    machine->vdp.vram[UINT16_C(0x0010)] = UINT8_C(0x02);
+    machine->vdp.vram[UINT16_C(0x1B00)] = UINT8_C(0xD0);
+    machine->vdp.registers[7] = UINT8_C(0x04);
+    REQUIRE(publish_field(machine, pixels), "the color-zero Multicolor field did not publish");
+    REQUIRE(vectors_match(pixels, colour_zero,
+                          sizeof(colour_zero) / sizeof(colour_zero[0])),
+            "Multicolor color zero did not show the backdrop");
+
+    seed_multicolor_scene(machine);
+    machine->vdp.registers[6] = UINT8_C(0x01); /* sprite pattern base $0800 */
+    machine->vdp.vram[UINT16_C(0x0800)] = UINT8_C(0x80);
+    seed_sat_entry(&machine->vdp, 0, UINT8_C(0xFF), 0x00, 0x00, UINT8_C(0x0F));
+    seed_sat_entry(&machine->vdp, 1, UINT8_C(0xD0), 0x00, 0x00, 0x00);
+    REQUIRE(publish_field(machine, pixels), "the Multicolor sprite field did not publish");
+    REQUIRE(vectors_match(pixels, sprite, sizeof(sprite) / sizeof(sprite[0])),
+            "a sprite did not composite over Multicolor blocks");
+
+    /* R2 = 5, R4 = 7 and name 255: names at $1400, pattern bytes at $3FF8.
+       Name rows two and three read pattern bytes four to seven. */
+    seed_multicolor_scene(machine);
+    memset(machine->vdp.vram, 0, sizeof(machine->vdp.vram));
+    machine->vdp.vram[UINT16_C(0x1400)] = 255;
+    machine->vdp.vram[UINT16_C(0x1400) + 64u] = 255;
+    machine->vdp.vram[UINT16_C(0x1400) + 96u] = 255;
+    memcpy(&machine->vdp.vram[UINT16_C(0x3FF8)], pattern_255, sizeof(pattern_255));
+    machine->vdp.vram[UINT16_C(0x1B00)] = UINT8_C(0xD0);
+    machine->vdp.registers[2] = UINT8_C(0x05);
+    machine->vdp.registers[4] = UINT8_C(0x07);
+    REQUIRE(publish_field(machine, pixels), "the moved-base Multicolor field did not publish");
+    REQUIRE(vectors_match(pixels, bases, sizeof(bases) / sizeof(bases[0])),
+            "Multicolor bases, name index or pattern bytes 4 to 7 differ from the frozen vectors");
+
+    /* Display blank in Multicolor publishes the backdrop. */
+    seed_multicolor_scene(machine);
+    machine->vdp.registers[1] = UINT8_C(0x08);
+    REQUIRE(publish_field(machine, pixels), "a display-off Multicolor field did not publish");
+    for (index = 0; index < CV_VIDEO_PIXEL_BYTES; ++index) {
+        REQUIRE(pixels[index] == 14, "a display-off Multicolor field was not all backdrop");
+    }
+
+cleanup:
+    free(blank);
+    cv_machine_destroy(machine);
+    return result;
+}
+
+/* The same five-sprite and collision scenes latch the same status byte in
+   Graphics I and in Multicolor. */
+static int test_multicolor_sprite_status(void) {
+    static const uint8_t modes[2] = {UINT8_C(0x40), UINT8_C(0x48)};
+    int result = 1;
+    cv_machine *machine = NULL;
+    uint8_t *blank = (uint8_t *)calloc(CV_CARTRIDGE_SIZE_BYTES, 1);
+    uint8_t pixels[CV_VIDEO_PIXEL_BYTES];
+    unsigned int index;
+
+    REQUIRE(blank != NULL, "could not allocate Multicolor status guest");
+    for (index = 0; index < 2; ++index) {
+        REQUIRE(make_machine(&machine), "could not create Multicolor status machine");
+        REQUIRE(cv_machine_load_flat_cartridge(
+                    machine, (cv_byte_span){blank, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
+                "could not load Multicolor status guest");
+
+        seed_five_sprite_scene(machine, UINT8_C(0xFF));
+        machine->vdp.registers[1] = modes[index];
+        REQUIRE(publish_field(machine, pixels), "a five-sprite field did not publish");
+        REQUIRE(machine->vdp.status ==
+                    (uint8_t)(CV_VDP_STATUS_F | CV_VDP_STATUS_5S | 4u),
+                "the five-sprite status byte differs between Graphics I and Multicolor");
+
+        seed_collision_pair(machine, UINT8_C(0xFF));
+        machine->vdp.registers[1] = modes[index];
+        machine->vdp.status = 0;
+        REQUIRE(publish_field(machine, pixels), "a collision field did not publish");
+        REQUIRE(machine->vdp.status == (uint8_t)(CV_VDP_STATUS_F | CV_VDP_STATUS_C),
+                "the collision status byte differs between Graphics I and Multicolor");
+        cv_machine_destroy(machine);
+        machine = NULL;
+    }
+
+cleanup:
+    free(blank);
+    cv_machine_destroy(machine);
+    return result;
+}
+
+/* A mid-line Text write takes effect on the next line and keeps the field. */
+static int test_text_switch_between_lines(void) {
+    int result = 1;
+    cv_machine *machine = NULL;
+    uint8_t *blank = (uint8_t *)calloc(CV_CARTRIDGE_SIZE_BYTES, 1);
+    uint8_t pixels[CV_VIDEO_PIXEL_BYTES];
+    cv_video_frame_info info;
+    const size_t row11 = 11u * CV_VIDEO_ROW_BYTES;
+    size_t x;
+
+    REQUIRE(blank != NULL, "could not allocate Text switch guest");
+    REQUIRE(make_machine(&machine), "could not create Text switch machine");
+    REQUIRE(cv_machine_load_flat_cartridge(
+                machine, (cv_byte_span){blank, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
+            "could not load Text switch guest");
+    seed_text_scene(machine);
+    machine->vdp.vram[UINT16_C(0x000B)] = UINT8_C(0x80); /* pattern one row 3 */
+    machine->vdp.registers[1] = UINT8_C(0x40);           /* start in Graphics I */
+    REQUIRE(advance_exact(machine, UINT64_C(2281)) &&
+                machine->vdp.mode_latched_line == 10 &&
+                machine->vdp.mode_latched == CV_VDP_MODE_GRAPHICS_I,
+            "line ten did not latch Graphics I before the Text write");
+    write_vdp_register(machine, 1, UINT8_C(0x50));
+    REQUIRE(advance_exact(machine, UINT64_C(59736) - UINT64_C(2281)) &&
+                cv_machine_copy_video_frame(machine, pixels, sizeof(pixels), &info) ==
+                    CV_STATUS_OK,
+            "a between-lines switch to Text did not keep the field supported");
+    for (x = 0; x < 6; ++x) {
+        REQUIRE(pixels[row11 + x] == 10, "line eleven did not show the Text left border");
+    }
+    REQUIRE(pixels[row11 + 6] == 4, "line eleven did not show the Text cell");
+
+cleanup:
+    free(blank);
+    cv_machine_destroy(machine);
+    return result;
+}
+
+/* Graphics II to Text takes two register writes. R1 goes first, because R0
+   first would pass through legal Graphics I. Both writes within one line keep
+   the field; a line start between them refuses the whole field. */
+static int test_two_write_mode_transition(void) {
+    static const struct transition {
+        uint8_t display;
+        bool line_between;
+        const char *label;
+    } cases[] = {
+        {UINT8_C(0x40), false, "same line"},
+        {UINT8_C(0x40), true, "line start between, display on"},
+        {UINT8_C(0x00), true, "line start between, display blank"}
+    };
+    int result = 1;
+    cv_machine *machine = NULL;
+    uint8_t *blank = (uint8_t *)calloc(CV_CARTRIDGE_SIZE_BYTES, 1);
+    cv_video_status_info status;
+    const char *label = "none";
+    unsigned int index;
+
+    REQUIRE(blank != NULL, "could not allocate two-write guest");
+    for (index = 0; index < sizeof(cases) / sizeof(cases[0]); ++index) {
+        label = cases[index].label;
+        REQUIRE(make_machine(&machine), "could not create two-write machine");
+        REQUIRE(cv_machine_load_flat_cartridge(
+                    machine, (cv_byte_span){blank, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
+                "could not load two-write guest");
+        seed_graphics_ii_block_boundaries(machine);
+        machine->vdp.registers[1] = cases[index].display;
+        REQUIRE(advance_exact(machine, UINT64_C(2281)), "could not reach line ten");
+        write_vdp_register(machine, 1, (uint8_t)(cases[index].display | UINT8_C(0x10)));
+        if (cases[index].line_between) {
+            REQUIRE(advance_exact(machine, UINT64_C(228)) &&
+                        machine->vdp.mode_latched_line == 11,
+                    "no line start fell between the two writes");
+        }
+        write_vdp_register(machine, 0, UINT8_C(0x00));
+        REQUIRE(advance_exact(machine, UINT64_C(59736) - machine->guest_ticks) &&
+                    cv_machine_get_video_status(machine, &status) == CV_STATUS_OK,
+                "the transition field did not complete");
+        if (cases[index].line_between) {
+            REQUIRE(status.supported == 0 &&
+                        status.refusal_reason == CV_VIDEO_REFUSAL_ILLEGAL_MODE &&
+                        status.latched_mode == CV_VIDEO_MODE_ILLEGAL,
+                    "a line start between the two writes did not refuse the field");
+        } else {
+            REQUIRE(status.supported == 1 &&
+                        status.refusal_reason == CV_VIDEO_REFUSAL_NONE &&
+                        status.latched_mode == CV_VIDEO_MODE_TEXT,
+                    "two writes within one line did not keep the field supported");
+        }
+        /* The following field is fully Text and publishes. */
+        REQUIRE(advance_exact(machine, UINT64_C(59736)) &&
+                    cv_machine_get_video_status(machine, &status) == CV_STATUS_OK &&
+                    status.supported == 1 && status.latched_mode == CV_VIDEO_MODE_TEXT,
+                "the field after the transition did not publish Text");
+        cv_machine_destroy(machine);
+        machine = NULL;
+    }
+
+cleanup:
+    if (!result) fprintf(stderr, "Two-write transition case: %s\n", label);
+    free(blank);
+    cv_machine_destroy(machine);
+    return result;
+}
+
+/* 0.3.0 and 0.4.0 saved a refused Text or Multicolor field as field_supported
+   false with that latched mode. The seams reproduce it: the loaded state
+   refuses that one field with reason NONE, then publishes. */
+static int test_refused_mode_state_continuation(void) {
+    static const struct old_state {
+        uint8_t r1;
+        cv_vdp_mode latched;
+        cv_video_mode mode;
+        const char *label;
+    } cases[] = {
+        {UINT8_C(0x50), CV_VDP_MODE_TEXT, CV_VIDEO_MODE_TEXT, "Text"},
+        {UINT8_C(0x48), CV_VDP_MODE_MULTICOLOR, CV_VIDEO_MODE_MULTICOLOR, "Multicolor"}
+    };
+    int result = 1;
+    cv_machine *machine = NULL;
+    cv_machine *loaded = NULL;
+    uint8_t *blank = (uint8_t *)calloc(CV_CARTRIDGE_SIZE_BYTES, 1);
+    uint8_t *state = NULL;
+    uint8_t first[CV_VIDEO_PIXEL_BYTES];
+    uint8_t second[CV_VIDEO_PIXEL_BYTES];
+    cv_video_frame_info info;
+    cv_video_status_info status;
+    const char *label = "none";
+    size_t size = 0;
+    size_t written = 0;
+    unsigned int index;
+    unsigned int load;
+
+    REQUIRE(blank != NULL, "could not allocate old-state guest");
+    for (index = 0; index < sizeof(cases) / sizeof(cases[0]); ++index) {
+        label = cases[index].label;
+        REQUIRE(make_machine(&machine), "could not create old-state machine");
+        REQUIRE(cv_machine_load_flat_cartridge(
+                    machine, (cv_byte_span){blank, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
+                "could not load old-state guest");
+        seed_text_scene(machine);
+        machine->vdp.registers[1] = cases[index].r1;
+        REQUIRE(advance_exact(machine, UINT64_C(30000)), "could not advance mid-field");
+        machine->vdp.mode_latched = cases[index].latched;
+        machine->vdp.field_supported = false;
+        REQUIRE(cv_machine_get_state_size(machine, &size) == CV_STATUS_OK,
+                "could not size the old state");
+        state = (uint8_t *)malloc(size);
+        REQUIRE(state != NULL &&
+                    cv_machine_save_state(machine, state, size, &written) == CV_STATUS_OK &&
+                    written == size,
+                "could not save the old state");
+
+        for (load = 0; load < 2; ++load) {
+            REQUIRE(make_machine(&loaded), "could not create the loading machine");
+            REQUIRE(cv_machine_load_flat_cartridge(
+                        loaded, (cv_byte_span){blank, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK &&
+                        cv_machine_load_state(loaded, state, size) == CV_STATUS_OK,
+                    "the old state did not load");
+            REQUIRE(advance_exact(loaded, UINT64_C(29736)) &&
+                        cv_machine_get_video_status(loaded, &status) == CV_STATUS_OK &&
+                        status.supported == 0 &&
+                        status.refusal_reason == CV_VIDEO_REFUSAL_NONE &&
+                        status.latched_mode == cases[index].mode,
+                    "the loaded field was not refused once with reason NONE");
+            REQUIRE(advance_exact(loaded, UINT64_C(59736)) &&
+                        cv_machine_get_video_status(loaded, &status) == CV_STATUS_OK &&
+                        status.supported == 1 && status.latched_mode == cases[index].mode &&
+                        cv_machine_copy_video_frame(loaded, load == 0 ? first : second,
+                                                    CV_VIDEO_PIXEL_BYTES, &info) == CV_STATUS_OK,
+                    "the field after the refused one did not publish");
+            cv_machine_destroy(loaded);
+            loaded = NULL;
+        }
+        REQUIRE(memcmp(first, second, sizeof(first)) == 0,
+                "loading the same state twice gave different continuations");
+        free(state);
+        state = NULL;
+        cv_machine_destroy(machine);
+        machine = NULL;
+    }
+
+cleanup:
+    if (!result) fprintf(stderr, "Old-state continuation case: %s\n", label);
+    free(state);
+    free(blank);
+    cv_machine_destroy(loaded);
+    cv_machine_destroy(machine);
+    return result;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) {
         fprintf(stderr, "VDP contract failure: expected video fixture path\n");
@@ -2881,8 +3403,7 @@ int main(int argc, char **argv) {
     if (!test_graphics_i_edges_and_backdrop()) return EXIT_FAILURE;
     if (!test_16k_selector_supported()) return EXIT_FAILURE;
     if (!test_graphics_ii_block_boundaries()) return EXIT_FAILURE;
-    if (!test_unsupported_field_taint(TEST_TAINT_TEXT)) return EXIT_FAILURE;
-    if (!test_unsupported_field_taint(TEST_TAINT_MULTICOLOR)) return EXIT_FAILURE;
+    if (!test_unsupported_field_taint(TEST_TAINT_ILLEGAL)) return EXIT_FAILURE;
     if (!test_unsupported_field_taint(TEST_TAINT_EXTERNAL_VIDEO)) return EXIT_FAILURE;
     if (!test_sat_present_graphics_i_publishes()) return EXIT_FAILURE;
     if (!test_sprite_single_8x8()) return EXIT_FAILURE;
@@ -2916,6 +3437,13 @@ int main(int argc, char **argv) {
     if (!test_graphics_ii_zeroed()) return EXIT_FAILURE;
     if (!test_graphics_ii_sprite_composite()) return EXIT_FAILURE;
     puts("EVIDENCE vdp.graphics_ii:passed");
+    if (!test_text_mode_pixels()) return EXIT_FAILURE;
+    if (!test_text_mode_sprites_and_status()) return EXIT_FAILURE;
+    if (!test_multicolor_pixels()) return EXIT_FAILURE;
+    if (!test_multicolor_sprite_status()) return EXIT_FAILURE;
+    if (!test_text_switch_between_lines()) return EXIT_FAILURE;
+    if (!test_two_write_mode_transition()) return EXIT_FAILURE;
+    if (!test_refused_mode_state_continuation()) return EXIT_FAILURE;
     if (!test_refused_configurations()) return EXIT_FAILURE;
     if (!test_display_off_precedence()) return EXIT_FAILURE;
     if (!test_refused_status_coherence()) return EXIT_FAILURE;

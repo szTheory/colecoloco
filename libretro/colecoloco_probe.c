@@ -332,7 +332,7 @@ static void print_result(const probe_result *result, int json, int timing) {
     }
 }
 
-/* Self-test used by the CTest probe.contract: run the synthetic Text refusal
+/* Self-test used by the CTest probe.contract: run the synthetic external-video refusal
  * and the supported BIOS-like model against the generated fixture directory. */
 static int run_contract(const char *directory) {
     char bios_path[4096];
@@ -341,18 +341,18 @@ static int run_contract(const char *directory) {
     int failures = 0;
 
     if (!join_path(directory, "bios-like-cart.bin", cart_path, sizeof(cart_path)) ||
-        !join_path(directory, "bios-like-text-firmware.bin", bios_path, sizeof(bios_path))) {
+        !join_path(directory, "bios-like-refused-firmware.bin", bios_path, sizeof(bios_path))) {
         fprintf(stderr, "probe contract: fixture path exceeds the fixed bound\n");
         return 2;
     }
     if (probe_run(bios_path, cart_path, (unsigned)CONTRACT_FRAMES, 0, &result) != 0) {
-        fprintf(stderr, "probe contract: the Text refusal case could not run\n");
+        fprintf(stderr, "probe contract: the external-video refusal case could not run\n");
         return 2;
     }
-    if (!result.refused || result.mode != CV_VIDEO_MODE_TEXT ||
-        result.reason != CV_VIDEO_REFUSAL_TEXT || result.frame != 1 ||
+    if (!result.refused || result.mode != CV_VIDEO_MODE_GRAPHICS_I ||
+        result.reason != CV_VIDEO_REFUSAL_EXTERNAL_VIDEO || result.frame != 1 ||
         result.tick != (uint64_t)FIELD_TICKS) {
-        fprintf(stderr, "probe contract: the Text refusal case did not refuse as Text\n");
+        fprintf(stderr, "probe contract: the external-video refusal case did not refuse as ExternalVideo\n");
         ++failures;
     } else {
         print_result(&result, 0, 0);

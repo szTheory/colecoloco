@@ -1,4 +1,4 @@
-# Native API: qualified 0.4.0 subset
+# Native API: qualified 0.5.0 subset
 
 ColecoLoco exports a small C11 library and the CMake target
 `ColecoLoco::core`. Include `<colecoloco.h>`. The binary interface is
@@ -8,10 +8,10 @@ The vendored Z80 core retains its zlib/libpng notice (see the
 `NOTICE.z80` file installed with this package, `third_party/NOTICE.z80` in the
 source tree).
 
-The library software version is `0.4.0`, also given by `CV_VERSION_STRING` and
+The library software version is `0.5.0`, also given by `CV_VERSION_STRING` and
 `CV_VERSION_MAJOR`, `CV_VERSION_MINOR` and `CV_VERSION_PATCH`. It is separate
 from planning milestone labels. Package discovery accepts unversioned or
-exact `0.4.0` requests, so a host pinned to exact 0.3.0 must change its
+exact `0.5.0` requests, so a host pinned to exact 0.4.0 must change its
 request. Callers should rebuild against the exact package version they use;
 this policy does not promise ABI stability.
 
@@ -60,7 +60,7 @@ that installed the diagnostics:
 cmake_minimum_required(VERSION 3.21)
 project(host LANGUAGES C)
 
-find_package(ColecoLoco 0.4.0 EXACT CONFIG REQUIRED)
+find_package(ColecoLoco 0.5.0 EXACT CONFIG REQUIRED)
 add_executable(host main.c)
 target_link_libraries(host PRIVATE ColecoLoco::core)
 message(STATUS "Diagnostic data: ${ColecoLoco_DIAGNOSTIC_DIR}")
@@ -87,8 +87,8 @@ cmake -S host -B host-build -DCMAKE_PREFIX_PATH="$PWD/stage-moved"
 cmake --build host-build
 ```
 
-Unversioned discovery and exact `0.4.0` discovery are supported. Exact
-`0.4.0` is the only supported versioned request until a compatibility policy
+Unversioned discovery and exact `0.5.0` discovery are supported. Exact
+`0.5.0` is the only supported versioned request until a compatibility policy
 is chosen; an older and a newer versioned request are refused. The installed
 CMake config exports `ColecoLoco_DIAGNOSTIC_DIR`,
 resolved relative to the current package prefix; use this variable instead of
@@ -214,7 +214,7 @@ The header states the base NTSC values so that a host does not copy numbers:
 | `CV_NTSC_FIELD_TICKS` | `59736` | T-states in one field |
 | `CV_NTSC_MAX_FIELD_AUDIO_SAMPLES` | `802` | Most samples from an advance of one field (801 or 802) |
 | `CV_STATE_SCHEMA_VERSION` | `1` | Schema written by `cv_machine_save_state` |
-| `CV_BEHAVIOR_REVISION` | `1` | Rises when guest-visible output for the same content and inputs changes |
+| `CV_BEHAVIOR_REVISION` | `2` | Rises when guest-visible output for the same content and inputs changes |
 
 `CV_AUDIO_MAX_SAMPLES_PER_ADVANCE` (13410) remains the buffer bound for any
 accepted advance.
@@ -234,6 +234,8 @@ accepted advance.
 | `CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE` | `256` |
 | `CV_CAP_SAVE_STATE` | `512` |
 | `CV_CAP_RAM_WRITE` | `1024` |
+| `CV_CAP_VIDEO_TEXT` | `2048` |
+| `CV_CAP_VIDEO_MULTICOLOR` | `4096` |
 
 Consumers should test required known bits and tolerate unknown future bits.
 The input capability qualifies the logical snapshot and CPU-visible port
@@ -390,17 +392,19 @@ caller output byte-identical; a NULL machine or output returns
 | Field | Meaning |
 | --- | --- |
 | `uint32_t supported` | `1` for a published field, `0` for a refused field. |
-| `uint32_t latched_mode` | Latest completed field's first unsupported latched mode, or its last active line's mode when supported. |
-| `uint32_t refusal_reason` | `CV_VIDEO_REFUSAL_NONE` for a supported field; otherwise the first refusal cause. |
+| `uint32_t latched_mode` | Latest completed field's first unsupported latched mode, or its last active line's mode when supported. A field already refused in a loaded state, with no further cause after the load, also reports its last active line's mode, which may be a supported mode. |
+| `uint32_t refusal_reason` | `CV_VIDEO_REFUSAL_NONE` for a supported field; otherwise the first refusal cause. It is also `NONE` for a field already refused in a loaded state, with no further cause after the load. Test `supported`, not the reason. |
 | `uint64_t frame_number` | Completed-field counter, starting at `1`. |
 | `uint64_t completed_at_tick` | Exact guest tick of completion (59736 for frame 1, 119472 for frame 2). |
 
 The public enums are `cv_video_mode` (`GRAPHICS_I=0`, `GRAPHICS_II=1`,
 `MULTICOLOR=2`, `TEXT=3`, `ILLEGAL=4`) and `cv_video_refusal` (`NONE=0`,
-`TEXT=1`, `MULTICOLOR=2`, `EXTERNAL_VIDEO=3`, `ILLEGAL_MODE=4`). Refusal
-precedence is mode first, then external video: a Text, Multicolor or Illegal
-mode reports that mode and its matching reason even when R0 bit 0 is also set;
-a Graphics I/II field reports `EXTERNAL_VIDEO` only for R0 bit 0. The refusal
+`TEXT=1`, `MULTICOLOR=2`, `EXTERNAL_VIDEO=3`, `ILLEGAL_MODE=4`). `TEXT` and
+`MULTICOLOR` are reserved refusal values: they keep their numbers and are no
+longer reported. Refusal precedence is illegal mode first, then external video:
+an Illegal mode reports `ILLEGAL_MODE` even when R0 bit 0 is also set; a
+Graphics I, Graphics II, Text or Multicolor field with R0 bit 0 set reports
+`EXTERNAL_VIDEO` with that mode. The refusal
 cause is captured once at the first active-line latch or per-pixel external
 video observation and published when the field completes.
 
@@ -476,9 +480,15 @@ Loading decodes into scratch storage held in the machine. It allocates nothing
 at load time and needs little stack, which is checked on a thread with a 64 KiB
 stack where the host can create one. That storage makes each machine about 139 KiB larger.
 
-Schema 1 is unchanged, so a state saved by version 0.3.0 loads. This is checked
-for original fixtures only and is not a promise of identical continuation across
-future versions.
+Schema 1 is unchanged, so a state saved by version 0.3.0 or 0.4.0 loads. States
+saved by builds of both were loaded once, with original fixtures;
+no automated test in this repository loads a state saved by an older version.
+This is not a promise of identical continuation across future versions. Those
+versions refused Text and Multicolor, so a state saved by version 0.3.0 or
+0.4.0 part way through a Text or Multicolor field refuses that one field
+(`supported` is `0`, reason `NONE`) and then publishes. A state saved exactly
+on a field boundary carries no refused field. The repository tests check that
+continuation with states built through test seams, using original fixtures.
 
 Saving immediately after a load differs from the loaded bytes only in the two
 output-availability fields that a load clears and in the CRC-32. Loading and
@@ -546,9 +556,10 @@ replays; the core makes no netplay or runahead determinism claim.
 
 ## Declared video subset and timing model
 
-Supported output is Graphics I or Graphics II. Graphics I is selected with all
-mode bits clear and external video disabled; Graphics II requires R0 bit 1 set
-with R1 bits 3 and 4 clear, and both require external video disabled. R1 bit 7
+Supported output is Graphics I, Graphics II, Text or Multicolor, all with
+external video disabled. Graphics I is selected with all mode bits clear,
+Graphics II with only R0 bit 1 set, Multicolor with only R1 bit 3 set and Text
+with only R1 bit 4 set. R1 bit 7
 is the 4/16K VRAM selector and is accepted; the core models 16 KiB VRAM, so a
 4 KiB guest that relies on 12-bit address wrap is not qualified. Graphics II
 renders 32 × 24 cells of 8 × 8 pixels: the name table is
@@ -561,7 +572,22 @@ early clock, Y+1 placement where `$00–$DF` is a normal screen coordinate and
 `$E0–$FF` is a negative top bleed-in, and raw X placement; only `$D0` terminates the scan and
 `$C0` hides only its own sprite; the four lowest-index sprites draw on a line and
 the lowest index wins overlaps. Graphics II composites the same sprites with the
-same priority and transparency. The status byte exposes fifth-sprite 5S/FS and
+same priority and transparency.
+
+Text renders 40 × 24 cells of 6 × 8 pixels, with a 6 pixel left and a 10 pixel
+right backdrop border. The name table is at R2 low four bits × `$400`, 40 names
+per row, and the pattern table at R4 low three bits × `$800`. Pattern bits 7 to
+2 are the six pixels; R7 high nibble colors set bits and R7 low nibble clear
+bits. Text draws no sprites and sets no new 5S or C, while latched status bits,
+F and NMI behave as in the other modes.
+
+Multicolor renders 64 × 48 blocks of 4 × 4 pixels. Each name (R2 low four bits
+× `$400`, 32 per row) selects a pattern at R4 low three bits × `$800`; its byte
+`(y / 4) % 8` colors two blocks, the high nibble on the left. R3 is not used.
+Sprites, fifth-sprite status and collision behave as in Graphics I. Text and
+Multicolor follow TI documentation and are not measured on hardware.
+
+The status byte exposes fifth-sprite 5S/FS and
 pattern-bit collision C, and a non-zero sprite color composites over the live
 background. A display-off field publishes the backdrop only when its
 configuration is supported. A source
@@ -587,10 +613,11 @@ new NMI edge on every tick. The installed original guest reads status in its
 `$0066` handler and increments RAM, proving the VDP-to-CPU path for this
 declared model.
 
-The returned field is qualified only for the Graphics I and Graphics II display
-rules above. Text (R1 bit 4), Multicolor (R1 bit 3), external video (R0 bit 0)
-and mixed or illegal mode bits are refused with
-`CV_STATUS_VIDEO_UNSUPPORTED`. Refusal is evaluated at each active line's start
+The returned field is qualified only for the four display rules above. External
+video (R0 bit 0) and mixed or illegal mode bits are refused with
+`CV_STATUS_VIDEO_UNSUPPORTED`. A change between modes that takes two register
+writes can pass through a mixed setting: a line starting between the two mode
+writes refuses the field. Refusal is evaluated at each active line's start
 for mode bits, while external video (R0 bit 0) is additionally re-checked at
 every active pixel; a mode-bit write after the final active line's latch does
 not taint the field. The R1 bit 7 4/16K selector is accepted. RGB conversion

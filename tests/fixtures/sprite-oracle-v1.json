@@ -10587,7 +10587,7 @@
   "oracle": "tools/vdp_oracle.py",
   "schema": 1,
   "source_citation": "TI TMS9918A/TMS9928A/TMS9929A Video Display Processors Data Manual, November 1982: sprite attribute table layout, signed Y offset, X and early-clock placement, 8x8/16x16 and magnification geometry, $D0 termination and per-pixel sprite priority over Graphics I.",
-  "source_sha256": "336f99faac1e8cfa68d4c1f3ce4a154dc0300d9fc1efd8586d518898ff8e1ae7",
+  "source_sha256": "562f147861d858ed5a254609c51d504e7a0770eea6eed84877421b0657be0c3f",
   "status_facts": {
     "collision_line": 0,
     "collision_visible_area_control_line": 0,

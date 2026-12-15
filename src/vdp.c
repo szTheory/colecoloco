@@ -8,7 +8,10 @@ enum {
     CV_VDP_MASTER_TICKS_PER_PIXEL = 2,
     CV_VDP_ACTIVE_LINES = CV_VIDEO_HEIGHT,
     CV_VDP_ACTIVE_DOTS = CV_VIDEO_WIDTH,
-    CV_VDP_ACTIVE_END_LINE = CV_VIDEO_HEIGHT
+    CV_VDP_ACTIVE_END_LINE = CV_VIDEO_HEIGHT,
+    CV_VDP_TEXT_LEFT = 6,
+    CV_VDP_TEXT_CELL_WIDTH = 6,
+    CV_VDP_TEXT_END = CV_VDP_TEXT_LEFT + 40 * CV_VDP_TEXT_CELL_WIDTH
 };
 
 static uint16_t cv_vdp_wrap_address(uint16_t address) {
@@ -46,38 +49,33 @@ static cv_vdp_mode cv_vdp_decode_mode(const uint8_t registers[8]) {
     return CV_VDP_MODE_ILLEGAL;
 }
 
-/* Graphics I and Graphics II are the supported display modes. Text, Multicolor
-   and external video are refused; the predicate is evaluated before the
+/* Graphics I, Graphics II, Text and Multicolor are the supported display modes.
+   Mixed mode bits and external video are refused; the predicate is evaluated before the
    display-blank return so an unsupported configuration is refused even with
    display blank, while a supported display-off field publishes the backdrop.
    R1 bit 7 is the 4/16K VRAM selector, not a refusal: the stock BIOS sets it
    to 1 for the ColecoVision's 16 KiB VRAM, and the core always models 16 KiB.
    A 4 KiB guest that relies on 12-bit address wrap is not qualified. */
 static bool cv_vdp_config_supported(const cv_vdp_state *vdp) {
-    return (vdp->mode_latched == CV_VDP_MODE_GRAPHICS_I ||
-            vdp->mode_latched == CV_VDP_MODE_GRAPHICS_II) &&
+    return vdp->mode_latched != CV_VDP_MODE_ILLEGAL &&
            (vdp->registers[0] & UINT8_C(0x01)) == 0;
 }
 
-/* Record only the first unsupported cause in a field. Mode identity takes
-   precedence over external video, so a Text field with R0 bit 0 set reports
-   Text; a Graphics I/II field with external video reports ExternalVideo. */
+/* Record only the first unsupported cause in a field. An illegal mode takes
+   precedence over external video; any supported mode with R0 bit 0 set reports
+   ExternalVideo. */
 static void cv_vdp_note_refusal(cv_vdp_state *vdp, cv_vdp_mode mode) {
     if (vdp->field_refused) return;
     vdp->field_refused = true;
     vdp->field_refused_mode = mode;
     switch (mode) {
-        case CV_VDP_MODE_TEXT:
-            vdp->field_refused_reason = CV_VIDEO_REFUSAL_TEXT;
-            break;
-        case CV_VDP_MODE_MULTICOLOR:
-            vdp->field_refused_reason = CV_VIDEO_REFUSAL_MULTICOLOR;
-            break;
         case CV_VDP_MODE_ILLEGAL:
             vdp->field_refused_reason = CV_VIDEO_REFUSAL_ILLEGAL_MODE;
             break;
         case CV_VDP_MODE_GRAPHICS_I:
         case CV_VDP_MODE_GRAPHICS_II:
+        case CV_VDP_MODE_TEXT:
+        case CV_VDP_MODE_MULTICOLOR:
         default:
             vdp->field_refused_reason = CV_VIDEO_REFUSAL_EXTERNAL_VIDEO;
             break;
@@ -166,6 +164,8 @@ static void cv_vdp_begin_line(cv_machine *machine, uint16_t line) {
     }
 
     if ((vdp->registers[1] & UINT8_C(0x40)) == 0) return;
+    /* Text has no sprites: no prepass, and no new 5S or C. */
+    if (vdp->mode_latched == CV_VDP_MODE_TEXT) return;
 
     vdp->sprite_line_valid = true;
     vdp->sprite_line_number = line;
@@ -267,6 +267,51 @@ static uint8_t cv_vdp_sample_graphics_ii(const cv_vdp_state *vdp,
     return color;
 }
 
+/* Text: 40 cells of 6x8 between a 6 pixel left and a 10 pixel right border.
+   Pattern bits 7..2 are the six pixels; R7 high colors set bits and R7 low
+   colors clear bits. The caller passes only x inside the cell area. */
+static uint8_t cv_vdp_sample_text(const cv_vdp_state *vdp,
+                                  uint16_t x, uint16_t y) {
+    const uint16_t name_base = (uint16_t)(
+        ((uint16_t)(vdp->registers[2] & UINT8_C(0x0F)) << 10) & UINT16_C(0x3FFF));
+    const uint16_t pattern_base = (uint16_t)(
+        ((uint16_t)(vdp->registers[4] & UINT8_C(0x07)) << 11) & UINT16_C(0x3FFF));
+    const uint16_t cell_x = (uint16_t)(x - CV_VDP_TEXT_LEFT);
+    const uint16_t name_offset = (uint16_t)(
+        (y >> 3) * 40u + cell_x / CV_VDP_TEXT_CELL_WIDTH);
+    const uint8_t name = vdp->vram[cv_vdp_wrap_address(
+        (uint16_t)(name_base + name_offset))];
+    const uint8_t pattern_row = vdp->vram[cv_vdp_wrap_address(
+        (uint16_t)(pattern_base + (uint16_t)name * 8u + (y & 7u)))];
+    const uint8_t bit = (uint8_t)(UINT8_C(0x80) >> (cell_x % CV_VDP_TEXT_CELL_WIDTH));
+    uint8_t color = (pattern_row & bit) != 0
+                        ? (uint8_t)(vdp->registers[7] >> 4)
+                        : (uint8_t)(vdp->registers[7] & UINT8_C(0x0F));
+
+    if (color == 0) color = cv_vdp_backdrop(vdp);
+    return color;
+}
+
+/* Multicolor: 4x4 blocks. Each name selects a pattern whose byte (y / 4) % 8
+   colors two blocks, the high nibble on the left. R3 is not used. */
+static uint8_t cv_vdp_sample_multicolor(const cv_vdp_state *vdp,
+                                        uint16_t x, uint16_t y) {
+    const uint16_t name_base = (uint16_t)(
+        ((uint16_t)(vdp->registers[2] & UINT8_C(0x0F)) << 10) & UINT16_C(0x3FFF));
+    const uint16_t pattern_base = (uint16_t)(
+        ((uint16_t)(vdp->registers[4] & UINT8_C(0x07)) << 11) & UINT16_C(0x3FFF));
+    const uint8_t name = vdp->vram[cv_vdp_wrap_address(
+        (uint16_t)(name_base + (y >> 3) * 32u + (x >> 3)))];
+    const uint8_t color_byte = vdp->vram[cv_vdp_wrap_address(
+        (uint16_t)(pattern_base + (uint16_t)name * 8u + ((y >> 2) & 7u)))];
+    uint8_t color = (x & 4u) != 0
+                        ? (uint8_t)(color_byte & UINT8_C(0x0F))
+                        : (uint8_t)(color_byte >> 4);
+
+    if (color == 0) color = cv_vdp_backdrop(vdp);
+    return color;
+}
+
 static void cv_vdp_sample_pixel(cv_machine *machine) {
     cv_vdp_state *vdp = &machine->vdp;
     const uint16_t x = vdp->raster_dot;
@@ -311,6 +356,13 @@ static void cv_vdp_sample_pixel(cv_machine *machine) {
         } else if (vdp->mode_latched == CV_VDP_MODE_GRAPHICS_II) {
             CV_VDP_COUNT(vdp, background_samples, 1);
             color = cv_vdp_sample_graphics_ii(vdp, x, y);
+        } else if (vdp->mode_latched == CV_VDP_MODE_MULTICOLOR) {
+            CV_VDP_COUNT(vdp, background_samples, 1);
+            color = cv_vdp_sample_multicolor(vdp, x, y);
+        } else if (vdp->mode_latched == CV_VDP_MODE_TEXT &&
+                   x >= CV_VDP_TEXT_LEFT && x < CV_VDP_TEXT_END) {
+            CV_VDP_COUNT(vdp, background_samples, 1);
+            color = cv_vdp_sample_text(vdp, x, y);
         }
     }
 

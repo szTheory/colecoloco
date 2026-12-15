@@ -608,13 +608,13 @@ static void run_save_restore(host_session *host, const char *directory) {
 }
 
 /* field is the machine field this step must complete, counted by the caller. */
-static void require_refused_text(host_session *host, uint32_t word, uint32_t field) {
+static void require_refused_video(host_session *host, uint32_t word, uint32_t field) {
     cv_video_status_info status;
 
-    if (session_step(host, word)) fail("refused: Text mode was not refused");
+    if (session_step(host, word)) fail("refused: external video was not refused");
     require_ok(cv_machine_get_video_status(host->machine, &status), "refused: video status");
-    if (status.refusal_reason != CV_VIDEO_REFUSAL_TEXT) {
-        fail("refused: Text mode was not reported");
+    if (status.refusal_reason != CV_VIDEO_REFUSAL_EXTERNAL_VIDEO) {
+        fail("refused: external video was not reported");
     }
     if (status.frame_number != field) fail("refused: session did not continue");
 }
@@ -635,7 +635,7 @@ static void require_refused_playing(host_session *host, uint32_t word, uint32_t 
     uint32_t i;
 
     memset(host->audio, 0, sizeof(host->audio));
-    require_refused_text(host, word, field);
+    require_refused_video(host, word, field);
     require_held_frame(host, held);
     for (i = 0; i < 801; ++i) {
         if (host->audio[i] == 4096) {
@@ -647,15 +647,15 @@ static void require_refused_playing(host_session *host, uint32_t word, uint32_t 
     if (high == 0 || low == 0 || high + low != 801) fail("refused: audio did not continue");
 }
 
-/* A guest that is in Text mode from its first field: nothing good was ever
+/* A guest that selects external video from its first field: nothing good was ever
    drawn, so the presented image stays black. */
 static void run_refused_from_start(host_session *host, const char *directory) {
     static const uint8_t black[sizeof(session.presented)];
     unsigned int step;
 
-    session_load(host, directory, "firmware.bin", "adapter-text.bin");
+    session_load(host, directory, "firmware.bin", "adapter-refused.bin");
     for (step = 0; step < 3; ++step) {
-        require_refused_text(host, 0, step + 1);
+        require_refused_video(host, 0, step + 1);
         require_held_frame(host, black);
     }
 }
@@ -668,9 +668,9 @@ static void run_refused_and_back(host_session *host, const char *directory) {
     uint8_t handler[14] = {
         0xF5,       /* PUSH AF */
         0xDB, 0xA1, /* IN A,($A1): acknowledge the field interrupt */
-        0x3E, 0x70, /* LD A,$70: display, interrupt and Text mode */
+        0x3E, 0x01, /* LD A,$01: external video on */
         0xD3, 0xA1, /* OUT ($A1),A */
-        0x3E, 0x81, /* LD A,$81: write register 1 */
+        0x3E, 0x80, /* LD A,$80: write register 0 */
         0xD3, 0xA1, /* OUT ($A1),A */
         0xF1,       /* POP AF */
         0xED, 0x45  /* RETN */
@@ -704,7 +704,7 @@ static void run_refused_and_back(host_session *host, const char *directory) {
                      pressed ? 0x36 : 0x7F, "refused: input did not continue");
     }
 
-    handler[4] = 0x60; /* The same handler, now leaving Graphics I selected. */
+    handler[4] = 0x00; /* The same handler, now switching external video off. */
     memcpy(ram.data, handler, sizeof(handler));
     require_refused_playing(host, 0, 8, held);
 

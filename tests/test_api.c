@@ -472,6 +472,9 @@ static int test_identities_and_independent_fresh_ram(const char *fixture) {
         CV_CAP_VIDEO_SPRITES | CV_CAP_VIDEO_COLLISION_STATUS |
         CV_CAP_VIDEO_GRAPHICS_II | CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE |
         CV_CAP_SAVE_STATE;
+    const cv_capability_mask appended_capabilities =
+        CV_CAP_RAM_WRITE | CV_CAP_VIDEO_TEXT | CV_CAP_VIDEO_MULTICOLOR;
+    cv_capability_mask without_cartridge = 0;
     const uint32_t expected_devices = CV_DEVICE_Z80A | CV_DEVICE_BASE_RAM | CV_DEVICE_VDP |
                                       CV_DEVICE_PSG | CV_DEVICE_CONTROLLER_PORT_1 |
                                       CV_DEVICE_CONTROLLER_PORT_2;
@@ -502,12 +505,19 @@ static int test_identities_and_independent_fresh_ram(const char *fixture) {
             "profile query must identify only the selected model and its physical inventory");
     REQUIRE(cv_machine_get_capabilities(left, &capabilities) == CV_STATUS_OK &&
                 (capabilities & prior_capabilities) == prior_capabilities &&
-                (capabilities & CV_CAP_RAM_WRITE) == CV_CAP_RAM_WRITE,
-            "capabilities must include the known contracts and the RAM-write span");
-    REQUIRE((capabilities & ~CV_CAP_RAM_WRITE) == prior_capabilities,
-            "advertising RAM write must not change the prior capability bits");
+                (capabilities & appended_capabilities) == appended_capabilities,
+            "capabilities must include the known contracts and every appended bit");
+    REQUIRE((capabilities & ~appended_capabilities) == prior_capabilities,
+            "appended capabilities must not change the prior capability bits");
+    REQUIRE(CV_CAP_VIDEO_TEXT == UINT64_C(2048) && CV_CAP_VIDEO_MULTICOLOR == UINT64_C(4096),
+            "Text and Multicolor capabilities must be bits 11 and 12");
+    REQUIRE(CV_BEHAVIOR_REVISION == 2, "behavior revision must be 2");
+    without_cartridge = capabilities;
     REQUIRE(load_fixture(left, fixture) && run_to_marker(left),
             "left guest failed to run independently");
+    REQUIRE(cv_machine_get_capabilities(left, &capabilities) == CV_STATUS_OK &&
+                capabilities == without_cartridge,
+            "a loaded cartridge must not change the capability mask");
     REQUIRE(cv_machine_get_memory_span(left, CV_MEMORY_SYSTEM_RAM, &again) == CV_STATUS_OK &&
                 again.data == span.data,
             "advance, load and run must not move the borrowed RAM span");
@@ -715,22 +725,27 @@ static int test_video_status_query(const char *fixture) {
     api_write_vdp_register(machine, 1, UINT8_C(0x50)); /* Text plus display on. */
     API_CHECK(run_ticks(machine, 59735), "Text field did not complete");
     API_CHECK(cv_machine_get_video_status(machine, &info) == CV_STATUS_OK &&
-                  info.supported == 0 &&
+                  info.supported == 1 &&
                   info.latched_mode == CV_VIDEO_MODE_TEXT &&
-                  info.refusal_reason == CV_VIDEO_REFUSAL_TEXT &&
+                  info.refusal_reason == CV_VIDEO_REFUSAL_NONE &&
                   info.frame_number == 2 && info.completed_at_tick == 119472,
-              "Text refusal status is wrong");
+              "Text field status is wrong");
     API_CHECK(cv_machine_copy_video_frame(machine, pixels, sizeof(pixels), &frame) ==
-                  CV_STATUS_VIDEO_UNSUPPORTED,
-              "Text field must be refused by the frame copy");
+                  CV_STATUS_OK &&
+                  frame.frame_number == 2,
+              "Text field must publish a frame");
 
     api_write_vdp_register(machine, 1, UINT8_C(0x48)); /* Multicolor plus display on. */
     API_CHECK(run_ticks(machine, 59736), "Multicolor field did not complete");
     API_CHECK(cv_machine_get_video_status(machine, &info) == CV_STATUS_OK &&
-                  info.supported == 0 &&
+                  info.supported == 1 &&
                   info.latched_mode == CV_VIDEO_MODE_MULTICOLOR &&
-                  info.refusal_reason == CV_VIDEO_REFUSAL_MULTICOLOR,
-              "Multicolor refusal status is wrong");
+                  info.refusal_reason == CV_VIDEO_REFUSAL_NONE,
+              "Multicolor field status is wrong");
+    API_CHECK(cv_machine_copy_video_frame(machine, pixels, sizeof(pixels), &frame) ==
+                  CV_STATUS_OK &&
+                  frame.frame_number == info.frame_number,
+              "Multicolor field must publish a frame");
 
     api_write_vdp_register(machine, 1, UINT8_C(0x00)); /* Graphics I, display off. */
     api_write_vdp_register(machine, 0, UINT8_C(0x01)); /* External video. */
@@ -756,8 +771,8 @@ static int test_video_status_query(const char *fixture) {
     API_CHECK(cv_machine_get_video_status(machine, &info) == CV_STATUS_OK &&
                   info.supported == 0 &&
                   info.latched_mode == CV_VIDEO_MODE_TEXT &&
-                  info.refusal_reason == CV_VIDEO_REFUSAL_TEXT,
-              "mixed Text and external video must report Text first");
+                  info.refusal_reason == CV_VIDEO_REFUSAL_EXTERNAL_VIDEO,
+              "Text plus external video must report external video");
     API_CHECK(cv_machine_get_video_status(machine, &second) == CV_STATUS_OK &&
                   memcmp(&info, &second, sizeof(info)) == 0,
               "consecutive refusal queries disagree");

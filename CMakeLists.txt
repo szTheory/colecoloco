@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(ColecoLoco VERSION 0.4.0 LANGUAGES C)
+project(ColecoLoco VERSION 0.5.0 LANGUAGES C)
 
 # Tests, tools, install rules and packaging belong to a top-level build only. A
 # parent that adds this directory gets the library and nothing else.
@@ -63,7 +63,7 @@ if(COLECOLOCO_DIAGNOSTICS)
     set(COLECO_VIDEO_GRAPHICS_II_BIN "${COLECO_FIXTURE_DIR}/video-graphics-ii.bin")
     set(COLECO_INPUT_BIN "${COLECO_FIXTURE_DIR}/input.bin")
     set(COLECO_ADAPTER_INPUT_BIN "${COLECO_FIXTURE_DIR}/adapter-input.bin")
-    set(COLECO_ADAPTER_TEXT_BIN "${COLECO_FIXTURE_DIR}/adapter-text.bin")
+    set(COLECO_ADAPTER_REFUSED_BIN "${COLECO_FIXTURE_DIR}/adapter-refused.bin")
     set(COLECO_AV_BIN "${COLECO_FIXTURE_DIR}/av.bin")
     set(COLECO_GAME_BIN "${COLECO_FIXTURE_DIR}/gem-grid.bin")
     set(COLECO_GAME_COUNTER_WRAP_BIN "${COLECO_FIXTURE_DIR}/gem-grid-counter-wrap.bin")
@@ -77,7 +77,7 @@ if(COLECOLOCO_DIAGNOSTICS)
     set(COLECO_BOOT_LOOP_ENTRY_BIN "${COLECO_FIXTURE_DIR}/boot-loop-entry.bin")
     set(COLECO_BIOS_LIKE_FIRMWARE_BIN "${COLECO_FIXTURE_DIR}/bios-like-firmware.bin")
     set(COLECO_BIOS_LIKE_CART_BIN "${COLECO_FIXTURE_DIR}/bios-like-cart.bin")
-    set(COLECO_BIOS_LIKE_TEXT_FIRMWARE_BIN "${COLECO_FIXTURE_DIR}/bios-like-text-firmware.bin")
+    set(COLECO_BIOS_LIKE_REFUSED_FIRMWARE_BIN "${COLECO_FIXTURE_DIR}/bios-like-refused-firmware.bin")
     set(COLECO_BIOS_LIKE_BAD_HEADER_CART_BIN "${COLECO_FIXTURE_DIR}/bios-like-bad-header-cart.bin")
     set(COLECO_BIOS_LIKE_NO_NMI_FIRMWARE_BIN "${COLECO_FIXTURE_DIR}/bios-like-no-nmi-firmware.bin")
     set(COLECO_BIOS_LIKE_NO_NMI_CART_BIN "${COLECO_FIXTURE_DIR}/bios-like-no-nmi-cart.bin")
@@ -105,7 +105,7 @@ if(COLECOLOCO_DIAGNOSTICS)
                "${COLECO_VIDEO_BIN}" "${COLECO_VIDEO_SPRITES_BIN}"
                "${COLECO_VIDEO_GRAPHICS_II_BIN}"
                "${COLECO_INPUT_BIN}" "${COLECO_ADAPTER_INPUT_BIN}"
-               "${COLECO_ADAPTER_TEXT_BIN}"
+               "${COLECO_ADAPTER_REFUSED_BIN}"
                "${COLECO_AV_BIN}" "${COLECO_GAME_BIN}"
                "${COLECO_GAME_COUNTER_WRAP_BIN}"
                "${COLECO_FIRMWARE_BIN}" "${COLECO_FIRMWARE_ALT_BIN}"
@@ -113,7 +113,7 @@ if(COLECOLOCO_DIAGNOSTICS)
                "${COLECO_FIRMWARE_LOOP_BIN}" "${COLECO_BOOT_BAD_SIGNATURE_BIN}"
                "${COLECO_BOOT_BAD_POINTER_BIN}" "${COLECO_BOOT_LOOP_ENTRY_BIN}"
                "${COLECO_BIOS_LIKE_FIRMWARE_BIN}" "${COLECO_BIOS_LIKE_CART_BIN}"
-               "${COLECO_BIOS_LIKE_TEXT_FIRMWARE_BIN}"
+               "${COLECO_BIOS_LIKE_REFUSED_FIRMWARE_BIN}"
                "${COLECO_BIOS_LIKE_BAD_HEADER_CART_BIN}"
                "${COLECO_BIOS_LIKE_NO_NMI_FIRMWARE_BIN}"
                "${COLECO_BIOS_LIKE_NO_NMI_CART_BIN}"
@@ -137,7 +137,7 @@ if(COLECOLOCO_DIAGNOSTICS)
         "${COLECO_VIDEO_BIN}" "${COLECO_VIDEO_SPRITES_BIN}"
         "${COLECO_VIDEO_GRAPHICS_II_BIN}"
         "${COLECO_INPUT_BIN}" "${COLECO_ADAPTER_INPUT_BIN}"
-        "${COLECO_ADAPTER_TEXT_BIN}"
+        "${COLECO_ADAPTER_REFUSED_BIN}"
         "${COLECO_AV_BIN}"
         "${COLECO_GAME_BIN}"
         "${COLECO_GAME_COUNTER_WRAP_BIN}"
@@ -146,7 +146,7 @@ if(COLECOLOCO_DIAGNOSTICS)
         "${COLECO_FIRMWARE_LOOP_BIN}" "${COLECO_BOOT_BAD_SIGNATURE_BIN}"
         "${COLECO_BOOT_BAD_POINTER_BIN}" "${COLECO_BOOT_LOOP_ENTRY_BIN}"
         "${COLECO_BIOS_LIKE_FIRMWARE_BIN}" "${COLECO_BIOS_LIKE_CART_BIN}"
-        "${COLECO_BIOS_LIKE_TEXT_FIRMWARE_BIN}"
+        "${COLECO_BIOS_LIKE_REFUSED_FIRMWARE_BIN}"
         "${COLECO_BIOS_LIKE_BAD_HEADER_CART_BIN}"
         "${COLECO_BIOS_LIKE_NO_NMI_FIRMWARE_BIN}"
         "${COLECO_BIOS_LIKE_NO_NMI_CART_BIN}"
@@ -252,7 +252,7 @@ if(COLECOLOCO_TOP_LEVEL)
             "${COLECO_VIDEO_GRAPHICS_II_BIN}"
             "${COLECO_INPUT_BIN}"
             "${COLECO_ADAPTER_INPUT_BIN}"
-            "${COLECO_ADAPTER_TEXT_BIN}"
+            "${COLECO_ADAPTER_REFUSED_BIN}"
             "${COLECO_AV_BIN}"
             "${COLECO_GAME_BIN}"
             "${COLECO_GAME_COUNTER_WRAP_BIN}"
@@ -266,7 +266,7 @@ if(COLECOLOCO_TOP_LEVEL)
             "${COLECO_BOOT_LOOP_ENTRY_BIN}"
             "${COLECO_BIOS_LIKE_FIRMWARE_BIN}"
             "${COLECO_BIOS_LIKE_CART_BIN}"
-            "${COLECO_BIOS_LIKE_TEXT_FIRMWARE_BIN}"
+            "${COLECO_BIOS_LIKE_REFUSED_FIRMWARE_BIN}"
             "${COLECO_BIOS_LIKE_BAD_HEADER_CART_BIN}"
             "${COLECO_BIOS_LIKE_NO_NMI_FIRMWARE_BIN}"
             "${COLECO_BIOS_LIKE_NO_NMI_CART_BIN}"

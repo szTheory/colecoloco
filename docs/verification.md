@@ -65,16 +65,17 @@ The evidence in this document supports exactly three tiers of claim.
 **What the synthetic/model and canonical evidence proves.** The machine is a
 deterministic, bounded C11 core: the same inputs and advance schedule reproduce
 the same outputs. It admits flat cartridges of exactly 8,192, 16,384, 24,576 or
-32,768 bytes, renders Graphics I, Graphics II and sprites, saves and restores
+32,768 bytes, renders Graphics I, Graphics II, Text, Multicolor and sprites, saves and restores
 state with deterministic rewind, exposes exactly the 1 KiB system-RAM map to a
 host, and works through both an installed and a relocated consumer package. The
 causal must-fail controls show the oracles can fail for their named reasons.
 
 **What it cannot prove.** The evidence cannot prove stock BIOS boot, retail
 cartridge behavior, physical controller behavior, hardware accuracy, analog
-audio, or broad ColecoVision compatibility. It does not exercise Text mode or
-Multicolor, which remain refused. It is model-derived digital evidence, not a
-recording or measurement from a physical console.
+audio, or broad ColecoVision compatibility. Text and Multicolor are checked
+against literals derived from TI documentation, with original test inputs only.
+It is model-derived digital evidence, not a recording or measurement from a
+physical console.
 
 **Over-claim boundary.** No result extends into a retail-compatibility claim, a
 netplay or runahead determinism claim, a mappers/SGM/ADAM/PAL claim, or a claim
@@ -101,7 +102,7 @@ registration order: `installed.tracer`, `api.contract`, `boot.contract`,
 | `package.relocated` | Same consumer after moving the install prefix |
 | `package.data_installed` | Six diagnostic consumers use admitted data from the installed prefix |
 | `package.data_relocated` | The six consumers repeat after the prefix moves and package data is rediscovered |
-| `package.version_exact` | Unversioned and exact 0.4.0 discovery succeeds; an older and a newer versioned request are refused |
+| `package.version_exact` | Unversioned and exact 0.5.0 discovery succeeds; an older and a newer versioned request are refused |
 | `package.provenance` | Installed source records, notices, build identity and data match checked expectations |
 | `control.package_integrity` | Each of 12 named package corruptions, including a boot image digest and boot consumer source, is refused before guest execution |
 | `package.archive_roundtrip` | The exact qualified prefix archive passes bounded preflight and byte/hash checks, six extracted refusal controls, and actual boot/game/A/V proof |
@@ -230,7 +231,7 @@ The limits of that proof:
 - Restore was tried at field boundaries, in one process.
 - Input and sound during a refused mode are checked only on the part whose guest
   reads both controllers and plays a tone. Its sound is checked for level and
-  both polarities, not for phase. The guest that is in Text mode from the start
+  both polarities, not for phase. The guest that selects external video from the start
   does neither.
 - The new frame after the mode returns is recognized by one pixel, three fields
   later. The proof does not say which field first shows it.
@@ -304,7 +305,8 @@ first differing case on failure.
 
 The work counters are `sat_scans`, `sprite_pattern_bytes`, `occupancy_tests`,
 `background_samples` and `composite_slots`; the total is their sum. The
-`vdp.work` CTest seeds the normal, display-off and terminator recipes directly
+`vdp.work` CTest seeds the normal, display-off, terminator, Text and Multicolor
+recipes directly
 from the frozen manifest and compares every counter and the total after exactly
 one field. The normal recipe has 32 SAT entries with no `$D0` terminator, so it
 reports 6,144 `sat_scans`, 32 `sprite_pattern_bytes`, 128 `occupancy_tests`,
@@ -317,6 +319,9 @@ occupancy tests enter the counted path while the five-counter schema and the
 recipe stay unchanged. Phase 11 corrected the `background_samples` definition
 text to name the latched mode's sampler (Graphics I or Graphics II) and
 re-emitted all four manifests; the numeric counters and totals did not change.
+Version 0.5.0 added two cases without changing the earlier ones: Text totals
+95,232 (no sprite work and 240 background samples per line) and Multicolor
+totals 104,608, the same as the normal Graphics I recipe.
 
 The `vdp.work_naive` CTest is the must-fail control. A test-only seam skips the
 per-line prepass and scans up to 32 SAT entries at every active display pixel.
@@ -391,8 +396,9 @@ bit-reproducible-build claim or permission to redistribute the archive.
 For the qualification re-run on 2026-12-14 (the 2026-11-10 environment
 observation was re-confirmed), the locally observed source/build
 environment was CMake 4.4.3, AppleClang 21.0.0.21000101, Unix Makefiles,
-Release, Darwin arm64 and Python 3.14.4. These are observations, not source
-minimums or qualification of another platform. The source floors for the library
+Release, Darwin arm64 and Python 3.14.4 (the interpreter CMake found; the
+`tools/check.py` runner itself ran under Python 3.15.2). These are observations,
+not source minimums or qualification of another platform. The source floors for the library
 alone (`BUILD_TESTING=OFF`) are CMake 3.21 and a C11 compiler. Tests, fixtures
 and diagnostics also need Python 3.10. An installed library consumer needs CMake
 and C only.
@@ -404,13 +410,14 @@ harness restriction is separate from the portable C11 core and CMake build floor
 ## Prepared manual workflow
 
 `.github/workflows/check.yml` has only the `workflow_dispatch` trigger and one
-`macos-26` arm64 job with a 10-minute limit and `contents: read`. It checks out using
+`macos-26` arm64 job with a 20-minute limit and `contents: read`. It checks out using
 the verified immutable `actions/checkout` v7.0.1 commit pin with credential
 persistence disabled, then runs exactly `python3 tools/check.py`. The workflow
 does not install project dependencies or add cache, upload, matrix or release
 steps. The pin and local lint are mitigations for the external action/hosted
-runner boundary; no hosted run has been observed. The checked-in workflow
-passes local `actionlint` 1.7.12. Run `actionlint` locally when changing the
+runner boundary; a hosted run has passed for the previous public preview, in
+about 8 minutes; none is recorded for this version before publication. The
+checked-in workflow passes local `actionlint` 1.7.12. Run `actionlint` locally when changing the
 workflow, and verify any action version update against its public release and
 commit before changing the immutable pin.
 
@@ -540,7 +547,7 @@ manifests are test-only, so they are not part of the installed payload.
 
 | Artifact | Size | SHA-256 |
 | --- | ---: | --- |
-| `fixtures/emit.py` | Source | `00710a0171ee30ccd939b242c9d043ce623fd99633e94e2254594ab78536c31c` |
+| `fixtures/emit.py` | Source | `8b65c2f07918c3c47737d53d97746553b7694611f698660ef4bd1f7b4181e77a` |
 | `shim.bin` | 8192 bytes | `b7ae87171c8c3170545301326e0ab2296ac1c9a3250fe1151038dd2c24f8753f` |
 | `cartridge.bin` | 32768 bytes | `eaae50dd35642fe2fec25bbdb09fb257608785a0241c672d505d485abb550cc8` |
 | `cartridge-8k.bin` | 8192 bytes | `6f49d6a11cf1441a5d8d4adb98dbde1e933999217590347b419ff4154aaacea1` |
@@ -551,10 +558,10 @@ manifests are test-only, so they are not part of the installed payload.
 | `video-graphics-ii.bin` | 32768 bytes | `43256b8fad25532efc7c68ea2c44c4fbbf49734e9fec9f4a63f0f081110b2f4c` |
 | `input.bin` | 32768 bytes | `04d59d643cdfec41d838a252d1979be3f2b9fcffa3e1e6f5f6ec490c62f80f9d` |
 | `adapter-input.bin` | 32768 bytes | `4fb3360b62f80bcb8b415c909d0c58055e754cd565dfa2efd69e5c96a192d2ef` |
-| `adapter-text.bin` | 32768 bytes | `66d2b289ea1e41994645a0a1d8e8969679245abfd3e058807b2004dbb10e0bd5` |
+| `adapter-refused.bin` | 32768 bytes | `4573eac22aea23aa011cd111b5987de922fc0c57be47861c7c53e57ac64ff79e` |
 | `bios-like-firmware.bin` | 8192 bytes | `15e186835650dd8bf8dd32b1fbee0e014a75fccfcc4714999a40e4488785db36` |
 | `bios-like-cart.bin` | 32768 bytes | `302654a88d331c477d73c9fbf7574f5bcb8ba0435862fe9afc4e4ca8a85da0b5` |
-| `bios-like-text-firmware.bin` | 8192 bytes | `8f5442f9724e573dcb11e30582aa78afc323114c6192fc4816a748987e56404b` |
+| `bios-like-refused-firmware.bin` | 8192 bytes | `3cfd68e2fef419585a955a9c2c8d4ff629add49f02e386135bc7a185b35c0b1a` |
 | `bios-like-bad-header-cart.bin` | 32768 bytes | `2feed56c85d6d5983f59ba05972db57f1716cf73ca9ebea7f8c13c11f734425a` |
 | `bios-like-no-nmi-firmware.bin` | 8192 bytes | `d97fc6d4a7347241af408d8700d630dc26f92744b9a0eafdbc9944058248371a` |
 | `bios-like-no-nmi-cart.bin` | 32768 bytes | `8fbccfc0e0759f51840adfa4dea638d1a13ccfbcac862eecf7172d2cf5b6cb28` |
@@ -612,10 +619,11 @@ validated `$55AA`/`$800A` normal-firmware header. It boots through
 route rather than a direct-entry shortcut. The four raw bytes and image layout
 are identical to `input.bin`; only the header and entry address differ.
 
-`adapter-text.bin` is a separate header-bearing 32 KiB guest. It sets R0=`$00`
-and R1=`$50` (Text plus display on) and halts, so the adapter's query-driven
-refusal diagnostic can be exercised without protected content. Its first
-completed field is refused at tick 59,736 with the Text mode and Text reason.
+`adapter-refused.bin` is a separate header-bearing 32 KiB guest. It sets R0=`$01`
+and R1=`$40` (external video, Graphics I, display on) and halts, so the adapter's
+query-driven refusal diagnostic can be exercised without protected content. Its
+first completed field is refused at tick 59,736 with the Graphics I mode and the
+ExternalVideo reason.
 
 The `bios-like-*` fixtures are a synthetic BIOS-like startup model regression,
 not stock-BIOS evidence. `bios-like-firmware.bin` sets SP=`$73F0`, clears VDP
@@ -626,8 +634,9 @@ runs an original handler that reads status `$A1`, stores it at `$6080`,
 increments a 16-bit counter at `$6081/$6082` and returns with `RETN`.
 `bios-like-cart.bin` sets entry and completion markers, sets R1=`$E0` (VDP IE
 on) and loops; frames publish at 59,736 and 119,472 with the first NMI at
-43,776. The four controls fail causally: `bios-like-text-firmware.bin` sets
-R1=`$50` and loops without entering a cartridge; `bios-like-bad-header-cart.bin`
+43,776. The four controls fail causally: `bios-like-refused-firmware.bin` sets
+R0=`$01` and R1=`$40` (external video, ExternalVideo reason) and loops without
+entering a cartridge; `bios-like-bad-header-cart.bin`
 carries `00 AA`, so the positive firmware writes `$E1` and never enters;
 `bios-like-no-nmi-firmware.bin` plus `bios-like-no-nmi-cart.bin` set the
 firmware, entry and completion markers but leave VDP IE off, so the NMI counter
@@ -704,12 +713,13 @@ F occurs at tick 43776 and then every 59736 ticks; full fields publish at
 counts and deterministic project phase/order policies, not measurements of
 board-level fetch arbitration or reset phase.
 
-Qualified video is Graphics I or Graphics II with external video off when display
-is enabled, including Graphics I sprites, fifth-sprite status, pattern-bit
-collision and the Graphics II background composite; a supported display-off field
-publishes the backdrop. Text (R1 bit 4), Multicolor (R1 bit 3), external video
-(R0 bit 0) and mixed or illegal mode bits remain refused. R1 bit 7 is the 4/16K
-VRAM selector and is accepted; the core models 16 KiB VRAM.
+Qualified video is Graphics I, Graphics II, Text or Multicolor with external
+video off when display is enabled. Graphics I, Graphics II and Multicolor
+include sprites, fifth-sprite status and pattern-bit collision; Text has no
+sprites and sets no new 5S or C. A supported display-off field publishes the
+backdrop. External video (R0 bit 0) and mixed or illegal mode bits remain
+refused, and a line starting between two mode writes that pass through a mixed
+setting refuses the field. R1 bit 7 is the 4/16K VRAM selector and is accepted; the core models 16 KiB VRAM.
 Physical fetch/reset timing, RGB/presentation, ordinary BIOS boot, physical
 controller wiring, analog sound quality, other boards/profiles and commercial
 software are outside this evidence. The PCM

@@ -3,7 +3,7 @@
   "fixture": "base-ntsc-synthetic-diagnostic-v1",
   "source": {
     "path": "fixtures/emit.py",
-    "sha256": "00710a0171ee30ccd939b242c9d043ce623fd99633e94e2254594ab78536c31c",
+    "sha256": "8b65c2f07918c3c47737d53d97746553b7694611f698660ef4bd1f7b4181e77a",
     "ownership": "Original project-authored source; no external assets or code."
   },
   "emitter": {
@@ -63,10 +63,10 @@
       "sha256": "4fb3360b62f80bcb8b415c909d0c58055e754cd565dfa2efd69e5c96a192d2ef",
       "purpose": "Header-bearing copy of the input-scan guest at $8100 behind the $55AA/$800A normal-firmware header so the libretro adapter can boot it through firmware.bin."
     },
-    "adapter-text.bin": {
+    "adapter-refused.bin": {
       "size": 32768,
-      "sha256": "66d2b289ea1e41994645a0a1d8e8969679245abfd3e058807b2004dbb10e0bd5",
-      "purpose": "Header-bearing Text-mode guest at $8100 that sets R0=$00 and R1=$50 so the adapter refusal diagnostic can be exercised."
+      "sha256": "4573eac22aea23aa011cd111b5987de922fc0c57be47861c7c53e57ac64ff79e",
+      "purpose": "Header-bearing external-video guest at $8100 that sets R0=$01 and R1=$40 so the adapter refusal diagnostic can be exercised."
     },
     "av.bin": {
       "size": 32768,
@@ -123,10 +123,10 @@
       "size": 32768,
       "purpose": "Synthetic BIOS-like positive cartridge with a 55 AA header, $8100 entry, markers and R1=$E0 (VDP IE on)."
     },
-    "bios-like-text-firmware.bin": {
-      "sha256": "8f5442f9724e573dcb11e30582aa78afc323114c6192fc4816a748987e56404b",
+    "bios-like-refused-firmware.bin": {
+      "sha256": "3cfd68e2fef419585a955a9c2c8d4ff629add49f02e386135bc7a185b35c0b1a",
       "size": 8192,
-      "purpose": "Causal must-fail control firmware that sets R1=$50 and loops without validating or entering a cartridge."
+      "purpose": "Causal must-fail control firmware that sets R0=$01 and R1=$40 and loops without validating or entering a cartridge."
     },
     "bios-like-bad-header-cart.bin": {
       "sha256": "2feed56c85d6d5983f59ba05972db57f1716cf73ca9ebea7f8c13c11f734425a",
@@ -1539,7 +1539,7 @@
       "pixel_rule": "x modulo 8 below 4 is index 2, otherwise index 4"
     },
     "controls": {
-      "bios-like-text-firmware.bin": "sets R1=$50 and loops without entering a cart; the field is refused as Text",
+      "bios-like-refused-firmware.bin": "sets R0=$01 and R1=$40 and loops without entering a cart; the field is refused as ExternalVideo",
       "bios-like-bad-header-cart.bin": "carries 00 AA; the positive firmware writes the $E1 validation marker and never enters",
       "bios-like-no-nmi-firmware.bin + bios-like-no-nmi-cart.bin": "sets the entry and completion markers but leaves VDP IE off, so the NMI counter stays zero"
     },

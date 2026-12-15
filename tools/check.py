@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOFTWARE_VERSION = "0.4.0"
+SOFTWARE_VERSION = "0.5.0"
 # The request the installed package must refuse as newer: one patch ahead.
 NEWER_VERSION = "{}.{}.{}".format(*SOFTWARE_VERSION.split(".")[:2],
                                   int(SOFTWARE_VERSION.split(".")[2]) + 1)
@@ -43,7 +43,7 @@ CONSUMER_TARGETS = (
 )
 DIAGNOSTIC_IMAGES = (
     "shim.bin", "cartridge.bin", "video.bin", "input.bin", "adapter-input.bin",
-    "adapter-text.bin",
+    "adapter-refused.bin",
     "av.bin", "gem-grid.bin",
     "gem-grid-counter-wrap.bin",
     "cartridge-8k.bin", "cartridge-16k.bin", "cartridge-24k.bin",
@@ -52,7 +52,7 @@ DIAGNOSTIC_IMAGES = (
     "firmware-loop.bin", "boot-bad-signature.bin", "boot-bad-pointer.bin",
     "boot-loop-entry.bin",
     "bios-like-firmware.bin", "bios-like-cart.bin",
-    "bios-like-text-firmware.bin", "bios-like-bad-header-cart.bin",
+    "bios-like-refused-firmware.bin", "bios-like-bad-header-cart.bin",
     "bios-like-no-nmi-firmware.bin", "bios-like-no-nmi-cart.bin",
 )
 BOOT_FIXTURE_NAMES = (
@@ -71,13 +71,19 @@ MULTI_SIZE_FIXTURE_IMAGES = (
 # these install-relative paths when it is replaced.
 POST_QUALIFICATION_FIXTURE_IMAGES = (
     "adapter-input.bin",
-    "adapter-text.bin",
+    "adapter-refused.bin",
     "bios-like-firmware.bin",
     "bios-like-cart.bin",
-    "bios-like-text-firmware.bin",
+    "bios-like-refused-firmware.bin",
     "bios-like-bad-header-cart.bin",
     "bios-like-no-nmi-firmware.bin",
     "bios-like-no-nmi-cart.bin",
+)
+# Image names that are no longer built. A valid prior report may still list
+# exactly these install-relative basenames when it is replaced.
+RETIRED_FIXTURE_IMAGES = (
+    "adapter-text.bin",
+    "bios-like-text-firmware.bin",
 )
 MAX_METADATA_BYTES = 1024 * 1024
 MAX_DIAGNOSTIC_BYTES = 16 * 1024 * 1024
@@ -1210,11 +1216,12 @@ def verify_docs_claims(docs_dir: Path) -> None:
     for name, text in docs.items():
         if SOFTWARE_VERSION not in text:
             raise CheckFailure(f"installed {name} does not state the {SOFTWARE_VERSION} version")
-        # Only these sentences may still name 0.3.0; every other mention is stale.
+        # Only these sentences may still name an older version; every other mention is stale.
         remainder = " ".join(text.split())
-        for historical in ("state saved by version 0.3.0", "pinned to exact 0.3.0"):
+        for historical in ("state saved by version 0.3.0 or 0.4.0",
+                           "pinned to exact 0.4.0"):
             remainder = remainder.replace(historical, "")
-        for superseded in ("0.1.0", "0.2.0", "0.3.0"):
+        for superseded in ("0.1.0", "0.2.0", "0.3.0", "0.4.0"):
             if superseded in remainder:
                 raise CheckFailure(
                     f"installed {name} still states the superseded {superseded} version")
@@ -1222,6 +1229,7 @@ def verify_docs_claims(docs_dir: Path) -> None:
     for needle in ("8,192", "16,384", "24,576", "32,768",
                    "CV_CAP_VIDEO_SPRITES", "CV_CAP_VIDEO_COLLISION_STATUS",
                    "CV_CAP_VIDEO_GRAPHICS_II", "CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE",
+                   "CV_CAP_VIDEO_TEXT", "CV_CAP_VIDEO_MULTICOLOR",
                    "cartridge_size_bytes", "$FF", "synthetic", "retail",
                    "96 normal records", "seventeen CTest cases",
                    "twelve-contract ASan/UBSan runs"):
@@ -1229,7 +1237,14 @@ def verify_docs_claims(docs_dir: Path) -> None:
             raise CheckFailure(
                 f"installed supported-behavior.md omits the required claim: {needle}")
     for name, text in docs.items():
-        for stale in ("sprites unsupported", "sprites are not supported",
+        # Line wrapping must not hide an old claim.
+        normalized = " ".join(text.split())
+        for stale in ("Multicolor, which remain refused",
+                      "Text (R1 bit 4), Multicolor (R1 bit 3), external video",
+                      "Supported output is Graphics I or Graphics II.",
+                      "Qualified video is Graphics I or Graphics II with",
+                      "with the Text mode and Text reason",
+                      "sprites unsupported", "sprites are not supported",
                       "physical controls, sprites, other VDP modes",
                       "exactly 80 records", "80 IDs", "those 80",
                       "fourteen-test", "these fourteen tests", "Fourteen CTest",
@@ -1239,12 +1254,13 @@ def verify_docs_claims(docs_dir: Path) -> None:
                       "sixteen-test", "sixteen CTest cases", "Sixteen CTest",
                       "81 normal records", "exactly 81 records", "81 IDs",
                       "93 normal records", "exactly 93 records", "93 IDs"):
-            if stale in text:
+            if stale in normalized:
                 raise CheckFailure(
                     f"installed {name} retains a stale claim: {stale}")
     native = docs["native-api.md"]
     for needle in ("CV_CAP_VIDEO_SPRITES", "CV_CAP_VIDEO_COLLISION_STATUS",
                    "CV_CAP_VIDEO_GRAPHICS_II", "CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE",
+                   "CV_CAP_VIDEO_TEXT", "CV_CAP_VIDEO_MULTICOLOR",
                    "cartridge_size_bytes", "cv_get_palette_rgb888", "nominal",
                    "not measured", "CV_NTSC_FIELD_TICKS"):
         if needle not in native:
@@ -2052,7 +2068,7 @@ def version_compatibility_controls(prefix: Path, work: Path) -> list[dict]:
         raise CheckFailure("version control cannot resolve one installed package config")
     records = []
     cases = ((None, True, "unversioned"), (f"{SOFTWARE_VERSION} EXACT", True, "exact"),
-             ("0.3.0", False, "older"), (NEWER_VERSION, False, "newer"))
+             ("0.4.0", False, "older"), (NEWER_VERSION, False, "newer"))
     for request, should_pass, label in cases:
         source = work / f"version-{label}-source"
         build = work / f"version-{label}-build"
@@ -3272,7 +3288,7 @@ def _validate_archive_roundtrip(roundtrip: object, software_version: str) -> Non
     }
     if software_version == "0.1.0":
         expected_keys = base_keys
-    elif software_version in ("0.2.0", "0.3.0", "0.4.0"):
+    elif software_version in ("0.2.0", "0.3.0", "0.4.0", "0.5.0"):
         expected_keys = base_keys | {"cartridge_result", "video_modes_result"}
     else:
         raise CheckFailure(f"archive round-trip software version is not admitted: {software_version!r}")
@@ -3288,7 +3304,7 @@ def _validate_archive_roundtrip(roundtrip: object, software_version: str) -> Non
     _validate_exact_json_value(
         roundtrip["controls"], {name: "passed" for name in PACKAGE_ARCHIVE_CONTROL_NAMES},
         "archive refusal controls")
-    if software_version in ("0.2.0", "0.3.0", "0.4.0"):
+    if software_version in ("0.2.0", "0.3.0", "0.4.0", "0.5.0"):
         _validate_exact_json_value(roundtrip["cartridge_result"],
                                    _expected_archive_cartridge_result(),
                                    "archive cartridge proof")
@@ -3347,23 +3363,26 @@ def _validate_archive_payload_map(payload: object) -> dict:
 
 
 def _validate_archive_payload_shape(payload: dict, expected_payload: dict,
-                                    allowed_missing: set[str] | tuple[str, ...] = ()) -> None:
+                                    allowed_missing: set[str] | tuple[str, ...] = (),
+                                    allowed_extra: set[str] | tuple[str, ...] = ()) -> None:
     _validate_archive_payload_map(expected_payload)
     payload_keys = set(payload)
     expected_keys = set(expected_payload)
     # A prior report may omit exactly the allowed new artifacts, but it may also
     # already contain them when it was written after their introduction. Every
-    # prior path must still exist in the current tree, and only allowed paths
-    # may be absent.
-    if (not payload_keys <= expected_keys or
+    # prior path must still exist in the current tree unless it is a retired
+    # fixture, and only allowed paths may be absent.
+    if (not (payload_keys - expected_keys) <= set(allowed_extra) or
             not (expected_keys - payload_keys) <= set(allowed_missing)):
         raise CheckFailure("previous package qualification payload has an unexpected path inventory")
     for name, item in payload.items():
+        if name not in expected_payload:
+            continue
         if item["type"] != expected_payload[name]["type"]:
             raise CheckFailure("previous package qualification payload has an unexpected path type")
 
 
-ALLOWED_PRIOR_VERSIONS = ("0.1.0", "0.2.0", "0.3.0", "0.4.0")
+ALLOWED_PRIOR_VERSIONS = ("0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0")
 
 
 def _expected_archive_name(target: dict, digest: str, version: str) -> str:
@@ -3402,7 +3421,9 @@ def validate_existing_qualification_report(report_path: Path, qualification: Pat
         if version == "0.1.0":
             allowed_missing |= {key for key in expected_payload
                                 if PurePosixPath(key).name in MULTI_SIZE_FIXTURE_IMAGES}
-        _validate_archive_payload_shape(payload, expected_payload, allowed_missing)
+        allowed_extra = {key for key in payload
+                         if PurePosixPath(key).name in RETIRED_FIXTURE_IMAGES}
+        _validate_archive_payload_shape(payload, expected_payload, allowed_missing, allowed_extra)
     digest = previous.get("archive_sha256")
     archive_size = previous.get("archive_bytes")
     archive_name = previous.get("archive")
@@ -4339,7 +4360,7 @@ def canonical_check(build_dir: Path) -> dict:
                 actual.get("size") != record.get("size") or actual.get("sha256") != record.get("sha256")):
             raise CheckFailure(f"installed package evidence lost independent image identity for {name}")
     expected_version_requests = [
-        "unversioned", f"{SOFTWARE_VERSION} EXACT", "0.3.0", NEWER_VERSION]
+        "unversioned", f"{SOFTWARE_VERSION} EXACT", "0.4.0", NEWER_VERSION]
     version_cases = package_data.get("version_cases")
     if (not isinstance(version_cases, list) or
             [case.get("request") for case in version_cases if isinstance(case, dict)] != expected_version_requests or

@@ -728,6 +728,10 @@ int main(int argc, char **argv) {
     REQUIRE(cv_machine_get_capabilities(split_machine, &capabilities) == CV_STATUS_OK &&
                 (capabilities & CV_CAP_VIDEO_INDEXED_FRAME) != 0,
             "installed package does not advertise copied indexed frames");
+    REQUIRE((capabilities & (CV_CAP_VIDEO_TEXT | CV_CAP_VIDEO_MULTICOLOR)) ==
+                    (CV_CAP_VIDEO_TEXT | CV_CAP_VIDEO_MULTICOLOR) &&
+                CV_BEHAVIOR_REVISION == 2,
+            "installed package does not advertise Text and Multicolor at behavior revision 2");
     REQUIRE(expect_not_ready(split_machine, pixels, &info, "before guest progress"),
             "video must not be available before the first completed field");
 

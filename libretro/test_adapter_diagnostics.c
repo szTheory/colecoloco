@@ -161,25 +161,72 @@ static int load_and_run(const char *cartridge, unsigned fields) {
     return 1;
 }
 
+/* adapter-refused.bin selects external video with the R0 value at offset 0x101
+ * and Graphics I with the R1 value at offset 0x109. Patch both to select a mode
+ * the core draws. */
+static int write_mode_cart(const char *source, const char *target, uint8_t r1) {
+    static uint8_t cart[32768];
+    FILE *file = fopen(source, "rb");
+    size_t size;
+    int extra;
+    int written;
+
+    if (file == NULL) {
+        fprintf(stderr, "the refused fixture could not be opened\n");
+        return 0;
+    }
+    size = fread(cart, 1, sizeof(cart), file);
+    extra = fgetc(file);
+    fclose(file);
+    if (size != sizeof(cart) || extra != EOF || cart[0x101] != 0x01 || cart[0x109] != 0x40) {
+        fprintf(stderr, "the refused fixture does not have the expected bytes\n");
+        return 0;
+    }
+    cart[0x101] = 0x00; /* external video off */
+    cart[0x109] = r1;
+    file = fopen(target, "wb");
+    if (file == NULL) {
+        fprintf(stderr, "the mode fixture could not be created\n");
+        return 0;
+    }
+    written = fwrite(cart, 1, sizeof(cart), file) == sizeof(cart);
+    if (fclose(file) != 0 || !written) {
+        fprintf(stderr, "the mode fixture could not be written\n");
+        return 0;
+    }
+    return 1;
+}
+
 int main(int argc, char **argv) {
-    char text_cart[4096];
+    char refused_cart[4096];
     char input_cart[4096];
+    char mode_cart[4096];
     char missing_bios[4096];
     static const char *const refusal_needles[] = {
-        "mode=Text", "reason=Text", "frame=1", "tick=59736", "cart=32768"
+        "mode=GraphicsI", "reason=ExternalVideo", "frame=1", "tick=59736", "cart=32768"
     };
     static const char *const first_field_needles[] = {
         "frame=1", "tick=59736", "mode=GraphicsI", "supported=yes"
     };
+    static const struct {
+        uint8_t r1;
+        const char *mode;
+    } drawn_modes[] = {
+        {0x50, "mode=Text"},
+        {0x48, "mode=Multicolor"}
+    };
+    size_t mode_index;
 
     if (argc != 3) {
         fprintf(stderr, "usage: %s <system-dir> <wrong-size-cartridge>\n", argv[0]);
         return 2;
     }
-    if (snprintf(text_cart, sizeof(text_cart), "%s/adapter-text.bin", argv[1]) >=
-            (int)sizeof(text_cart) ||
+    if (snprintf(refused_cart, sizeof(refused_cart), "%s/adapter-refused.bin", argv[1]) >=
+            (int)sizeof(refused_cart) ||
         snprintf(input_cart, sizeof(input_cart), "%s/adapter-input.bin", argv[1]) >=
             (int)sizeof(input_cart) ||
+        snprintf(mode_cart, sizeof(mode_cart), "%s/adapter-mode.bin", argv[1]) >=
+            (int)sizeof(mode_cart) ||
         snprintf(missing_bios, sizeof(missing_bios), "%s/missing-bios", argv[1]) >=
             (int)sizeof(missing_bios)) {
         fprintf(stderr, "fixture path exceeded the diagnostic test bound\n");
@@ -196,7 +243,7 @@ int main(int argc, char **argv) {
 
     system_dir = argv[1];
     reset_logs();
-    if (!load_and_run(text_cart, 3))
+    if (!load_and_run(refused_cart, 3))
         return 1;
     if (count_lines("refused field") != 1) {
         fprintf(stderr, "expected one refusal line, got %u\n", count_lines("refused field"));
@@ -211,6 +258,32 @@ int main(int argc, char **argv) {
     }
     if (!lines_are_redacted())
         return 1;
+
+    for (mode_index = 0; mode_index < sizeof(drawn_modes) / sizeof(drawn_modes[0]);
+         mode_index++) {
+        const char *const needles[] = {
+            "frame=1", "tick=59736", drawn_modes[mode_index].mode, "supported=yes"
+        };
+        if (!write_mode_cart(refused_cart, mode_cart, drawn_modes[mode_index].r1))
+            return 1;
+        reset_logs();
+        if (!load_and_run(mode_cart, 3))
+            return 1;
+        if (count_lines("refused field") != 0) {
+            fprintf(stderr, "a mode the core draws was refused\n");
+            return 1;
+        }
+        if (count_lines("first field") != 1) {
+            fprintf(stderr, "expected one first-field line, got %u\n",
+                    count_lines("first field"));
+            return 1;
+        }
+        if (!line_has_all(find_line("first field"), needles,
+                          sizeof(needles) / sizeof(needles[0])))
+            return 1;
+        if (!lines_are_redacted())
+            return 1;
+    }
 
     system_dir = argv[1];
     reset_logs();

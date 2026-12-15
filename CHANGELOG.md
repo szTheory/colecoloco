@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.5.0-preview.1 — 2026-12-15
+
+Draw the Text and Multicolor display modes.
+
+- Core `0.5.0` draws Text (40x24 characters, two colors, no sprites) and
+  Multicolor (64x48 color blocks, with sprites). The expected pixels are derived
+  from the [TI TMS9918A data manual](https://www.bitsavers.org/components/ti/TMS9900/TMS9918A_TMS9928A_TMS9929A_Video_Display_Processors_Data_Manual_Nov82.pdf)
+  and are not measured on hardware.
+- There are new capability bits, `CV_CAP_VIDEO_TEXT` and
+  `CV_CAP_VIDEO_MULTICOLOR`, and the behavior revision is `2`.
+- `CV_VIDEO_REFUSAL_TEXT` and `CV_VIDEO_REFUSAL_MULTICOLOR` keep their numbers
+  and are no longer reported.
+- External video and mixed or illegal mode bits are still refused. A mode change
+  that takes two register writes can refuse one field.
+- A host that asks for exact version `0.4.0` must change its request.
+- In the installed diagnostic data, `adapter-text.bin` and
+  `bios-like-text-firmware.bin` are gone. `adapter-refused.bin` and
+  `bios-like-refused-firmware.bin` replace them and select external video.
+- The save-state schema stays 1, and states saved by `0.3.0` and `0.4.0` load.
+  This was observed once, by loading states saved by builds of both with
+  original fixtures, and no automated test repeats it.
+- A state that `0.3.0` or `0.4.0` saved part way through a Text or Multicolor
+  field refuses that one field and then publishes.
+- Adapter `0.5.0-preview.1` draws both modes.
+- No retail compatibility claim is made.
+
 ## 0.4.0-preview.1 — 2026-12-14
 
 Make the core easier to embed, and take the adapter colors from the core.

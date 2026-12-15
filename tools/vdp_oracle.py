@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Independent Graphics I, status and work-count reference model for ColecoLoco.
+"""Independent video-mode, status and work-count reference model for ColecoLoco.
 
 The model is derived from the TI TMS9918A/TMS9928A/TMS9929A Video Display
 Processors Data Manual (November 1982). It does not import or execute the C
 renderer, and it does not use emulator captures as an oracle.
 
 Four manifest kinds share this oracle. The Graphics I manifest freezes literal
-pixels, rows and status facts. The Graphics II manifest freezes literal Graphics
+pixels, rows and status facts, plus the Text and Multicolor scenes with pixels
+copied by hand from the TI-derived vectors. The Graphics II manifest freezes literal Graphics
 II pixels, refusal facts and display-off precedence. The sprite manifest freezes
 independent sprite frames and placements over Graphics I. The sprite-stress
 manifest freezes the named renderer work counters for a documented recipe; its
@@ -57,6 +58,10 @@ SPRITE_DRAW_LIMIT = 4
 SPRITE_SMALL = 8
 SPRITE_LARGE = 16
 SPRITE_EARLY_CLOCK = 32
+TEXT_COLUMNS = 40
+TEXT_CELL_WIDTH = 6
+TEXT_LEFT_BORDER = 6
+TEXT_ACTIVE_DOTS = TEXT_COLUMNS * TEXT_CELL_WIDTH
 
 F_SET_TICK = 43776
 FIELD_PUBLISH_TICK = 59736
@@ -127,6 +132,49 @@ def render_graphics_ii(registers: dict[int, int],
     ]
 
 
+def text_pixel(registers: dict[int, int], vram: list[int], x: int, y: int) -> int:
+    """Documented Text pixel: 40 cells of 6 pixels between 6 and 10 pixel borders.
+
+    Pattern bits 7..2 are the six pixels. R7 high colors a set bit, R7 low colors
+    a clear bit and both borders.
+    """
+    if not TEXT_LEFT_BORDER <= x < TEXT_LEFT_BORDER + TEXT_ACTIVE_DOTS:
+        return backdrop(registers)
+    column, bit_index = divmod(x - TEXT_LEFT_BORDER, TEXT_CELL_WIDTH)
+    name_base = (registers.get(2, 0) & NAME_BASE_MASK) << 10
+    pattern_base = (registers.get(4, 0) & PATTERN_BASE_MASK) << 11
+    name = vram[wrap(name_base + (y // 8) * TEXT_COLUMNS + column)]
+    pattern_row = vram[wrap(pattern_base + name * 8 + y % 8)]
+    register_7 = registers.get(7, 0)
+    color = (register_7 >> 4) if pattern_row & (0x80 >> bit_index) else (register_7 & 0x0F)
+    return color if color != 0 else backdrop(registers)
+
+
+def render_text(registers: dict[int, int], vram: list[int]) -> list[list[int]]:
+    """A Text frame. Sprites are not available in Text, so nothing composites."""
+    return [
+        [text_pixel(registers, vram, x, y) for x in range(WIDTH)]
+        for y in range(HEIGHT)
+    ]
+
+
+def multicolor_pixel(registers: dict[int, int], vram: list[int], x: int,
+                     y: int) -> int:
+    """Documented Multicolor pixel: 4x4 blocks, high nibble on the left."""
+    name_base = (registers.get(2, 0) & NAME_BASE_MASK) << 10
+    pattern_base = (registers.get(4, 0) & PATTERN_BASE_MASK) << 11
+    name = vram[wrap(name_base + (y // 8) * 32 + x // 8)]
+    color_byte = vram[wrap(pattern_base + name * 8 + (y // 4) % 8)]
+    color = (color_byte >> 4) if x % 8 < 4 else (color_byte & 0x0F)
+    return color if color != 0 else backdrop(registers)
+
+
+def render_multicolor(registers: dict[int, int],
+                      vram: list[int]) -> list[list[int]]:
+    """A Multicolor frame with the sprite layer composited over it."""
+    return render_sprites_over(registers, vram, multicolor_pixel)
+
+
 def mode_name(registers: dict[int, int]) -> str:
     """Mode identity comes only from R0 bit 1, R1 bit 3 and R1 bit 4."""
     r0_b1 = (registers.get(0, 0) & 0x02) != 0
@@ -144,23 +192,28 @@ def mode_name(registers: dict[int, int]) -> str:
 
 
 def config_supported(registers: dict[int, int]) -> bool:
-    """Graphics I and II are supported; Text/Multicolor/external video are not.
+    """Every documented mode is supported while external video is off.
     R1 bit 7 is the 4/16K VRAM selector and is accepted; the model uses 16 KiB."""
     return (
-        mode_name(registers) in ("graphics_i", "graphics_ii")
+        mode_name(registers) != "illegal"
         and (registers.get(0, 0) & 0x01) == 0
     )
 
 
 def config_fact(registers: dict[int, int]) -> dict:
     supported = config_supported(registers)
-    return {
+    fact = {
         "registers": {f"r{index}": registers.get(index, 0) for index in range(8)},
         "mode": mode_name(registers),
         "supported": supported,
         "status": "OK" if supported else "VIDEO_UNSUPPORTED",
         "publishes": supported,
     }
+    if not supported:
+        # An illegal mode combination takes precedence over external video.
+        fact["reason"] = ("ILLEGAL_MODE" if fact["mode"] == "illegal"
+                          else "EXTERNAL_VIDEO")
+    return fact
 
 
 def image_bytes(image: list[list[int]]) -> bytes:
@@ -492,19 +545,17 @@ def refusal_facts() -> dict:
         "status": "VIDEO_UNSUPPORTED",
         "publishes": False,
         "description": (
-            "Text (R1 bit 4), Multicolor (R1 bit 3), external video (R0 bit 0) "
-            "and illegal mode combinations are refused with VIDEO_UNSUPPORTED and "
-            "publish no frame, with display enabled or blank. Refusal takes "
-            "precedence over the display-blank backdrop. R1 bit 7 is the 4/16K "
-            "VRAM selector and is accepted; the model uses 16 KiB."
+            "External video (R0 bit 0) and illegal mode combinations are refused "
+            "with VIDEO_UNSUPPORTED and publish no frame, with display enabled or "
+            "blank. An illegal combination is reported ahead of external video. "
+            "Refusal takes precedence over the display-blank backdrop. R1 bit 7 is "
+            "the 4/16K VRAM selector and is accepted; the model uses 16 KiB."
         ),
         "cases": {
-            "text_display_on": config_fact({0: 0x00, 1: 0x50}),
-            "text_display_off": config_fact({0: 0x00, 1: 0x10}),
-            "multicolor_display_on": config_fact({0: 0x00, 1: 0x48}),
-            "multicolor_display_off": config_fact({0: 0x00, 1: 0x08}),
             "external_video_display_on": config_fact({0: 0x01, 1: 0x40}),
             "external_video_display_off": config_fact({0: 0x01, 1: 0x00}),
+            "text_external_video": config_fact({0: 0x01, 1: 0x50}),
+            "illegal_external_video": config_fact({0: 0x01, 1: 0x58}),
             "illegal_text_multicolor": config_fact({0: 0x00, 1: 0x18}),
             "illegal_graphics_ii_multicolor": config_fact({0: 0x02, 1: 0x08}),
         },
@@ -515,16 +566,239 @@ def display_off_facts() -> dict:
     """Supported display-off fields publish the backdrop; refused ones do not."""
     return {
         "description": (
-            "A supported configuration with R1 bit 6 clear publishes a field "
-            "filled with the R7 backdrop color; an unsupported configuration is "
-            "still refused. This is the declared display-off precedence."
+            "A supported configuration in any of the four modes with R1 bit 6 "
+            "clear publishes a field filled with the R7 backdrop color; external "
+            "video and illegal combinations are still refused. This is the "
+            "declared display-off precedence."
         ),
         "cases": {
             "graphics_i_display_off": config_fact({0: 0x00, 1: 0x00}),
             "graphics_i_16k_display_off": config_fact({0: 0x00, 1: 0x80}),
             "graphics_ii_display_off": config_fact({0: 0x02, 1: 0x00}),
+            "text_display_off": config_fact({0: 0x00, 1: 0x10}),
+            "multicolor_display_off": config_fact({0: 0x00, 1: 0x08}),
         },
     }
+
+
+# (x, y, color) pixels typed by hand from the TI-derived vector table. Never
+# compute these from the model: the builder fails when the model disagrees.
+TEXT_SCENE_VECTORS = (
+    # Text bits: pattern $AB, the low two bits do nothing.
+    (6, 0, 4), (7, 0, 10), (8, 0, 4), (9, 0, 10), (10, 0, 4), (11, 0, 10),
+    # Text stride: name entry 40 is the first cell of the second row.
+    (6, 8, 4), (7, 8, 10), (8, 8, 4), (9, 8, 10), (10, 8, 4), (11, 8, 10),
+    # Text last cell and both borders on one row.
+    (5, 191, 10), (6, 191, 4), (240, 191, 4), (245, 191, 4), (246, 191, 10),
+    (255, 191, 10),
+)
+TEXT_HIGH_BASE_VECTORS = ((6, 0, 4), (7, 0, 10))
+TEXT_SPRITE_VECTORS = ((0, 0, 10), (5, 0, 10), (6, 0, 4), (7, 0, 10))
+TEXT_NAME_BASE_VECTORS = ((6, 0, 4), (7, 0, 10))
+# R7 $0A: a set bit has color zero and shows the backdrop, index ten.
+TEXT_FOREGROUND_ZERO_VECTORS = ((6, 0, 10), (7, 0, 10))
+MULTICOLOR_SCENE_VECTORS = (
+    # Multi nibbles.
+    (0, 0, 1), (4, 0, 2), (0, 4, 3), (4, 4, 4),
+    # Multi row cycle.
+    (0, 8, 5), (0, 32, 1),
+)
+MULTICOLOR_COLOUR_ZERO_VECTORS = ((0, 0, 4), (4, 0, 2))
+MULTICOLOR_SPRITE_VECTORS = ((0, 0, 15), (1, 0, 1))
+MULTICOLOR_BASES_VECTORS = (
+    # Pattern bytes 0 and 1, then the next cell, which holds name zero.
+    (0, 0, 2), (4, 0, 3), (0, 4, 4), (4, 4, 5), (8, 0, 14),
+    # Name rows 2 and 3 read pattern bytes 4 to 7.
+    (0, 16, 6), (4, 16, 7), (0, 20, 8), (4, 20, 9),
+    (0, 24, 10), (4, 24, 11), (0, 28, 12), (4, 28, 13),
+)
+
+
+def vector_scene_record(name: str, description: str, registers: dict[int, int],
+                        vram: list[int], image: list[list[int]],
+                        sample_rows: list[int],
+                        vectors: tuple[tuple[int, int, int], ...]) -> dict:
+    for x, y, color in vectors:
+        if image[y][x] != color:
+            raise ValueError(
+                f"hand vector disagrees with the model in case {name!r} at "
+                f"({x}, {y}): expected {color}, model {image[y][x]}")
+    record = image_scene_record(description, registers, vram, image, sample_rows)
+    record["vector_pixels"] = [list(vector) for vector in vectors]
+    return record
+
+
+def text_scene() -> tuple[dict[int, int], list[int]]:
+    vram = [0] * VRAM_SIZE
+    vram[0x0008] = 0xAB  # Pattern 1 row 0.
+    vram[0x000F] = 0x84  # Pattern 1 row 7: first and sixth pixel.
+    vram[0x1800] = 1  # Name entry 0.
+    vram[0x1800 + 40] = 1  # Name entry 40.
+    vram[0x1800 + 920] = 1  # First cell of the last row.
+    vram[0x1800 + 959] = 1  # Last cell.
+    # Text mode with display on; name base $1800, pattern base $0000.
+    return {0: 0x00, 1: 0x50, 2: 0x06, 4: 0x00, 7: 0x4A}, vram
+
+
+def text_high_base_scene() -> tuple[dict[int, int], list[int]]:
+    vram = [0] * VRAM_SIZE
+    vram[0x1800] = 255
+    vram[0x3FF8] = 0x80  # Pattern 255 row 0 at pattern base $3800.
+    return {0: 0x00, 1: 0x50, 2: 0x06, 4: 0x07, 7: 0x4A}, vram
+
+
+def text_sprite_scene() -> tuple[dict[int, int], list[int]]:
+    """The Text scene plus five overlapping 8x8 sprites on line zero."""
+    registers, vram = text_scene()
+    registers[5] = 0x40  # SAT base $2000.
+    registers[6] = 0x01  # Sprite pattern base $0800.
+    vram[0x0800] = 0xFF
+    for entry in range(5):
+        address = 0x2000 + entry * 4
+        vram[address] = 0xFF
+        vram[address + 1] = entry * 2
+        vram[address + 3] = entry + 1
+    vram[0x2000 + 5 * 4] = SAT_TERMINATOR
+    return registers, vram
+
+
+def text_name_base_scene() -> tuple[dict[int, int], list[int]]:
+    vram = [0] * VRAM_SIZE
+    vram[0x0008] = 0x80  # Pattern 1 row 0.
+    vram[0x1400] = 1  # Name entry 0 at name base $1400; $1800 stays zero.
+    return {0: 0x00, 1: 0x50, 2: 0x05, 4: 0x00, 7: 0x4A}, vram
+
+
+def text_foreground_zero_scene() -> tuple[dict[int, int], list[int]]:
+    registers, vram = text_scene()
+    registers[7] = 0x0A
+    return registers, vram
+
+
+def multicolor_bases_scene() -> tuple[dict[int, int], list[int]]:
+    vram = [0] * VRAM_SIZE
+    for row in (0, 2, 3):
+        vram[0x1400 + row * 32] = 255
+    # Pattern 255 at pattern base $3800; bytes 2 and 3 are not read.
+    vram[0x3FF8:0x4000] = [0x23, 0x45, 0x00, 0x00, 0x67, 0x89, 0xAB, 0xCD]
+    vram[0x1B00] = SAT_TERMINATOR
+    return {0: 0x00, 1: 0x48, 2: 0x05, 4: 0x07, 5: 0x36, 7: 0x0E}, vram
+
+
+def multicolor_scene() -> tuple[dict[int, int], list[int]]:
+    vram = [0] * VRAM_SIZE
+    vram[0x1800] = 2
+    vram[0x1800 + 32] = 2  # Name row 1 reads pattern bytes 2 and 3.
+    vram[0x1800 + 128] = 2  # Name row 4 reads pattern bytes 0 and 1 again.
+    vram[0x0010] = 0x12
+    vram[0x0011] = 0x34
+    vram[0x0012] = 0x56
+    vram[0x1B00] = SAT_TERMINATOR
+    # Multicolor with display on; name base $1800, pattern base $0000.
+    return {0: 0x00, 1: 0x48, 2: 0x06, 4: 0x00, 5: 0x36, 7: 0x0E}, vram
+
+
+def multicolor_colour_zero_scene() -> tuple[dict[int, int], list[int]]:
+    vram = [0] * VRAM_SIZE
+    vram[0x1800] = 2
+    vram[0x0010] = 0x02  # Left block color zero, right block color two.
+    vram[0x1B00] = SAT_TERMINATOR
+    return {0: 0x00, 1: 0x48, 2: 0x06, 4: 0x00, 5: 0x36, 7: 0x04}, vram
+
+
+def multicolor_sprite_scene() -> tuple[dict[int, int], list[int]]:
+    """The nibble scene plus one color-15 sprite pixel at the top left."""
+    registers, vram = multicolor_scene()
+    registers[6] = 0x01  # Sprite pattern base $0800.
+    vram[0x0800] = 0x80
+    set_sat(vram, 0, 0xFF, 0x00, 0x00, 0x0F)
+    set_sat(vram, 1, SAT_TERMINATOR, 0, 0, 0)
+    return registers, vram
+
+
+def text_and_multicolor_cases() -> dict:
+    plain_registers, plain_vram = text_scene()
+    high_registers, high_vram = text_high_base_scene()
+    sprites_registers, sprites_vram = text_sprite_scene()
+    multi_registers, multi_vram = multicolor_scene()
+    name_base_registers, name_base_vram = text_name_base_scene()
+    fg_zero_registers, fg_zero_vram = text_foreground_zero_scene()
+    bases_registers, bases_vram = multicolor_bases_scene()
+    zero_registers, zero_vram = multicolor_colour_zero_scene()
+    multi_sprite_registers, multi_sprite_vram = multicolor_sprite_scene()
+    cases = {
+        "text_mode_scene": vector_scene_record(
+            "text_mode_scene",
+            "Text bits, stride and last cell: pattern one rows $AB and $84 at name "
+            "entries 0, 40, 920 and 959 with R7 $4A. Cells are six pixels from "
+            "x 6, and x 0..5 and 246..255 are the backdrop.",
+            plain_registers, plain_vram,
+            render_text(plain_registers, plain_vram), [0, 8, 191],
+            TEXT_SCENE_VECTORS),
+        "text_mode_high_base": vector_scene_record(
+            "text_mode_high_base",
+            "Text high base: R4 $07 and name 255 read the pattern byte at $3FF8.",
+            high_registers, high_vram,
+            render_text(high_registers, high_vram), [0],
+            TEXT_HIGH_BASE_VECTORS),
+        "text_mode_sprites": vector_scene_record(
+            "text_mode_sprites",
+            "Text sprites: five overlapping 8x8 sprites on line zero leave the "
+            "frame identical to the plain Text scene and set neither 5S nor C.",
+            sprites_registers, sprites_vram,
+            render_text(sprites_registers, sprites_vram), [0],
+            TEXT_SPRITE_VECTORS),
+        "text_mode_name_base": vector_scene_record(
+            "text_mode_name_base",
+            "Text name base: R2 $05 reads name entry 0 at $1400.",
+            name_base_registers, name_base_vram,
+            render_text(name_base_registers, name_base_vram), [0],
+            TEXT_NAME_BASE_VECTORS),
+        "text_mode_foreground_zero": vector_scene_record(
+            "text_mode_foreground_zero",
+            "Text foreground colour 0: the Text scene with R7 $0A shows backdrop "
+            "10 on set bits.",
+            fg_zero_registers, fg_zero_vram,
+            render_text(fg_zero_registers, fg_zero_vram), [0],
+            TEXT_FOREGROUND_ZERO_VECTORS),
+        "multicolor_mode_bases": vector_scene_record(
+            "multicolor_mode_bases",
+            "Multi bases and rows: R2 $05 and R4 $07 with name 255 in name rows "
+            "0, 2 and 3 read pattern bytes at $3FF8 to $3FFF, including bytes 4 "
+            "to 7 on lines 16 to 31.",
+            bases_registers, bases_vram,
+            render_multicolor(bases_registers, bases_vram), [0, 4, 16, 20, 24, 28],
+            MULTICOLOR_BASES_VECTORS),
+        "multicolor_mode_scene": vector_scene_record(
+            "multicolor_mode_scene",
+            "Multi nibbles and row cycle: name 2 bytes $12 $34 $56 in name "
+            "entries 0, 32 and 128; the high nibble is the left block and the "
+            "byte is (y / 4) modulo 8.",
+            multi_registers, multi_vram,
+            render_multicolor(multi_registers, multi_vram), [0, 4, 8, 32],
+            MULTICOLOR_SCENE_VECTORS),
+        "multicolor_mode_colour_zero": vector_scene_record(
+            "multicolor_mode_colour_zero",
+            "Multi colour 0: byte $02 with R7 $04 shows backdrop 4 on the left "
+            "block and color 2 on the right block.",
+            zero_registers, zero_vram,
+            render_multicolor(zero_registers, zero_vram), [0],
+            MULTICOLOR_COLOUR_ZERO_VECTORS),
+        "multicolor_mode_sprite": vector_scene_record(
+            "multicolor_mode_sprite",
+            "One 8x8 sprite at Y $FF and X 0 with color 15 and pattern row $80 "
+            "composites over the Multicolor nibble scene.",
+            multi_sprite_registers, multi_sprite_vram,
+            render_multicolor(multi_sprite_registers, multi_sprite_vram), [0],
+            MULTICOLOR_SPRITE_VECTORS),
+    }
+    # render_text never reads the sprite table, so this cannot detect a sprite
+    # defect; it only guards against the two scenes' VRAM layouts colliding.
+    # The renderer check is the memcmp in tests/test_vdp.c.
+    if (cases["text_mode_sprites"]["image_sha256"] !=
+            cases["text_mode_scene"]["image_sha256"]):
+        raise ValueError("Text frame changed when sprites were added")
+    return cases
 
 
 def build_graphics_i_manifest() -> dict:
@@ -575,6 +849,7 @@ def build_graphics_i_manifest() -> dict:
                 video_registers,
                 video_vram,
             ),
+            **text_and_multicolor_cases(),
         },
     }
 
@@ -770,8 +1045,8 @@ def build_graphics_ii_manifest() -> dict:
             "colors set pattern bits, the low nibble colors clear bits, and color "
             "zero resolves through R7 low four bits with backdrop zero mapped to "
             "palette index one. The support predicate is derived from the same "
-            "register bits: Graphics I and Graphics II are supported while Text, "
-            "Multicolor, external video and illegal combinations are refused. "
+            "register bits: the four documented modes are supported while external "
+            "video and illegal combinations are refused. "
             "R1 bit 7 is the 4/16K VRAM selector and is accepted; the model uses "
             "16 KiB. The C renderer and emulator captures are not inputs to this "
             "model."
@@ -1278,7 +1553,8 @@ def build_sprite_oracle_manifest() -> dict:
     }
 
 
-def sprite_stress_scene(display_on: bool, terminator: bool) -> tuple[dict[int, int], list[int]]:
+def sprite_stress_scene(display_on: bool, terminator: bool,
+                        mode_bits: int = 0x00) -> tuple[dict[int, int], list[int]]:
     """Documented Phase 9 workload: Graphics I tables with a fixed 32-entry SAT."""
     vram = [0] * VRAM_SIZE
     for index in range(8):
@@ -1291,7 +1567,7 @@ def sprite_stress_scene(display_on: bool, terminator: bool) -> tuple[dict[int, i
             vram[0x1B00 + entry * 4] = 0x10  # A present sprite Y with no $D0.
     registers = {
         0: 0x00,  # External video off.
-        1: 0x40 if display_on else 0x00,  # Display bit 6; mode bits 3 and 4 clear.
+        1: (0x40 if display_on else 0x00) | mode_bits,  # Display bit 6, mode bits.
         2: 0x16,  # Name base $1800.
         3: 0xFF,  # Color base $3FC0.
         4: 0x08,  # Pattern base $0000.
@@ -1364,6 +1640,13 @@ def work_counts(registers: dict[int, int], vram: list[int]) -> dict[str, int]:
     """Normal per-line-prepass work for one complete field."""
     if (registers.get(1, 0) & 0x40) == 0:
         return empty_work_counters()
+    if mode_name(registers) == "text":
+        # Text has no sprite prepass and samples no pattern on its borders.
+        return {
+            **empty_work_counters(),
+            "background_samples": ACTIVE_LINES * TEXT_ACTIVE_DOTS,
+            "composite_slots": ACTIVE_LINES * ACTIVE_DOTS,
+        }
     pattern_bytes, occupancy = sprite_work_counts(registers, vram)
     return {
         "sat_scans": sat_scan_entries(registers, vram) * ACTIVE_LINES,
@@ -1410,6 +1693,8 @@ def build_sprite_stress_manifest() -> dict:
     display_off = work_counts(off_registers, off_vram)
     terminator = work_counts(terminator_registers, terminator_vram)
     naive = naive_work_counts(normal_registers, normal_vram)
+    text_registers, text_vram = sprite_stress_scene(True, False, 0x10)
+    multicolor_registers, multicolor_vram = sprite_stress_scene(True, False, 0x08)
     normal_total = work_total(normal)
     naive_total = work_total(naive)
     return {
@@ -1437,7 +1722,9 @@ def build_sprite_stress_manifest() -> dict:
             ),
             "background_samples": (
                 "One per active display pixel where the latched mode's sampler "
-                "runs (Graphics I or Graphics II)."
+                "runs: every active pixel in Graphics I, Graphics II and "
+                "Multicolor, and the 240 pattern pixels of each Text line, none "
+                "on its borders."
             ),
             "composite_slots": (
                 "One per active display pixel while display is enabled, independent "
@@ -1485,6 +1772,16 @@ def build_sprite_stress_manifest() -> dict:
                 "Graphics I, display enabled, SAT first Y byte $D0; the prepass "
                 "counts the terminator read and stops.",
                 terminator_registers, terminator_vram, terminator),
+            "text": work_case_record(
+                "The normal tables in Text mode; no SAT is scanned, the borders "
+                "sample no pattern and every active pixel takes a composite slot.",
+                text_registers, text_vram,
+                work_counts(text_registers, text_vram)),
+            "multicolor": work_case_record(
+                "The normal tables in Multicolor mode; the sprite work matches "
+                "Graphics I.",
+                multicolor_registers, multicolor_vram,
+                work_counts(multicolor_registers, multicolor_vram)),
         },
         "naive": {
             "description": (

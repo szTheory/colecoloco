@@ -9,7 +9,7 @@ permissions:
 jobs:
   check:
     runs-on: macos-26
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Check out source
         # actions/checkout v7.0.1 (verified commit pin)

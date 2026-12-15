@@ -473,6 +473,8 @@ static int run_normal(const char *path) {
     work_case normal;
     work_case display_off;
     work_case terminator;
+    work_case text;
+    work_case multicolor;
 
     REQUIRE(read_manifest(path, &bytes, &length),
             "could not read the frozen work manifest");
@@ -482,9 +484,15 @@ static int run_normal(const char *path) {
             "could not parse the display-off work case");
     REQUIRE(parse_work_case(bytes, length, "terminator", &terminator),
             "could not parse the terminator work case");
+    REQUIRE(parse_work_case(bytes, length, "text", &text),
+            "could not parse the text work case");
+    REQUIRE(parse_work_case(bytes, length, "multicolor", &multicolor),
+            "could not parse the multicolor work case");
     REQUIRE(run_case(&normal), "the normal work case failed");
     REQUIRE(run_case(&display_off), "the display-off work case failed");
     REQUIRE(run_case(&terminator), "the terminator work case failed");
+    REQUIRE(run_case(&text), "the text work case failed");
+    REQUIRE(run_case(&multicolor), "the multicolor work case failed");
 
 cleanup:
     free(bytes);

@@ -153,7 +153,8 @@ cv_status cv_machine_get_capabilities(const cv_machine *machine, cv_capability_m
            CV_CAP_STANDARD_CONTROLLER_INPUT | CV_CAP_AUDIO_PCM_S16_MONO |
            CV_CAP_VIDEO_SPRITES | CV_CAP_VIDEO_COLLISION_STATUS |
            CV_CAP_VIDEO_GRAPHICS_II | CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE |
-           CV_CAP_SAVE_STATE | CV_CAP_RAM_WRITE;
+           CV_CAP_SAVE_STATE | CV_CAP_RAM_WRITE | CV_CAP_VIDEO_TEXT |
+           CV_CAP_VIDEO_MULTICOLOR;
     return CV_STATUS_OK;
 }
 

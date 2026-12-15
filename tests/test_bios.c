@@ -333,13 +333,13 @@ cleanup:
     return result;
 }
 
-static int test_text_control(const char *directory) {
+static int test_refused_control(const char *directory) {
     cv_machine *machine = NULL;
     uint8_t *pixels = NULL;
     cv_video_frame_info info;
     int result = 0;
 
-    if (!create_machine(directory, "bios-like-text-firmware.bin", "bios-like-cart.bin",
+    if (!create_machine(directory, "bios-like-refused-firmware.bin", "bios-like-cart.bin",
                         &machine)) {
         goto cleanup;
     }
@@ -351,15 +351,15 @@ static int test_text_control(const char *directory) {
     if (!advance_exact(machine, FIELD_TICKS) ||
         cv_machine_copy_video_frame(machine, pixels, CV_VIDEO_PIXEL_BYTES, &info) !=
             CV_STATUS_VIDEO_UNSUPPORTED ||
-        !query_refused(machine, CV_VIDEO_MODE_TEXT, CV_VIDEO_REFUSAL_TEXT, 1,
+        !query_refused(machine, CV_VIDEO_MODE_GRAPHICS_I, CV_VIDEO_REFUSAL_EXTERNAL_VIDEO, 1,
                        FIELD_TICKS)) {
-        report_failure("Text firmware control did not refuse as Text");
+        report_failure("external-video firmware control did not refuse as ExternalVideo");
         goto cleanup;
     }
     if (!peek_equals(machine, UINT16_C(0x6000), UINT8_C(0xD3)) ||
         !peek_equals(machine, UINT16_C(0x6002), 0) ||
         !peek_equals(machine, UINT16_C(0x60FF), 0)) {
-        report_failure("Text firmware control entered a cartridge or missed its marker");
+        report_failure("external-video firmware control entered a cartridge or missed its marker");
         goto cleanup;
     }
     result = 1;
@@ -1091,7 +1091,7 @@ int main(int argc, char **argv) {
     if (!test_palette() ||
         !test_constants(argv[1]) ||
         !test_positive(argv[1]) ||
-        !test_text_control(argv[1]) ||
+        !test_refused_control(argv[1]) ||
         !test_bad_header_control(argv[1]) ||
         !test_no_nmi_control(argv[1]) ||
         !test_state_round_trip(argv[1]) ||

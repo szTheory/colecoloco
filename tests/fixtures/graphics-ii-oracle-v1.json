@@ -4375,7 +4375,7 @@
       }
     }
   },
-  "derivation": "Pixels are computed by an independent Python model of the documented Graphics II addressing: the name base is R2 low four bits shifted ten, the name index is reduced modulo its 768-byte extent, and the screen third selects block zero, one or two through the character code high byte. R4 bit 2 selects the pattern base and R4 bits 1:0 mask character bits 9:8; R3 bit 7 selects the color base and R3 bits 6:0 mask the top seven character bits. Each color byte is one row: the high nibble colors set pattern bits, the low nibble colors clear bits, and color zero resolves through R7 low four bits with backdrop zero mapped to palette index one. The support predicate is derived from the same register bits: Graphics I and Graphics II are supported while Text, Multicolor, external video and illegal combinations are refused. R1 bit 7 is the 4/16K VRAM selector and is accepted; the model uses 16 KiB. The C renderer and emulator captures are not inputs to this model.",
+  "derivation": "Pixels are computed by an independent Python model of the documented Graphics II addressing: the name base is R2 low four bits shifted ten, the name index is reduced modulo its 768-byte extent, and the screen third selects block zero, one or two through the character code high byte. R4 bit 2 selects the pattern base and R4 bits 1:0 mask character bits 9:8; R3 bit 7 selects the color base and R3 bits 6:0 mask the top seven character bits. Each color byte is one row: the high nibble colors set pattern bits, the low nibble colors clear bits, and color zero resolves through R7 low four bits with backdrop zero mapped to palette index one. The support predicate is derived from the same register bits: the four documented modes are supported while external video and illegal combinations are refused. R1 bit 7 is the 4/16K VRAM selector and is accepted; the model uses 16 KiB. The C renderer and emulator captures are not inputs to this model.",
   "display_off_facts": {
     "cases": {
       "graphics_i_16k_display_off": {
@@ -4425,9 +4425,41 @@
         },
         "status": "OK",
         "supported": true
+      },
+      "multicolor_display_off": {
+        "mode": "multicolor",
+        "publishes": true,
+        "registers": {
+          "r0": 0,
+          "r1": 8,
+          "r2": 0,
+          "r3": 0,
+          "r4": 0,
+          "r5": 0,
+          "r6": 0,
+          "r7": 0
+        },
+        "status": "OK",
+        "supported": true
+      },
+      "text_display_off": {
+        "mode": "text",
+        "publishes": true,
+        "registers": {
+          "r0": 0,
+          "r1": 16,
+          "r2": 0,
+          "r3": 0,
+          "r4": 0,
+          "r5": 0,
+          "r6": 0,
+          "r7": 0
+        },
+        "status": "OK",
+        "supported": true
       }
     },
-    "description": "A supported configuration with R1 bit 6 clear publishes a field filled with the R7 backdrop color; an unsupported configuration is still refused. This is the declared display-off precedence."
+    "description": "A supported configuration in any of the four modes with R1 bit 6 clear publishes a field filled with the R7 backdrop color; external video and illegal combinations are still refused. This is the declared display-off precedence."
   },
   "frame": {
     "completed_at_tick": 59736,
@@ -4444,6 +4476,7 @@
       "external_video_display_off": {
         "mode": "graphics_i",
         "publishes": false,
+        "reason": "EXTERNAL_VIDEO",
         "registers": {
           "r0": 1,
           "r1": 0,
@@ -4460,6 +4493,7 @@
       "external_video_display_on": {
         "mode": "graphics_i",
         "publishes": false,
+        "reason": "EXTERNAL_VIDEO",
         "registers": {
           "r0": 1,
           "r1": 64,
@@ -4473,9 +4507,27 @@
         "status": "VIDEO_UNSUPPORTED",
         "supported": false
       },
+      "illegal_external_video": {
+        "mode": "illegal",
+        "publishes": false,
+        "reason": "ILLEGAL_MODE",
+        "registers": {
+          "r0": 1,
+          "r1": 88,
+          "r2": 0,
+          "r3": 0,
+          "r4": 0,
+          "r5": 0,
+          "r6": 0,
+          "r7": 0
+        },
+        "status": "VIDEO_UNSUPPORTED",
+        "supported": false
+      },
       "illegal_graphics_ii_multicolor": {
         "mode": "illegal",
         "publishes": false,
+        "reason": "ILLEGAL_MODE",
         "registers": {
           "r0": 2,
           "r1": 8,
@@ -4492,6 +4544,7 @@
       "illegal_text_multicolor": {
         "mode": "illegal",
         "publishes": false,
+        "reason": "ILLEGAL_MODE",
         "registers": {
           "r0": 0,
           "r1": 24,
@@ -4505,59 +4558,12 @@
         "status": "VIDEO_UNSUPPORTED",
         "supported": false
       },
-      "multicolor_display_off": {
-        "mode": "multicolor",
-        "publishes": false,
-        "registers": {
-          "r0": 0,
-          "r1": 8,
-          "r2": 0,
-          "r3": 0,
-          "r4": 0,
-          "r5": 0,
-          "r6": 0,
-          "r7": 0
-        },
-        "status": "VIDEO_UNSUPPORTED",
-        "supported": false
-      },
-      "multicolor_display_on": {
-        "mode": "multicolor",
-        "publishes": false,
-        "registers": {
-          "r0": 0,
-          "r1": 72,
-          "r2": 0,
-          "r3": 0,
-          "r4": 0,
-          "r5": 0,
-          "r6": 0,
-          "r7": 0
-        },
-        "status": "VIDEO_UNSUPPORTED",
-        "supported": false
-      },
-      "text_display_off": {
+      "text_external_video": {
         "mode": "text",
         "publishes": false,
+        "reason": "EXTERNAL_VIDEO",
         "registers": {
-          "r0": 0,
-          "r1": 16,
-          "r2": 0,
-          "r3": 0,
-          "r4": 0,
-          "r5": 0,
-          "r6": 0,
-          "r7": 0
-        },
-        "status": "VIDEO_UNSUPPORTED",
-        "supported": false
-      },
-      "text_display_on": {
-        "mode": "text",
-        "publishes": false,
-        "registers": {
-          "r0": 0,
+          "r0": 1,
           "r1": 80,
           "r2": 0,
           "r3": 0,
@@ -4570,13 +4576,13 @@
         "supported": false
       }
     },
-    "description": "Text (R1 bit 4), Multicolor (R1 bit 3), external video (R0 bit 0) and illegal mode combinations are refused with VIDEO_UNSUPPORTED and publish no frame, with display enabled or blank. Refusal takes precedence over the display-blank backdrop. R1 bit 7 is the 4/16K VRAM selector and is accepted; the model uses 16 KiB.",
+    "description": "External video (R0 bit 0) and illegal mode combinations are refused with VIDEO_UNSUPPORTED and publish no frame, with display enabled or blank. An illegal combination is reported ahead of external video. Refusal takes precedence over the display-blank backdrop. R1 bit 7 is the 4/16K VRAM selector and is accepted; the model uses 16 KiB.",
     "publishes": false,
     "status": "VIDEO_UNSUPPORTED"
   },
   "schema": 1,
   "source_citation": "TI TMS9918A/TMS9928A/TMS9929A Video Display Processors Data Manual, November 1982: Graphics II name/pattern/color addressing, the three screen thirds, the R3/R4 table selectors and masks, per-row color bytes, mode refusal and display-off precedence.",
-  "source_sha256": "336f99faac1e8cfa68d4c1f3ce4a154dc0300d9fc1efd8586d518898ff8e1ae7",
+  "source_sha256": "562f147861d858ed5a254609c51d504e7a0770eea6eed84877421b0657be0c3f",
   "status_facts": {
     "f_set_tick": 43776,
     "field_publish_tick": 59736,

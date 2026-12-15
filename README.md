@@ -5,9 +5,9 @@ bounded machine. It is experimental. This repository contains the core, its
 native tests, the original fixture generator, and a Linux x86_64 libretro
 adapter for RetroArch and ES-DE.
 
-**Preview status:** the libretro adapter is `0.4.0-preview.1`. It is not a
+**Preview status:** the libretro adapter is `0.5.0-preview.1`. It is not a
 compatibility claim, not a public ABI promise, and not a retail-software
-qualification. The core software version is `0.4.0`.
+qualification. The core software version is `0.5.0`.
 
 To embed the core in another host, see
 [docs/native-api.md](docs/native-api.md). For a LibFuturo profile, which does
@@ -18,6 +18,9 @@ not exist yet, see [docs/libfuturo-onboarding.md](docs/libfuturo-onboarding.md).
 - Full vendored Z80A CPU, 1 KiB RAM, and a deterministic machine.
 - Graphics I and Graphics II VDP output, including sprites with fifth-sprite
   and pattern-bit collision status.
+- Text (40x24 characters, no sprites) and Multicolor (64x48 color blocks, with
+  sprites) output. Both follow the [TI TMS9918A data manual](https://www.bitsavers.org/components/ti/TMS9900/TMS9918A_TMS9928A_TMS9929A_Video_Display_Processors_Data_Manual_Nov82.pdf)
+  and are not measured on hardware.
 - The full sprite Y range: `$00–$DF` is a normal screen coordinate and only
   `$E0–$FF` is a negative top bleed-in.
 - A declared 3-tone plus noise PSG model at 48 kHz mono PCM.
@@ -28,11 +31,13 @@ not exist yet, see [docs/libfuturo-onboarding.md](docs/libfuturo-onboarding.md).
 
 ## What is refused
 
-The core refuses Text and Multicolor modes, external video, mixed or illegal
-mode bits, mappers, non-admitted cartridge sizes, and unsupported profiles. The
-R1 bit 7 4/16K VRAM selector is accepted; the core models 16 KiB VRAM. A refused
-field presents black in the libretro adapter and logs a warning. That is a
-refusal, not a compatibility result.
+The core refuses external video, mixed or illegal mode bits, mappers,
+non-admitted cartridge sizes, and unsupported profiles. A mode change that takes
+two register writes can pass through a mixed setting, and a line that starts
+between the two writes refuses the field. The R1 bit 7 4/16K VRAM selector is
+accepted; the core models 16 KiB VRAM. A refused field presents black in the
+libretro adapter and logs a warning. That is a refusal, not a compatibility
+result.
 
 ## Linux x86_64 libretro preview
 
@@ -170,8 +175,10 @@ claim; `.info` declares `savestate_features = "serialized"`, not
   physical-hardware, analog-audio or A/V-sync claim.
 - No netplay or runahead determinism claim; the serialized state is host-local
   and not portable across schema versions or content changes.
-- Text, Multicolor and external video fields are refused; the R1 bit 7 4/16K
-  selector is accepted and the core models 16 KiB VRAM.
+- External video and mixed mode fields are refused; the R1 bit 7 4/16K selector
+  is accepted and the core models 16 KiB VRAM.
+- Text and Multicolor output is not measured on hardware, and drawing a mode
+  does not show that any game runs.
 - The libretro adapter is Linux x86_64 only in this preview.
 - Colors are the core's nominal palette, derived from the VDP data manual and
   not measured on any console or display.

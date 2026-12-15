@@ -1,7 +1,7 @@
 # LibFuturo onboarding: ColecoVision
 
 For a LibFuturo maintainer deciding whether, and how, to add a ColecoVision
-profile on ColecoLoco 0.4.0.
+profile on ColecoLoco 0.5.0.
 
 This document keeps three kinds of statement apart: what an installed consumer
 checks on every run, what was observed once in a trial, and what is only
@@ -19,10 +19,10 @@ proposed.
 
 ## Source to pin
 
-Source tag to pin: `v0.4.0-preview.1`
+Source tag to pin: `v0.5.0-preview.1`
 
-To pin by commit instead, that tag is
-`b7c601de21dd815507ff8e8dab6af582aa48dd97`.
+To pin by commit instead, run `git rev-list -n 1` on that tag and use the hash
+it prints.
 
 ## Get the library
 
@@ -54,18 +54,18 @@ cmake --install build --prefix "$PWD/stage"
 ```
 
 ```cmake
-find_package(ColecoLoco 0.4.0 EXACT CONFIG REQUIRED)
+find_package(ColecoLoco 0.5.0 EXACT CONFIG REQUIRED)
 target_link_libraries(your_target PRIVATE ColecoLoco::core)
 ```
 
-Only unversioned and exact `0.4.0` requests are accepted. The public header is
+Only unversioned and exact `0.5.0` requests are accepted. The public header is
 `colecoloco.h`; [native-api.md](native-api.md) is the reference.
 
 ## Profile values
 
 ### From the library
 
-| Value | 0.4.0 |
+| Value | 0.5.0 |
 |---|---|
 | Profile | `CV_PROFILE_BASE_NTSC` |
 | Video | 256x192, one palette index per byte (INDEX8), stride 256 |
@@ -77,7 +77,7 @@ Only unversioned and exact `0.4.0` requests are accepted. The public header is
 | Palette | `cv_get_palette_rgb888`: 16 RGB888 entries; nominal, derived from the VDP data manual, not measured |
 | Firmware | exactly 8192 bytes, supplied by the host |
 | Cartridge | flat image of exactly 8192, 16384, 24576 or 32768 bytes |
-| Behavior revision | `CV_BEHAVIOR_REVISION` = 1 |
+| Behavior revision | `CV_BEHAVIOR_REVISION` = 2 |
 | State schema | `CV_STATE_SCHEMA_VERSION` = 1; size from `cv_machine_get_state_size` |
 
 ### Proposed LibFuturo declarations
@@ -92,7 +92,7 @@ check them against the version you build.
 | `core_id` | `colecoloco` |
 | `effective_configuration_id` | `colecoloco-ntsc-default` (normal firmware route) |
 | `build_id` | the pinned ColecoLoco source revision |
-| `api_revision`, `behavior_revision` | `1`, `1` |
+| `api_revision`, `behavior_revision` | `1`, `1` (the profile's own first revision, not `CV_BEHAVIOR_REVISION`) |
 | `time_unit` | `LF_TIME_FRAME` |
 | frame rate numerator / denominator | `3579545` / `59736` |
 | `max_work_units`, `atomic_quantum_units`, `max_overshoot_units` | `1`, `1`, `0` |
@@ -108,13 +108,15 @@ check them against the version you build.
 
 These are original project-authored images under Apache-2.0. None is a console
 BIOS or a retail game. `fixtures/manifest.json` records their sizes and digests.
+This table describes 0.5.0. In 0.4.0, `adapter-refused.bin`
+did not exist; `adapter-text.bin` selected Text mode, which 0.4.0 refused.
 
 | File | Bytes | Use |
 |---|---:|---|
 | `firmware.bin` | 8192 | Replacement firmware for the normal firmware route; checks the cartridge header and enters the cartridge |
 | `gem-grid.bin` | 32768 | Small game: video, controller 1 play and tone cues |
 | `adapter-input.bin` | 32768 | Scans both controllers and stores four bytes at guest `$6080`-`$6083` |
-| `adapter-text.bin` | 32768 | Selects Text mode, which is refused |
+| `adapter-refused.bin` | 32768 | Selects external video, which is refused |
 | `av.bin` | 32768 | Plays a tone, scans input and draws it; boots by the diagnostic route |
 
 To build and install them with the library, add
@@ -152,6 +154,9 @@ this. Whoever builds the word must pick one key by value first.
 
 ## Verified by an installed consumer
 
+This section describes the 0.5.0 consumer. The 0.4.0 consumer used a Text field
+as its refused field.
+
 `tests/host_consumer/host.c` uses only the installed package and the fixtures
 above. Reproduce it from the source root with CMake, a C compiler and Python:
 
@@ -186,10 +191,11 @@ It asserts the following and no more.
 - **Save and restore.** After restoring a saved state, four further fields
   repeat the same RGB frames and PCM, both in the session that saved it and in a
   new one. The host keeps its own field and sample counters beside the state.
-- **Refused video mode.** A Text field returns `CV_STATUS_VIDEO_UNSUPPORTED` and
-  reports the Text refusal. Frame numbers, audio and input carry on, and frames
-  are presented again when the guest returns to Graphics I. Showing the last
-  good frame meanwhile (black if there is none) is the consumer's choice.
+- **Refused video mode.** A field with external video selected returns
+  `CV_STATUS_VIDEO_UNSUPPORTED` and reports the external-video refusal. Frame
+  numbers, audio and input carry on, and frames are presented again when the
+  guest switches external video off. Showing the last good frame meanwhile
+  (black if there is none) is the consumer's choice.
 
 ## Observed once in a trial
 
@@ -215,8 +221,8 @@ was not instrumented. In that run:
   PCM sample, and `0x00C26211` gave the same guest bytes.
 - A snapshot restored and replayed four equal frames; a short capture was
   refused. A control that skipped the restore failed.
-- A Text-mode guest returned `LF_OK` with solid black video marked valid, and
-  801 audio samples.
+- A Text-mode guest, which 0.4.0 refused, returned `LF_OK` with solid black
+  video marked valid, and 801 audio samples.
 
 Not done:
 
@@ -230,7 +236,7 @@ Not done:
 ## Decisions LibFuturo would need to make
 
 Each "Proposal" is ColecoLoco's suggestion. The decision is LibFuturo's. None of
-these needs a change to ColecoLoco 0.4.0.
+these needs a change to ColecoLoco 0.5.0.
 
 1. **BIOS plus cartridge.** A game needs two inputs, and `lf_load_request`
    carries one content span. The choices are a second span, which changes the
@@ -285,7 +291,10 @@ require hooks for this profile.
 ## Limits
 
 - No stock-BIOS or retail-software compatibility claim.
-- Text and Multicolor modes are refused, as is external video.
+- 0.5.0 draws Text and Multicolor, following the
+  [TI TMS9918A data manual](https://www.bitsavers.org/components/ti/TMS9900/TMS9918A_TMS9928A_TMS9929A_Video_Display_Processors_Data_Manual_Nov82.pdf)
+  and not measured on hardware. It refuses external video and mixed or illegal
+  mode bits. 0.4.0 refused Text and Multicolor.
 - No cartridge mappers, Super Game Module, ADAM or PAL.
 - No hardware-accuracy claim: video, audio and timing are model behavior.
 - No stable ABI.

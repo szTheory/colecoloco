@@ -10,9 +10,9 @@ extern "C" {
 
 /* Library version; the installed package accepts exactly this version. */
 #define CV_VERSION_MAJOR 0
-#define CV_VERSION_MINOR 4
+#define CV_VERSION_MINOR 5
 #define CV_VERSION_PATCH 0
-#define CV_VERSION_STRING "0.4.0"
+#define CV_VERSION_STRING "0.5.0"
 
 typedef struct cv_machine cv_machine;
 
@@ -133,7 +133,10 @@ enum cv_capability_bit {
     CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE = UINT64_C(1) << 8,
     CV_CAP_SAVE_STATE = UINT64_C(1) << 9,
     /* The borrowed mutable 1 KiB system-RAM span. */
-    CV_CAP_RAM_WRITE = UINT64_C(1) << 10
+    CV_CAP_RAM_WRITE = UINT64_C(1) << 10,
+    /* 40x24 Text and 64x48 Multicolor indexed frames. */
+    CV_CAP_VIDEO_TEXT = UINT64_C(1) << 11,
+    CV_CAP_VIDEO_MULTICOLOR = UINT64_C(1) << 12
 };
 
 enum cv_controller_direction_bit {
@@ -207,7 +210,7 @@ enum {
 /* Schema written by cv_machine_save_state. */
 #define CV_STATE_SCHEMA_VERSION 1
 /* Rises when guest-visible output for the same content and inputs changes. */
-#define CV_BEHAVIOR_REVISION 1
+#define CV_BEHAVIOR_REVISION 2
 
 /* The nominal palette has one R, G, B triple per color index. */
 enum {
@@ -235,8 +238,8 @@ typedef enum cv_video_mode {
 
 typedef enum cv_video_refusal {
     CV_VIDEO_REFUSAL_NONE = 0,
-    CV_VIDEO_REFUSAL_TEXT,
-    CV_VIDEO_REFUSAL_MULTICOLOR,
+    CV_VIDEO_REFUSAL_TEXT,        /* reserved: no longer reported */
+    CV_VIDEO_REFUSAL_MULTICOLOR,  /* reserved: no longer reported */
     CV_VIDEO_REFUSAL_EXTERNAL_VIDEO,
     CV_VIDEO_REFUSAL_ILLEGAL_MODE
 } cv_video_refusal;

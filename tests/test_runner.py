@@ -272,6 +272,7 @@ EXPECTED_UNIT_TESTS = (
     ("PackageArchiveControls", "test_extracted_archive_refusal_controls_restore_and_readmit_bytes"),
     ("PackageArchiveControls", "test_owned_schema1_archive_is_replaceable_only_with_valid_av_proof"),
     ("PackageArchiveControls", "test_prior_version_report_is_replaceable_by_current_version"),
+    ("PackageArchiveControls", "test_prior_report_may_list_only_retired_fixture_extras"),
     ("PackageArchiveControls", "test_admitted_report_replacement_refuses_inode_and_content_races"),
     ("PackageArchiveControls", "test_duplicate_json_keys_are_rejected_for_package_reports_and_metadata"),
     ("PackageArchiveControls", "test_unsafe_archive_names_are_rejected_before_extraction_writes"),
@@ -436,7 +437,7 @@ class BuildIdentityControls(unittest.TestCase):
         self.assertTrue(identity_path.is_file(), f"missing generated identity: {identity_path}")
         identity = json.loads(identity_path.read_text(encoding="utf-8"))
         self.assertEqual(identity["project"], "ColecoLoco")
-        self.assertEqual(identity["version"], "0.4.0")
+        self.assertEqual(identity["version"], "0.5.0")
         self.assertEqual(identity["configuration"], configuration)
         return identity
 
@@ -465,7 +466,7 @@ class BuildIdentityControls(unittest.TestCase):
                                         f"missing generated identity: {identity_path}")
                         identity = json.loads(identity_path.read_text(encoding="utf-8"))
                         self.assertEqual(identity["project"], "ColecoLoco")
-                        self.assertEqual(identity["version"], "0.4.0")
+                        self.assertEqual(identity["version"], "0.5.0")
                         self.assertEqual(identity["configuration"], configuration)
 
 
@@ -1011,7 +1012,7 @@ class PackageArchiveControls(unittest.TestCase):
             self.assertGreater(report["roundtrip"]["duration_seconds"], 0)
 
     def test_archive_roundtrip_validator_rejects_nested_tampering_and_bad_duration(self) -> None:
-        check._validate_archive_roundtrip(self._valid_archive_roundtrip(), "0.4.0")
+        check._validate_archive_roundtrip(self._valid_archive_roundtrip(), "0.5.0")
         mutations = (
             lambda proof: proof.update(extra="not admitted"),
             lambda proof: proof["boot_result"]["results"].update(header_boot="failed"),
@@ -1030,13 +1031,13 @@ class PackageArchiveControls(unittest.TestCase):
                 proof = json.loads(json.dumps(self._valid_archive_roundtrip()))
                 mutate(proof)
                 with self.assertRaises(check.CheckFailure):
-                    check._validate_archive_roundtrip(proof, "0.4.0")
+                    check._validate_archive_roundtrip(proof, "0.5.0")
         for invalid_duration in (True, "1.25", 0, -1, float("nan"), float("inf")):
             with self.subTest(duration=invalid_duration):
                 proof = self._valid_archive_roundtrip()
                 proof["duration_seconds"] = invalid_duration
                 with self.assertRaisesRegex(check.CheckFailure, "duration"):
-                    check._validate_archive_roundtrip(proof, "0.4.0")
+                    check._validate_archive_roundtrip(proof, "0.5.0")
 
     def test_extracted_archive_refusal_controls_restore_and_readmit_bytes(self) -> None:
         with tempfile.TemporaryDirectory(prefix="colecoloco-extracted-refusal-control-") as temp_name:
@@ -1158,15 +1159,56 @@ class PackageArchiveControls(unittest.TestCase):
                 report_path, qualification, target, expected_payload)
             self.assertIsNotNone(admission)
 
-            current_archive_name = check._expected_archive_name(target, digest, "0.4.0")
+            current_archive_name = check._expected_archive_name(target, digest, "0.5.0")
             (qualification / current_archive_name).write_bytes(archive)
             current_report = dict(report)
-            current_report["software_version"] = "0.4.0"
+            current_report["software_version"] = "0.5.0"
             current_report["archive"] = current_archive_name
             current_report["roundtrip"] = self._valid_archive_roundtrip()
             current_bytes = (json.dumps(current_report, sort_keys=True) + "\n").encode()
             check.atomic_write_report(report_path, current_bytes, replace_admission=admission)
             self.assertEqual(report_path.read_bytes(), current_bytes)
+
+    def test_prior_report_may_list_only_retired_fixture_extras(self) -> None:
+        for extra, admitted in (("adapter-text.bin", True),
+                                ("bios-like-text-firmware.bin", True),
+                                ("unknown-image.bin", False)):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory(
+                    prefix="colecoloco-retired-name-control-") as temp_name:
+                root = Path(temp_name)
+                prefix = root / "prefix"
+                (prefix / "pkg/data").mkdir(parents=True)
+                (prefix / "pkg/data/image.bin").write_bytes(b"fixture")
+                expected_payload = check.package_tree_map(prefix)
+                (prefix / "pkg/data" / extra).write_bytes(b"old fixture")
+                payload = check.package_tree_map(prefix)
+                archive = check.normalized_package_archive(prefix, payload)
+                digest = check.sha256(archive)
+                target = {
+                    "target_os": "Darwin", "target_architecture": "arm64",
+                    "compiler_id": "AppleClang", "compiler_version": "21.0.0",
+                    "generator": "Unix Makefiles", "configuration": "Release",
+                    "cmake_version": "4.4.3",
+                }
+                qualification = root / "qualification"
+                qualification.mkdir()
+                archive_name = check._expected_archive_name(target, digest, "0.4.0")
+                (qualification / archive_name).write_bytes(archive)
+                report_path = qualification / "package.json"
+                report = {
+                    "schema": 2, "software_version": "0.4.0", "archive": archive_name,
+                    "archive_sha256": digest, "archive_bytes": len(archive),
+                    "observed_target": target, "payload": payload,
+                    "roundtrip": self._valid_archive_roundtrip(),
+                }
+                report_path.write_bytes((json.dumps(report, sort_keys=True) + "\n").encode())
+                if admitted:
+                    self.assertIsNotNone(check.validate_existing_qualification_report(
+                        report_path, qualification, target, expected_payload))
+                else:
+                    with self.assertRaisesRegex(check.CheckFailure, "unexpected path inventory"):
+                        check.validate_existing_qualification_report(
+                            report_path, qualification, target, expected_payload)
 
     def test_archive_roundtrip_validator_is_version_aware(self) -> None:
         check._validate_archive_roundtrip(self._valid_legacy_archive_roundtrip(), "0.1.0")
@@ -1178,7 +1220,7 @@ class PackageArchiveControls(unittest.TestCase):
                 json.loads(json.dumps(self._valid_archive_roundtrip())), "0.1.0")
         with self.assertRaisesRegex(check.CheckFailure, "not admitted"):
             check._validate_archive_roundtrip(
-                json.loads(json.dumps(self._valid_archive_roundtrip())), "0.5.0")
+                json.loads(json.dumps(self._valid_archive_roundtrip())), "0.6.0")
 
     def test_unsafe_archive_names_are_rejected_before_extraction_writes(self) -> None:
         expected = self._small_expected()
@@ -2673,7 +2715,10 @@ class DocsContractControls(unittest.TestCase):
         check.verify_docs_claims(ROOT / "docs")
         # Controls: a superseded version phrase and a missing accuracy label.
         stale = "still states the superseded 0.3.0 version"
-        controls = tuple(
+        previous = "still states the superseded 0.4.0 version"
+        controls = (
+            ("supported-behavior.md", lambda text: text + "\nColecoLoco 0.4.0\n", previous),
+        ) + tuple(
             (name, lambda text, added=added: text + "\n" + added + "\n", stale)
             for name, added in (
                 ("supported-behavior.md", "ColecoLoco 0.3.0"),
@@ -2683,7 +2728,18 @@ class DocsContractControls(unittest.TestCase):
             )) + (
             ("native-api.md", lambda text: text.replace("not measured", "measured"),
              "omits the required claim: not measured"),
-        )
+        ) + tuple(
+            (name, lambda text, added=added: text + "\n" + added + "\n",
+             "retains a stale claim")
+            for name, added in (
+                ("verification.md", "Multicolor, which remain refused"),
+                ("supported-behavior.md",
+                 "Text (R1 bit 4), Multicolor (R1 bit 3), external video"),
+                ("native-api.md", "Supported output is Graphics I or Graphics II."),
+                ("native-api.md", "Supported output is Graphics I\nor Graphics II."),
+                ("verification.md", "Qualified video is Graphics I or Graphics II with"),
+                ("verification.md", "with the Text mode and Text reason"),
+            ))
         for name, mutate, reason in controls:
             with self.subTest(document=name, reason=reason), tempfile.TemporaryDirectory(
                     prefix="colecoloco-docs-control-") as temp_name:

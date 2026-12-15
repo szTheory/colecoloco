@@ -124,8 +124,8 @@ unchanged scan loop there, so the libretro adapter can boot it through
 `firmware.bin` using the normal-firmware route. The raw bytes and indicator
 layout are identical to `input.bin`; only the header and entry address differ.
 
-`adapter-text.bin` is a header-bearing 32 KiB guest that sets R0=`$00` and
-R1=`$50` (Text plus display on) and halts. It exists only to exercise the
+`adapter-refused.bin` is a header-bearing 32 KiB guest that sets R0=`$01` and
+R1=`$40` (external video, ExternalVideo reason) and halts. It exists only to exercise the
 libretro adapter's query-driven refusal diagnostic; it is not a playable guest
 and makes no stock-BIOS claim.
 
@@ -143,10 +143,11 @@ counter at `$6081/$6082` and returns with `RETN`. `bios-like-cart.bin` sets
 entry and completion markers, sets R1=`$E0` (VDP IE on) and loops; frames
 publish at 59,736 and 119,472 ticks with the first NMI at 43,776.
 
-Four controls make the causal claims testable. `bios-like-text-firmware.bin`
-sets R1=`$50` and loops without validating or entering any cartridge, so the
-field is refused as Text. `bios-like-bad-header-cart.bin` carries `00 AA`; the
-positive firmware writes its `$E1` validation marker and never enters it.
+Four controls make the causal claims testable. `bios-like-refused-firmware.bin`
+sets R0=`$01` and R1=`$40` and loops without validating or entering any cartridge,
+so the field is refused as external video (ExternalVideo reason).
+`bios-like-bad-header-cart.bin` carries `00 AA`; the positive firmware writes
+its `$E1` validation marker and never enters it.
 `bios-like-no-nmi-firmware.bin` and `bios-like-no-nmi-cart.bin` set the
 firmware, entry and completion markers but leave VDP IE off, so the NMI counter
 stays zero. All six images are original project-authored work under the Apache
