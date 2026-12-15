@@ -199,7 +199,7 @@ License, Version 2.0, with no imported firmware, game bytes or assets.
 background, five solid sprite patterns at `$1000`, and five SAT entries at
 `$1B00` with Y `$1F`; entries 0 and 1 overlap at x=4..7. After enabling display
 last it polls `$A1` and stores the first `$64` (5S+C+FS 4) and second `$04` (FS
-preserved) status bytes at `$6081`/`$6082`. The independent row-32 oracle is
+kept until the next scanned line) status bytes at `$6081`/`$6082`. The independent row-32 oracle is
 colors 10, 12, 4, 13, 14 and 4 across x=0..39 and index 4 elsewhere.
 `video-graphics-ii.bin` is an original 32 KiB Graphics II guest that writes
 six block-boundary pattern/color rows and enables display last. Its independent

@@ -68,7 +68,7 @@ the same outputs. It admits flat cartridges of exactly 8,192, 16,384, 24,576 or
 32,768 bytes, renders Graphics I, Graphics II, Text, Multicolor and sprites, saves and restores
 state with deterministic rewind, exposes exactly the 1 KiB system-RAM map to a
 host, and works through both an installed and a relocated consumer package. The
-causal must-fail controls show the oracles can fail for their named reasons.
+causal must-fail controls show the oracles can fail for their named reasons. Sound and timing items are model-derived or cited as stated, and the noise cross-check changed nothing.
 
 **What it cannot prove.** The evidence cannot prove stock BIOS boot, retail
 cartridge behavior, physical controller behavior, hardware accuracy, analog
@@ -102,7 +102,7 @@ registration order: `installed.tracer`, `api.contract`, `boot.contract`,
 | `package.relocated` | Same consumer after moving the install prefix |
 | `package.data_installed` | Six diagnostic consumers use admitted data from the installed prefix |
 | `package.data_relocated` | The six consumers repeat after the prefix moves and package data is rediscovered |
-| `package.version_exact` | Unversioned and exact 0.5.0 discovery succeeds; an older and a newer versioned request are refused |
+| `package.version_exact` | Unversioned and exact 0.6.0 discovery succeeds; an older and a newer versioned request are refused |
 | `package.provenance` | Installed source records, notices, build identity and data match checked expectations |
 | `control.package_integrity` | Each of 12 named package corruptions, including a boot image digest and boot consumer source, is refused before guest execution |
 | `package.archive_roundtrip` | The exact qualified prefix archive passes bounded preflight and byte/hash checks, six extracted refusal controls, and actual boot/game/A/V proof |
@@ -319,7 +319,7 @@ occupancy tests enter the counted path while the five-counter schema and the
 recipe stay unchanged. Phase 11 corrected the `background_samples` definition
 text to name the latched mode's sampler (Graphics I or Graphics II) and
 re-emitted all four manifests; the numeric counters and totals did not change.
-Version 0.5.0 added two cases without changing the earlier ones: Text totals
+The release that added Text and Multicolor drawing added two cases without changing the earlier ones: Text totals
 95,232 (no sprite work and 240 background samples per line) and Multicolor
 totals 104,608, the same as the normal Graphics I recipe.
 
@@ -415,8 +415,9 @@ the verified immutable `actions/checkout` v7.0.1 commit pin with credential
 persistence disabled, then runs exactly `python3 tools/check.py`. The workflow
 does not install project dependencies or add cache, upload, matrix or release
 steps. The pin and local lint are mitigations for the external action/hosted
-runner boundary; a hosted run has passed for the previous public preview, in
-about 8 minutes; none is recorded for this version before publication. The
+runner boundary; a hosted run of the check workflow passed on the commit of the
+previous public preview, in about 4 minutes 33 seconds (start to last update as
+reported by the host); none is recorded for this version before publication. The
 checked-in workflow passes local `actionlint` 1.7.12. Run `actionlint` locally when changing the
 workflow, and verify any action version update against its public release and
 commit before changing the immutable pin.
@@ -597,7 +598,7 @@ and `$6083`/`$6084`/`$6085` are `$95`/`$FF`/`$FF`. `video-sprites.bin` sets
 Graphics I background pattern zero, five solid sprite patterns at `$1000`, and
 five SAT entries at `$1B00` with Y `$1F`; entries 0 and 1 overlap at x=4..7.
 The guest polls `$A1` and stores the first `$64` (5S+C+FS 4) and second `$04`
-(FS preserved) status bytes. Row 32 is colors 10, 12, 4, 13, 14, 4 across
+(FS kept until the next scanned line) status bytes. Row 32 is colors 10, 12, 4, 13, 14, 4 across
 x=0..39 and index 4 elsewhere. `video-graphics-ii.bin` writes six
 block-boundary pattern/color rows and enables display last; rows 0, 63, 64,
 127, 128 and 191 are the six independent literals `2`, `10`, `(x&7)<4 ? 3 : 4`,
@@ -703,6 +704,8 @@ do not establish the detail. Noise feedback is cross-checked against the
 an implementation-oriented secondary source rather than primary silicon
 qualification.
 
+The noise cross-check changed nothing. The TI datasheet states XOR feedback, clear on noise-control write and the rates, but no width, taps or seed. SMS Power lists 15 bits with taps 0 and 1 for ColecoVision, equal to the core. MAME's SN76489A constants and SMS Power's sample code differ from the core only by one shift of noise start-up phase (computed locally, not measured). The Sega 16-bit, 15-bit taps 0/3 and Tandy tap variants are excluded by frozen controls.
+
 The emulator's declared model uses a nominal 10.738635 MHz VDP master, 3:1
 master-to-CPU ratio and master/2 pixel events. It models 342 dot positions per
 line, 262 lines per field, 228 CPU ticks per line and a reset origin at pixel
@@ -711,7 +714,9 @@ the measured test guest's active-raster data OUT was serviced at tick 21899.
 F occurs at tick 43776 and then every 59736 ticks; full fields publish at
 59736, 119472 and later field boundaries. These are source-supported nominal
 counts and deterministic project phase/order policies, not measurements of
-board-level fetch arbitration or reset phase.
+board-level fetch arbitration or reset phase. F is set at the end of the last active line (tick 43776, line 192 dot 0) per the TI manual and Sean Young. MAME sets F one line later and the horizontal dot is not pinned by any source read; both are open unknowns, as are sprite Y `$E0`, FS on display-off or Text lines and a half-written control pair followed by a data-port access. A guest-observed oracle polls with a window of 43787 to 43835 ticks for the first observed F and an NMI counter 51 to 64 ticks after F, derived from Zilog instruction timings; it passes against the unchanged F position.
+
+Sound and timing items are model-derived or cited as stated: a VDP register write sets the VRAM address and FS tracks the last visited sprite entry, both model-derived (behavior revision 3). No replay or PCM golden was re-emitted for this revision. The four VDP oracle manifests were re-emitted once: vdp-oracle-v1.json and graphics-ii-oracle-v1.json because status facts were added, the other two only because the oracle's source digest changed, with no pixel or counter change.
 
 Qualified video is Graphics I, Graphics II, Text or Multicolor with external
 video off when display is enabled. Graphics I, Graphics II and Multicolor

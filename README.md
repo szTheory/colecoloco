@@ -5,9 +5,9 @@ bounded machine. It is experimental. This repository contains the core, its
 native tests, the original fixture generator, and a Linux x86_64 libretro
 adapter for RetroArch and ES-DE.
 
-**Preview status:** the libretro adapter is `0.5.0-preview.1`. It is not a
+**Preview status:** the libretro adapter is `0.6.0-preview.1`. It is not a
 compatibility claim, not a public ABI promise, and not a retail-software
-qualification. The core software version is `0.5.0`.
+qualification. The core software version is `0.6.0`.
 
 To embed the core in another host, see
 [docs/native-api.md](docs/native-api.md). For a LibFuturo profile, which does
@@ -180,8 +180,24 @@ claim; `.info` declares `savestate_features = "serialized"`, not
 - Text and Multicolor output is not measured on hardware, and drawing a mode
   does not show that any game runs.
 - The libretro adapter is Linux x86_64 only in this preview.
+- Behavior revision 3 changes two VDP behaviors: a register write sets the
+  VRAM address with no read-ahead, and status bits 4-0 follow the last visited
+  sprite entry. Both are model-derived and not measured on hardware. The sound
+  noise generator did not change. F is set at the end of the last active line (tick 43776, line 192 dot 0) per the TI manual and Sean Young; the horizontal dot is not established by any source read and MAME sets F one line later; both are open unknowns. The noise start-up phase and sprite
+  Y `$E0` are also open unknowns. A guest-observed oracle polls with a window of 43787 to 43835 ticks for the first observed F and an NMI counter 51 to 64 ticks after F, derived from Zilog instruction timings. Sources: the
+  [TI TMS9918A data manual](https://www.bitsavers.org/components/ti/TMS9900/TMS9918A_TMS9928A_TMS9929A_Video_Display_Processors_Data_Manual_Nov82.pdf), the
+  [Zilog Z80 User Manual](https://www.zilog.com/docs/z80/z80cpu_um.pdf) and the
+  [MAME ColecoVision driver](https://github.com/mamedev/mame/blob/ca22ea616c031b9afeb5dad5533d419278c90c43/src/mame/coleco/coleco.cpp); see
+  [docs/supported-behavior.md](docs/supported-behavior.md) and
+  [docs/verification.md](docs/verification.md).
 - Colors are the core's nominal palette, derived from the VDP data manual and
   not measured on any console or display.
+
+## Owner probe
+
+The release tarball also carries `colecoloco_probe`, a small statically linked
+tool that checks your own BIOS and cartridge folder without a frontend. See
+[docs/owner-probe.md](docs/owner-probe.md).
 
 ## Build from source
 

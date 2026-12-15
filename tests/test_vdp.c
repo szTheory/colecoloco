@@ -1855,16 +1855,18 @@ static int test_collision_guest_trace(void) {
     REQUIRE(cv_machine_load_flat_cartridge(
                 machine, (cv_byte_span){cart, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
             "could not load collision status guest");
+    /* The scan ends at the entry-2 terminator, so FS holds 2 (fs_tracking_cases:
+       FS follows the last visited entry); a status read keeps it, so the low bits stay 2. */
     seed_collision_pair(machine, UINT8_C(0xFF));
     REQUIRE(advance_exact(machine, UINT64_C(1000)),
             "collision status guest did not complete within its fixed budget");
     REQUIRE(machine->pins & Z80_HALT,
             "CPU did not execute the collision status guest through HALT");
     REQUIRE(cv_machine_peek_ram(machine, UINT16_C(0x6100), &value) == CV_STATUS_OK &&
-                value == UINT8_C(0x20),
+                value == UINT8_C(0x22),
             "guest status read did not observe the collision bit");
     REQUIRE(cv_machine_peek_ram(machine, UINT16_C(0x6101), &value) == CV_STATUS_OK &&
-                value == UINT8_C(0x00),
+                value == UINT8_C(0x02),
             "second status read did not observe C cleared after the read");
 
 cleanup:
@@ -3180,7 +3182,8 @@ static int test_multicolor_sprite_status(void) {
         machine->vdp.registers[1] = modes[index];
         machine->vdp.status = 0;
         REQUIRE(publish_field(machine, pixels), "a collision field did not publish");
-        REQUIRE(machine->vdp.status == (uint8_t)(CV_VDP_STATUS_F | CV_VDP_STATUS_C),
+        /* The pair ends at the entry-2 terminator, so FS holds 2 (fs_tracking_cases). */
+        REQUIRE(machine->vdp.status == (uint8_t)(CV_VDP_STATUS_F | CV_VDP_STATUS_C | 2u),
                 "the collision status byte differs between Graphics I and Multicolor");
         cv_machine_destroy(machine);
         machine = NULL;
@@ -3383,11 +3386,337 @@ cleanup:
     return result;
 }
 
+/* Guest-observed F and NMI position. The numbers come from the manifest keys
+   f_guest_observation and nmi_guest_observation in tests/fixtures/vdp-oracle-v1.json.
+   They are derived from Zilog Z80 T-state tables (IN 11, store 13, BIT 8, JR taken
+   12; poll period 44), not from emulator output. F is set at tick 43776. Ticks are
+   whole guest ticks counted by advance_exact from machine creation. */
+static int test_guest_observed_f_and_nmi_position(void) {
+    int result = 1;
+    cv_machine *machine = NULL;
+    uint8_t *cart = (uint8_t *)calloc(CV_CARTRIDGE_SIZE_BYTES, 1);
+    const uint8_t handler[] = {
+        UINT8_C(0x3A), UINT8_C(0x80), UINT8_C(0x60), /* LD A,($6080) */
+        UINT8_C(0x3C),                               /* INC A */
+        UINT8_C(0x32), UINT8_C(0x80), UINT8_C(0x60), /* LD ($6080),A */
+        UINT8_C(0xED), UINT8_C(0x45)                /* RETN, deliberately no status read */
+    };
+    size_t position = 0;
+    size_t index;
+    uint64_t tick;
+    uint8_t value = 0;
+    uint8_t count = 0;
+    bool observed = false;
+
+    REQUIRE(cart != NULL, "could not allocate guest-observed F guest");
+    cart[position++] = UINT8_C(0x31); /* LD SP,$7FFF */
+    cart[position++] = UINT8_C(0xFF);
+    cart[position++] = UINT8_C(0x7F);
+    emit_guest_in(cart, &position, UINT8_C(0xA1));          /* poll: IN A,($A1) */
+    emit_guest_store_a(cart, &position, UINT16_C(0x6100));  /* LD ($6100),A */
+    cart[position++] = UINT8_C(0xCB);                       /* BIT 7,A */
+    cart[position++] = UINT8_C(0x7F);
+    cart[position++] = UINT8_C(0x28);                       /* JR Z,poll */
+    cart[position++] = UINT8_C(0xF7);
+    cart[position++] = UINT8_C(0x76);                       /* HALT */
+    REQUIRE(make_machine(&machine), "could not create guest-observed F machine");
+    REQUIRE(cv_machine_load_flat_cartridge(
+                machine, (cv_byte_span){cart, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
+            "could not load guest-observed F guest");
+    REQUIRE(advance_exact(machine, UINT64_C(43786)),
+            "could not advance to the frozen earliest F store tick minus one");
+    REQUIRE(cv_machine_peek_ram(machine, UINT16_C(0x6100), &value) == CV_STATUS_OK &&
+                (value & UINT8_C(0x80)) == 0,
+            "guest observed F before the frozen earliest store tick 43787");
+    for (tick = UINT64_C(43786); tick < UINT64_C(43835) && !observed; ++tick) {
+        REQUIRE(advance_exact(machine, 1), "could not step the F polling guest");
+        observed = cv_machine_peek_ram(machine, UINT16_C(0x6100), &value) == CV_STATUS_OK &&
+                   (value & UINT8_C(0x80)) != 0;
+    }
+    REQUIRE(observed, "guest had not observed F by the frozen latest store tick 43835");
+    free(cart);
+    cart = NULL;
+    cv_machine_destroy(machine);
+    machine = NULL;
+
+    cart = (uint8_t *)calloc(CV_CARTRIDGE_SIZE_BYTES, 1);
+    REQUIRE(cart != NULL, "could not allocate guest-observed NMI guest");
+    position = 0;
+    cart[position++] = UINT8_C(0x31);
+    cart[position++] = UINT8_C(0xFF);
+    cart[position++] = UINT8_C(0x7F);
+    for (index = 0; index < sizeof(handler); ++index) {
+        cart[position++] = UINT8_C(0x3E);
+        cart[position++] = handler[index];
+        cart[position++] = UINT8_C(0x32);
+        cart[position++] = (uint8_t)index;
+        cart[position++] = UINT8_C(0x60);
+    }
+    emit_guest_ld_a(cart, &position, UINT8_C(0x20));
+    emit_guest_out(cart, &position, UINT8_C(0xA1));
+    emit_guest_ld_a(cart, &position, UINT8_C(0x81));
+    emit_guest_out(cart, &position, UINT8_C(0xA1));
+    cart[position++] = UINT8_C(0x76); /* HALT; JR back to HALT after NMI */
+    cart[position++] = UINT8_C(0x18);
+    cart[position++] = UINT8_C(0xFD);
+    REQUIRE(make_machine(&machine), "could not create guest-observed NMI machine");
+    REQUIRE(cv_machine_load_flat_cartridge(
+                machine, (cv_byte_span){cart, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
+            "could not load guest-observed NMI guest");
+    REQUIRE(advance_exact(machine, UINT64_C(43776) + 50) &&
+                cv_machine_peek_ram(machine, UINT16_C(0x6080), &count) == CV_STATUS_OK &&
+                count == 0,
+            "NMI handler stored before the frozen 51-tick minimum after F");
+    REQUIRE(advance_exact(machine, 14) &&
+                cv_machine_peek_ram(machine, UINT16_C(0x6080), &count) == CV_STATUS_OK &&
+                count == UINT8_C(1),
+            "NMI handler had not run within the frozen 64 ticks after F");
+
+cleanup:
+    free(cart);
+    cv_machine_destroy(machine);
+    return result;
+}
+
+/* Register-write address rule, from the manifest key register_write_address in
+   tests/fixtures/vdp-oracle-v1.json. Model-derived: the TI manual says only that the
+   CPU address is destroyed by a register write; MAME and openMSX agree on the value
+   ((second & 0x3F) << 8) | first, with no read-ahead.
+   Open unknown, recorded in the manifest: MAME and openMSX also change the address
+   low byte on the first control byte; the core deliberately does not (case 4). */
+static int test_register_write_sets_address(void) {
+    int result = 1;
+    cv_machine *machine = NULL;
+    uint8_t *cart = (uint8_t *)calloc(CV_CARTRIDGE_SIZE_BYTES, 1);
+    size_t position = 0;
+    size_t index;
+    static const struct { uint16_t start; uint8_t first; uint8_t second; uint16_t expected; }
+        table[] = {
+            {UINT16_C(0x1234), UINT8_C(0xFF), UINT8_C(0x81), UINT16_C(0x01FF)},
+            {UINT16_C(0x1234), UINT8_C(0x00), UINT8_C(0x82), UINT16_C(0x0200)},
+            {UINT16_C(0x1234), UINT8_C(0xFF), UINT8_C(0xBB), UINT16_C(0x3BFF)},
+        };
+
+    REQUIRE(cart != NULL, "could not allocate register-write guest");
+    REQUIRE(make_machine(&machine), "could not create register-write machine");
+
+    /* Case 1: a register write inside a VRAM write stream. The stream address low byte
+       equals the first byte on purpose; case 2 separates a latch from an address low byte. */
+    set_vdp_address(machine, UINT16_C(0x0133), false);
+    (void)service_io(machine, UINT16_C(0x00A0), true, UINT8_C(0xA1));
+    write_vdp_register(machine, 7, UINT8_C(0x34));
+    REQUIRE(machine->vdp.address == UINT16_C(0x0734) &&
+                machine->vdp.registers[7] == UINT8_C(0x34) &&
+                !machine->vdp.control_pending &&
+                machine->vdp.vram[UINT16_C(0x0134)] == 0,
+            "register write did not leave the address at the frozen value");
+    (void)service_io(machine, UINT16_C(0x00A0), true, UINT8_C(0x5C));
+    REQUIRE(machine->vdp.vram[UINT16_C(0x0734)] == UINT8_C(0x5C),
+            "register write did not leave the address at the frozen value");
+
+    /* Case 2: a state-shaped pending byte with a different address low byte. */
+    machine->vdp.address = UINT16_C(0x1299);
+    machine->vdp.control_latch = UINT8_C(0x34);
+    machine->vdp.control_pending = true;
+    (void)service_io(machine, UINT16_C(0x00A1), true, UINT8_C(0x87));
+    REQUIRE(machine->vdp.address == UINT16_C(0x0734) && !machine->vdp.control_pending,
+            "register write did not complete from the stored control latch");
+
+    /* Case 3: frozen table; every start address low byte differs from the first byte. */
+    for (index = 0; index < sizeof(table) / sizeof(table[0]); ++index) {
+        machine->vdp.address = table[index].start;
+        (void)service_io(machine, UINT16_C(0x00A1), true, table[index].first);
+        (void)service_io(machine, UINT16_C(0x00A1), true, table[index].second);
+        REQUIRE(machine->vdp.address == table[index].expected,
+                "register write address differs from a frozen table case");
+    }
+
+    /* Case 4: a lone first control byte leaves the address alone (open unknown). */
+    machine->vdp.address = UINT16_C(0x1234);
+    machine->vdp.control_pending = false;
+    (void)service_io(machine, UINT16_C(0x00A1), true, UINT8_C(0xAB));
+    REQUIRE(machine->vdp.address == UINT16_C(0x1234) && machine->vdp.control_pending,
+            "a lone first control byte changed the address");
+    machine->vdp.control_pending = false;
+
+    /* Case 5: no read-ahead; the read buffer keeps its value. */
+    machine->vdp.vram[UINT16_C(0x0200)] = UINT8_C(0x77);
+    machine->vdp.read_buffer = UINT8_C(0x5A);
+    machine->vdp.address = UINT16_C(0x1234);
+    (void)service_io(machine, UINT16_C(0x00A1), true, UINT8_C(0x00));
+    (void)service_io(machine, UINT16_C(0x00A1), true, UINT8_C(0x82));
+    REQUIRE(machine->vdp.read_buffer == UINT8_C(0x5A),
+            "register write changed the read buffer or read ahead");
+    cv_machine_destroy(machine);
+    machine = NULL;
+
+    /* Case 6: real Z80 guest through the mirrored control port $BD and data port $BC. */
+    cart[position++] = UINT8_C(0x31); /* LD SP,$7FFF */
+    cart[position++] = UINT8_C(0xFF);
+    cart[position++] = UINT8_C(0x7F);
+    emit_guest_vdp_address(cart, &position, UINT16_C(0x0300), false);
+    emit_guest_ld_a(cart, &position, UINT8_C(0x11));
+    emit_guest_out(cart, &position, UINT8_C(0xA0));
+    emit_guest_ld_a(cart, &position, UINT8_C(0x34));
+    emit_guest_out(cart, &position, UINT8_C(0xBD));
+    emit_guest_ld_a(cart, &position, UINT8_C(0x87));
+    emit_guest_out(cart, &position, UINT8_C(0xBD));
+    emit_guest_ld_a(cart, &position, UINT8_C(0x22));
+    emit_guest_out(cart, &position, UINT8_C(0xBC));
+    cart[position++] = UINT8_C(0x76); /* HALT */
+    REQUIRE(make_machine(&machine), "could not create register-write guest machine");
+    REQUIRE(cv_machine_load_flat_cartridge(
+                machine, (cv_byte_span){cart, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
+            "could not load register-write guest");
+    REQUIRE(advance_exact(machine, UINT64_C(1000)) && (machine->pins & Z80_HALT),
+            "register-write guest did not complete within its fixed budget");
+    REQUIRE(machine->vdp.vram[UINT16_C(0x0300)] == UINT8_C(0x11) &&
+                machine->vdp.vram[UINT16_C(0x0734)] == UINT8_C(0x22),
+            "guest register write in a VRAM stream wrote the next byte to the wrong address");
+
+cleanup:
+    free(cart);
+    cv_machine_destroy(machine);
+    return result;
+}
+
+/* FS tracking. Literals come from the manifest key fs_tracking_cases in
+   tests/fixtures/vdp-oracle-v1.json. Model-derived: the TI manual documents FS only
+   while 5S is set; MAME and the F18A description agree that FS otherwise holds the
+   last visited sprite entry. Open unknowns recorded in the manifest: a display-off
+   line leaves FS unchanged here (MAME gives 31 after a status read), and FS is frozen
+   at 4 with 5S clear when F is pending on a fifth-sprite line. */
+static int advance_to_line_sample(cv_machine *machine, uint16_t line) {
+    const uint64_t target = (uint64_t)line * 228u + 1u;
+    return machine->guest_ticks <= target &&
+           advance_exact(machine, target - machine->guest_ticks);
+}
+
+static void seed_fs_scene(cv_machine *machine, unsigned int terminator_entry) {
+    unsigned int entry;
+    seed_sprite_base(machine, UINT8_C(0x40));
+    for (entry = 0; entry < 32; ++entry) {
+        seed_sat_entry(&machine->vdp, entry, entry == terminator_entry ? UINT8_C(0xD0)
+                                                                       : UINT8_C(0xC0),
+                       0, 0, 0);
+    }
+}
+
+static int test_fs_tracks_last_visited_entry(void) {
+    int result = 1;
+    cv_machine *machine = NULL;
+    uint8_t *blank = (uint8_t *)calloc(CV_CARTRIDGE_SIZE_BYTES, 1);
+    static const struct { unsigned int terminator; uint8_t expected; } terminators[] = {
+        {3, 3}, {0, 0}, {32, 31}, /* terminator 32 means none: 32 hidden entries */
+    };
+    size_t index;
+    uint8_t status;
+    uint8_t second;
+
+    REQUIRE(blank != NULL, "could not allocate FS tracking guest");
+    for (index = 0; index < sizeof(terminators) / sizeof(terminators[0]); ++index) {
+        REQUIRE(make_machine(&machine), "could not create FS tracking machine");
+        REQUIRE(cv_machine_load_flat_cartridge(
+                    machine, (cv_byte_span){blank, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
+                "could not load FS tracking guest");
+        seed_fs_scene(machine, terminators[index].terminator);
+        REQUIRE(advance_to_line_sample(machine, 100), "could not scan FS line 100");
+        status = Z80_GET_DATA(service_io(machine, UINT16_C(0x00A1), false, 0));
+        REQUIRE((status & UINT8_C(0x1F)) == terminators[index].expected &&
+                    (status & CV_VDP_STATUS_5S) == 0,
+                "FS did not hold the terminator entry index");
+        cv_machine_destroy(machine);
+        machine = NULL;
+    }
+
+    /* Latched freeze: five sprites on lines 32-39, terminator at entry 5, F clear. */
+    REQUIRE(make_machine(&machine), "could not create FS freeze machine");
+    REQUIRE(cv_machine_load_flat_cartridge(
+                machine, (cv_byte_span){blank, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
+            "could not load FS freeze guest");
+    seed_five_sprite_scene(machine, UINT8_C(0x1F));
+    REQUIRE(advance_to_line_sample(machine, 1) &&
+                (machine->vdp.status & CV_VDP_STATUS_5S) == 0 &&
+                (machine->vdp.status & CV_VDP_STATUS_FS) == 5,
+            "FS was not frozen by a latched 5S");
+    REQUIRE(advance_to_line_sample(machine, 32) &&
+                (machine->vdp.status & CV_VDP_STATUS_5S) != 0 &&
+                (machine->vdp.status & CV_VDP_STATUS_FS) == 4,
+            "FS was not frozen by a latched 5S");
+    REQUIRE(advance_to_line_sample(machine, 33) &&
+                (machine->vdp.status & CV_VDP_STATUS_FS) == 4,
+            "FS was not frozen by a latched 5S");
+    REQUIRE(advance_to_line_sample(machine, 45) &&
+                (machine->vdp.status & CV_VDP_STATUS_5S) != 0 &&
+                (machine->vdp.status & CV_VDP_STATUS_FS) == 4,
+            "FS was not frozen by a latched 5S");
+    cv_machine_destroy(machine);
+    machine = NULL;
+
+    /* F pending: 5S stays clear; FS follows the fifth qualifying sprite. */
+    REQUIRE(make_machine(&machine), "could not create FS F-pending machine");
+    REQUIRE(cv_machine_load_flat_cartridge(
+                machine, (cv_byte_span){blank, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
+            "could not load FS F-pending guest");
+    seed_five_sprite_scene(machine, UINT8_C(0x1F));
+    REQUIRE(advance_exact(machine, UINT64_C(228)), "could not reach line one");
+    machine->vdp.status |= UINT8_C(0x80);
+    REQUIRE(advance_exact(machine, 1) &&
+                (machine->vdp.status & CV_VDP_STATUS_5S) == 0 &&
+                (machine->vdp.status & CV_VDP_STATUS_FS) == 5,
+            "FS did not follow the fifth qualifying sprite while F was pending");
+    REQUIRE(advance_exact(machine, UINT64_C(33) * 228u - machine->guest_ticks) &&
+                advance_exact(machine, 1) && (machine->vdp.status & UINT8_C(0x80)) != 0 &&
+                (machine->vdp.status & CV_VDP_STATUS_5S) == 0 &&
+                (machine->vdp.status & CV_VDP_STATUS_FS) == 4,
+            "FS did not follow the fifth qualifying sprite while F was pending");
+    cv_machine_destroy(machine);
+    machine = NULL;
+
+    /* Display off: a preloaded FS is left unchanged (open unknown, policy). */
+    REQUIRE(make_machine(&machine), "could not create FS display-off machine");
+    REQUIRE(cv_machine_load_flat_cartridge(
+                machine, (cv_byte_span){blank, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
+            "could not load FS display-off guest");
+    seed_five_sprite_scene(machine, UINT8_C(0x1F));
+    machine->vdp.registers[1] = 0;
+    machine->vdp.status = UINT8_C(0x0A);
+    REQUIRE(advance_to_line_sample(machine, 33) &&
+                (machine->vdp.status & UINT8_C(0x1F)) == UINT8_C(0x0A),
+            "FS changed on a display-off line");
+    cv_machine_destroy(machine);
+    machine = NULL;
+
+    /* Status read keeps FS; the next scanned line rewrites it. */
+    REQUIRE(make_machine(&machine), "could not create FS status-read machine");
+    REQUIRE(cv_machine_load_flat_cartridge(
+                machine, (cv_byte_span){blank, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
+            "could not load FS status-read guest");
+    seed_fs_scene(machine, 3);
+    REQUIRE(advance_to_line_sample(machine, 100), "could not scan FS status-read line");
+    status = Z80_GET_DATA(service_io(machine, UINT16_C(0x00A1), false, 0));
+    second = Z80_GET_DATA(service_io(machine, UINT16_C(0x00A1), false, 0));
+    REQUIRE(status == 3 && second == 3,
+            "FS did not follow the status-read then next-line sequence");
+    machine->vdp.status = 0;
+    REQUIRE(advance_to_line_sample(machine, 101) &&
+                (machine->vdp.status & CV_VDP_STATUS_FS) == 3,
+            "FS did not follow the status-read then next-line sequence");
+
+cleanup:
+    free(blank);
+    cv_machine_destroy(machine);
+    return result;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) {
         fprintf(stderr, "VDP contract failure: expected video fixture path\n");
         return EXIT_FAILURE;
     }
+    if (!test_guest_observed_f_and_nmi_position()) return EXIT_FAILURE;
+    if (!test_register_write_sets_address()) return EXIT_FAILURE;
+    if (!test_fs_tracks_last_visited_entry()) return EXIT_FAILURE;
     if (!test_cpu_guest_port_protocol()) return EXIT_FAILURE;
     if (!test_cpu_guest_register_status()) return EXIT_FAILURE;
     if (!test_mode_latch_reset_and_first_tick()) return EXIT_FAILURE;

@@ -1,4 +1,4 @@
-# Native API: qualified 0.5.0 subset
+# Native API: qualified 0.6.0 subset
 
 ColecoLoco exports a small C11 library and the CMake target
 `ColecoLoco::core`. Include `<colecoloco.h>`. The binary interface is
@@ -8,10 +8,10 @@ The vendored Z80 core retains its zlib/libpng notice (see the
 `NOTICE.z80` file installed with this package, `third_party/NOTICE.z80` in the
 source tree).
 
-The library software version is `0.5.0`, also given by `CV_VERSION_STRING` and
+The library software version is `0.6.0`, also given by `CV_VERSION_STRING` and
 `CV_VERSION_MAJOR`, `CV_VERSION_MINOR` and `CV_VERSION_PATCH`. It is separate
 from planning milestone labels. Package discovery accepts unversioned or
-exact `0.5.0` requests, so a host pinned to exact 0.4.0 must change its
+exact `0.6.0` requests, so a host pinned to exact 0.5.0 must change its
 request. Callers should rebuild against the exact package version they use;
 this policy does not promise ABI stability.
 
@@ -60,7 +60,7 @@ that installed the diagnostics:
 cmake_minimum_required(VERSION 3.21)
 project(host LANGUAGES C)
 
-find_package(ColecoLoco 0.5.0 EXACT CONFIG REQUIRED)
+find_package(ColecoLoco 0.6.0 EXACT CONFIG REQUIRED)
 add_executable(host main.c)
 target_link_libraries(host PRIVATE ColecoLoco::core)
 message(STATUS "Diagnostic data: ${ColecoLoco_DIAGNOSTIC_DIR}")
@@ -87,8 +87,8 @@ cmake -S host -B host-build -DCMAKE_PREFIX_PATH="$PWD/stage-moved"
 cmake --build host-build
 ```
 
-Unversioned discovery and exact `0.5.0` discovery are supported. Exact
-`0.5.0` is the only supported versioned request until a compatibility policy
+Unversioned discovery and exact `0.6.0` discovery are supported. Exact
+`0.6.0` is the only supported versioned request until a compatibility policy
 is chosen; an older and a newer versioned request are refused. The installed
 CMake config exports `ColecoLoco_DIAGNOSTIC_DIR`,
 resolved relative to the current package prefix; use this variable instead of
@@ -214,7 +214,7 @@ The header states the base NTSC values so that a host does not copy numbers:
 | `CV_NTSC_FIELD_TICKS` | `59736` | T-states in one field |
 | `CV_NTSC_MAX_FIELD_AUDIO_SAMPLES` | `802` | Most samples from an advance of one field (801 or 802) |
 | `CV_STATE_SCHEMA_VERSION` | `1` | Schema written by `cv_machine_save_state` |
-| `CV_BEHAVIOR_REVISION` | `2` | Rises when guest-visible output for the same content and inputs changes |
+| `CV_BEHAVIOR_REVISION` | `3` | Rises when guest-visible output for the same content and inputs changes. Revision 3 (0.6.0) changes two guest-visible behaviors: a VDP register write sets the VRAM address, and status bits 4-0 follow the last visited sprite entry while 5S is clear |
 
 `CV_AUDIO_MAX_SAMPLES_PER_ADVANCE` (13410) remains the buffer bound for any
 accepted advance.
@@ -480,9 +480,10 @@ Loading decodes into scratch storage held in the machine. It allocates nothing
 at load time and needs little stack, which is checked on a thread with a 64 KiB
 stack where the host can create one. That storage makes each machine about 139 KiB larger.
 
-Schema 1 is unchanged, so a state saved by version 0.3.0 or 0.4.0 loads. States
+Schema 1 is unchanged, so a state saved by version 0.3.0, 0.4.0 or 0.5.0 loads. States
 saved by builds of both were loaded once, with original fixtures;
 no automated test in this repository loads a state saved by an older version.
+A state saved before behavior revision 3 keeps its stored status bits 4-0 on load and the next scanned line rewrites them while 5S is clear; a pending register write completes from the stored latch. The repository tests load states of that shape built through the current code, and no older binary is run.
 This is not a promise of identical continuation across future versions. Those
 versions refused Text and Multicolor, so a state saved by version 0.3.0 or
 0.4.0 part way through a Text or Multicolor field refuses that one field

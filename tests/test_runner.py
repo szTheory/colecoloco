@@ -248,6 +248,8 @@ def valid_benchmark_result() -> dict:
 def benchmark_output(payload: dict) -> str:
     return check.BENCHMARK_RESULT_PREFIX + json.dumps(payload, separators=(",", ":")) + "\n"
 EXPECTED_UNIT_TESTS = (
+    ("DocsContractControls", "test_probe_howto_claims_are_current"),
+    ("DocsContractControls", "test_public_text_stale_claims_fail_per_file"),
     ("VersionControls", "test_version_sources_agree"),
     ("BuildSafetyControls", "test_existing_nonowned_build_tree_is_rejected_before_checker_writes"),
     ("BuildSafetyControls", "test_existing_nonowned_prefix_is_preserved_and_rejected"),
@@ -299,6 +301,11 @@ EXPECTED_UNIT_TESTS = (
     ("InstalledConsumerOutputControls", "test_game_result_requires_exact_single_record"),
     ("ConsumerFaultTargetControls", "test_fault_controls_select_only_the_mutated_diagnostic_target"),
     ("DocsContractControls", "test_installed_docs_claims_are_current"),
+    ("SourceMutationControls", "test_noise_wrong_variants_fail_their_vectors"),
+    ("SourceMutationControls", "test_f_position_one_line_off_fails_guest_oracle"),
+    ("SourceMutationControls", "test_register_write_latch_control"),
+    ("SourceMutationControls", "test_fs_tracking_control"),
+    ("SourceMutationControls", "test_old_state_load_control"),
     ("CoreStackControls", "test_shipped_sources_have_small_stack_frames"),
     ("InstalledConsumerSelectionControls", "test_selected_target_builds_and_launches_only_it"),
     ("InstalledConsumerSelectionControls", "test_default_positive_builds_and_launches_all_six"),
@@ -330,6 +337,11 @@ EXPECTED_UNIT_TESTS = (
     ("SanitizerControls", "test_instrumented_report_missing_psg_contract_is_rejected"),
     ("SanitizerControls", "test_instrumented_report_missing_replay_contract_is_rejected"),
     ("SanitizerControls", "test_instrumented_report_missing_or_skipped_boot_contract_is_rejected"),
+    ("ProbeScanControls", "test_scan_reports_each_synthetic_case"),
+    ("ProbeScanControls", "test_scan_output_is_paste_safe"),
+    ("ProbeScanControls", "test_scan_refuses_links_special_files_and_bounds"),
+    ("ProbeScanControls", "test_existing_pair_mode_still_works"),
+    ("ProbeScanControls", "test_scan_mutations_fail_their_own_case"),
 )
 
 
@@ -437,7 +449,7 @@ class BuildIdentityControls(unittest.TestCase):
         self.assertTrue(identity_path.is_file(), f"missing generated identity: {identity_path}")
         identity = json.loads(identity_path.read_text(encoding="utf-8"))
         self.assertEqual(identity["project"], "ColecoLoco")
-        self.assertEqual(identity["version"], "0.5.0")
+        self.assertEqual(identity["version"], "0.6.0")
         self.assertEqual(identity["configuration"], configuration)
         return identity
 
@@ -466,7 +478,7 @@ class BuildIdentityControls(unittest.TestCase):
                                         f"missing generated identity: {identity_path}")
                         identity = json.loads(identity_path.read_text(encoding="utf-8"))
                         self.assertEqual(identity["project"], "ColecoLoco")
-                        self.assertEqual(identity["version"], "0.5.0")
+                        self.assertEqual(identity["version"], "0.6.0")
                         self.assertEqual(identity["configuration"], configuration)
 
 
@@ -1012,7 +1024,7 @@ class PackageArchiveControls(unittest.TestCase):
             self.assertGreater(report["roundtrip"]["duration_seconds"], 0)
 
     def test_archive_roundtrip_validator_rejects_nested_tampering_and_bad_duration(self) -> None:
-        check._validate_archive_roundtrip(self._valid_archive_roundtrip(), "0.5.0")
+        check._validate_archive_roundtrip(self._valid_archive_roundtrip(), "0.6.0")
         mutations = (
             lambda proof: proof.update(extra="not admitted"),
             lambda proof: proof["boot_result"]["results"].update(header_boot="failed"),
@@ -1031,13 +1043,13 @@ class PackageArchiveControls(unittest.TestCase):
                 proof = json.loads(json.dumps(self._valid_archive_roundtrip()))
                 mutate(proof)
                 with self.assertRaises(check.CheckFailure):
-                    check._validate_archive_roundtrip(proof, "0.5.0")
+                    check._validate_archive_roundtrip(proof, "0.6.0")
         for invalid_duration in (True, "1.25", 0, -1, float("nan"), float("inf")):
             with self.subTest(duration=invalid_duration):
                 proof = self._valid_archive_roundtrip()
                 proof["duration_seconds"] = invalid_duration
                 with self.assertRaisesRegex(check.CheckFailure, "duration"):
-                    check._validate_archive_roundtrip(proof, "0.5.0")
+                    check._validate_archive_roundtrip(proof, "0.6.0")
 
     def test_extracted_archive_refusal_controls_restore_and_readmit_bytes(self) -> None:
         with tempfile.TemporaryDirectory(prefix="colecoloco-extracted-refusal-control-") as temp_name:
@@ -1159,10 +1171,10 @@ class PackageArchiveControls(unittest.TestCase):
                 report_path, qualification, target, expected_payload)
             self.assertIsNotNone(admission)
 
-            current_archive_name = check._expected_archive_name(target, digest, "0.5.0")
+            current_archive_name = check._expected_archive_name(target, digest, "0.6.0")
             (qualification / current_archive_name).write_bytes(archive)
             current_report = dict(report)
-            current_report["software_version"] = "0.5.0"
+            current_report["software_version"] = "0.6.0"
             current_report["archive"] = current_archive_name
             current_report["roundtrip"] = self._valid_archive_roundtrip()
             current_bytes = (json.dumps(current_report, sort_keys=True) + "\n").encode()
@@ -1220,7 +1232,7 @@ class PackageArchiveControls(unittest.TestCase):
                 json.loads(json.dumps(self._valid_archive_roundtrip())), "0.1.0")
         with self.assertRaisesRegex(check.CheckFailure, "not admitted"):
             check._validate_archive_roundtrip(
-                json.loads(json.dumps(self._valid_archive_roundtrip())), "0.6.0")
+                json.loads(json.dumps(self._valid_archive_roundtrip())), "0.7.0")
 
     def test_unsafe_archive_names_are_rejected_before_extraction_writes(self) -> None:
         expected = self._small_expected()
@@ -2718,6 +2730,21 @@ class DocsContractControls(unittest.TestCase):
         previous = "still states the superseded 0.4.0 version"
         controls = (
             ("supported-behavior.md", lambda text: text + "\nColecoLoco 0.4.0\n", previous),
+            ("supported-behavior.md", lambda text: text + "\nColecoLoco 0.5.0\n",
+             "still states the superseded 0.5.0 version"),
+            ("supported-behavior.md",
+             lambda text: text.replace("A register write sets the VRAM address",
+                                       "A register write is accepted"),
+             "omits the required claim: A register write sets the VRAM address"),
+            ("verification.md",
+             lambda text: text.replace("noise start-up phase", "noise phase"),
+             "omits the required claim: noise start-up phase"),
+            ("native-api.md", lambda text: text.replace("Revision 3", "Revision"),
+             "omits the required claim: Revision 3"),
+            ("verification.md",
+             lambda text: " ".join(text.split()).replace(
+                 "hosted run of the check workflow passed", "hosted run passed"),
+             "omits the required claim: hosted run of the check workflow passed"),
         ) + tuple(
             (name, lambda text, added=added: text + "\n" + added + "\n", stale)
             for name, added in (
@@ -2752,6 +2779,102 @@ class DocsContractControls(unittest.TestCase):
                 with self.assertRaisesRegex(check.CheckFailure,
                                             re.escape(name) + " " + re.escape(reason)):
                     check.verify_docs_claims(docs)
+
+    def test_probe_howto_claims_are_current(self) -> None:
+        path = ROOT / "docs/owner-probe.md"
+        check.verify_probe_howto(path)
+        original = path.read_text(encoding="utf-8")
+        phrases = ("colecoloco_probe --dir", "never prints", "LC_ALL=C ls -A1",
+                   "Result template", "exit code 3", "not a compatibility claim", "8192")
+        self.assertEqual(phrases, check.PROBE_HOWTO_PHRASES)
+        with tempfile.TemporaryDirectory(prefix="colecoloco-howto-control-") as temp_name:
+            scratch = Path(temp_name) / "owner-probe.md"
+            for phrase in phrases:
+                with self.subTest(missing=phrase):
+                    text = " ".join(original.split()).replace(phrase, "removed-claim")
+                    for other in phrases:
+                        if other != phrase:
+                            self.assertIn(other, text)
+                    self.assertNotIn(phrase, text)
+                    scratch.write_text(text, encoding="utf-8")
+                    with self.assertRaisesRegex(
+                            check.CheckFailure,
+                            "probe how-to omits the required claim: " + re.escape(phrase)):
+                        check.verify_probe_howto(scratch)
+            home = "/" + "Us" + "ers" + "/example-person/files"
+            temp = "/" + "pri" + "vate" + "/" + "tm" + "p/scratch"
+            windows = "C:" + "\\" + "Us" + "ers" + "\\" + "example-person"
+            planning = "." + "plan" + "ning/notes"
+            phase = "Pha" + "se " + "34"
+            for label, added in (("home-directory path", home),
+                                 ("temp-directory path", temp),
+                                 ("windows user path", windows),
+                                 ("planning directory", planning),
+                                 ("phase reference", phase)):
+                with self.subTest(forbidden=label):
+                    scratch.write_text(original + "\n" + added + "\n", encoding="utf-8")
+                    with self.assertRaisesRegex(
+                            check.CheckFailure,
+                            "probe how-to contains forbidden text: " + re.escape(label)):
+                        check.verify_probe_howto(scratch)
+
+    def test_public_text_stale_claims_fail_per_file(self) -> None:
+        names = check.PUBLIC_TEXT_FILES
+        stale = "Text and Multicolor remain refused"
+        older = "Text, Multicolor and external video are refused"
+
+        def build(root: Path) -> None:
+            for name in names:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / "README.md", root / "README.md")
+            shutil.copy(ROOT / "docs/libfuturo-onboarding.md",
+                        root / "docs/libfuturo-onboarding.md")
+            (root / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## 9.9.9\n\nCurrent notes.\n\n## 9.9.8\n\n"
+                "Older notes.\n", encoding="utf-8")
+            (root / "libretro/colecoloco_libretro.info").write_text(
+                'display_name = "ColecoLoco"\nnotes = "Current notes."\n', encoding="utf-8")
+
+        def plant(root: Path, name: str, phrase: str, marker: str = "") -> None:
+            path = root / name
+            text = path.read_text(encoding="utf-8")
+            if marker:
+                text = text.replace(marker, marker + "\n" + phrase + "\n", 1)
+            else:
+                text += "\n" + phrase + "\n"
+            path.write_text(text, encoding="utf-8")
+
+        with tempfile.TemporaryDirectory(prefix="colecoloco-text-tree-") as temp_name:
+            base = Path(temp_name) / "base"
+            base.mkdir()
+            build(base)
+            check.verify_public_text_tree(base, require_all=True)
+            for name in names:
+                with self.subTest(stale=name):
+                    case = Path(temp_name) / ("stale-" + name.replace("/", "-"))
+                    shutil.copytree(base, case)
+                    plant(case, name, stale,
+                          "Current notes." if name == "CHANGELOG.md" else "")
+                    with self.assertRaisesRegex(
+                            check.CheckFailure,
+                            "public text " + re.escape(name) + " retains a stale claim: "
+                            + re.escape(stale)):
+                        check.verify_public_text_tree(case, require_all=True)
+            with self.subTest(scope="older-changelog-section"):
+                case = Path(temp_name) / "older"
+                shutil.copytree(base, case)
+                plant(case, "CHANGELOG.md", older, "Older notes.")
+                check.verify_public_text_tree(case, require_all=True)
+            for name in names:
+                with self.subTest(missing=name):
+                    case = Path(temp_name) / ("missing-" + name.replace("/", "-"))
+                    shutil.copytree(base, case)
+                    (case / name).unlink()
+                    with self.assertRaisesRegex(
+                            check.CheckFailure, "public text is missing: " + re.escape(name)):
+                        check.verify_public_text_tree(case, require_all=True)
+                    check.verify_public_text_tree(case)
+
 
 
 class VersionControls(unittest.TestCase):
@@ -2817,6 +2940,589 @@ class CoreStackControls(unittest.TestCase):
             result = compile_source(control)
             self.assertNotEqual(result.returncode, 0, "frame control was not rejected")
             self.assertIn("frame-larger-than", result.stdout + result.stderr)
+
+
+class SourceMutationControls(unittest.TestCase):
+    """Causal must-fail controls: mutate a scratch copy of shipped C, build the real contract."""
+
+    CORE_SOURCES = ("core.c", "cpu_bus.c", "vdp.c", "input.c", "psg.c", "state.c")
+
+    def build_contract(self, temp: Path, test_source: str,
+                       mutations: "list[tuple[str, str, str]]") -> Path:
+        compiler = shlex.split(os.environ.get("CC", "")) or [shutil.which("cc")]
+        self.assertIsNotNone(compiler[0], "no C compiler: set CC or provide cc")
+        for name in ("include", "src", "third_party/chips"):
+            shutil.copytree(ROOT / name, temp / name)
+        (temp / "tests").mkdir()
+        for name in ("state_support.c", "state_support.h", test_source):
+            shutil.copy2(ROOT / "tests" / name, temp / "tests" / name)
+        for relative, old, new in mutations:
+            target = temp / relative
+            text = target.read_text(encoding="utf-8")
+            self.assertEqual(text.count(old), 1,
+                             f"mutation must name exactly one site in {relative}: {old!r}")
+            target.write_text(text.replace(old, new), encoding="utf-8")
+        executable = temp / "contract"
+        sources = [str(temp / "src" / name) for name in self.CORE_SOURCES]
+        sources.append(str(temp / "tests" / test_source))
+        if test_source in ("test_vdp.c", "test_state.c"):
+            sources.append(str(temp / "tests" / "state_support.c"))
+        result = subprocess.run(
+            [*compiler, "-std=c11", "-O1", "-DCOLECO_ENABLE_TEST_SEAMS=1",
+             f"-I{temp / 'include'}", f"-I{temp / 'src'}", f"-I{temp / 'tests'}",
+             f"-I{temp / 'third_party/chips'}", *sources, "-o", str(executable)],
+            capture_output=True, text=True, timeout=120, check=False)
+        self.assertEqual(result.returncode, 0, "mutated build failed:\n" + result.stdout + result.stderr)
+        return executable
+
+    @staticmethod
+    def run_contract(executable: Path, args: "list[str] | None" = None) -> subprocess.CompletedProcess:
+        return subprocess.run([str(executable), *(args or [])], capture_output=True, text=True,
+                              timeout=60, check=False)
+
+    def test_noise_wrong_variants_fail_their_vectors(self) -> None:
+        tracked = {name: (ROOT / name).read_bytes()
+                   for name in ("src/psg.c", "tests/test_psg.c")}
+        tap = "(old >> 1) & UINT16_C(1)"
+        sega = [("src/psg.c", "CV_PSG_NOISE_LFSR_SEED = 0x4000", "CV_PSG_NOISE_LFSR_SEED = 0x8000"),
+                ("src/psg.c", "CV_PSG_NOISE_LFSR_MASK = 0x7FFF", "CV_PSG_NOISE_LFSR_MASK = 0xFFFF"),
+                ("src/psg.c", "(feedback << 14)", "(feedback << 15)"),
+                ("src/psg.c", tap, "(old >> 3) & UINT16_C(1)")]
+        cases = (
+            ("taps_0_3_fails_bit_26", [("src/psg.c", tap, "(old >> 3) & UINT16_C(1)")],
+             "noise vector mode 1 bit 26 expected 0 actual 1",
+             "PSG contract failure: literal periodic or white-noise bit sequence differed"),
+            ("taps_0_4_fails_bit_25", [("src/psg.c", tap, "(old >> 4) & UINT16_C(1)")],
+             "noise vector mode 1 bit 25 expected 0 actual 1",
+             "PSG contract failure: literal periodic or white-noise bit sequence differed"),
+            ("sega_16_bit_fails_reset_seed", sega,
+             "PSG contract failure: reset did not establish the declared silent PSG state",
+             None),
+        )
+        with tempfile.TemporaryDirectory(prefix="colecoloco-mutation-control-") as temp_name:
+            (Path(temp_name) / "positive").mkdir()
+            positive = self.build_contract(Path(temp_name) / "positive", "test_psg.c", [])
+            result = self.run_contract(positive)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("EVIDENCE psg.contract:passed", result.stdout)
+            for label, mutations, first, second in cases:
+                with self.subTest(label):
+                    work = Path(temp_name) / label
+                    work.mkdir()
+                    result = self.run_contract(self.build_contract(work, "test_psg.c", mutations))
+                    self.assertNotEqual(result.returncode, 0, "mutated contract passed")
+                    self.assertIn(first, result.stderr)
+                    if second is not None:
+                        self.assertIn(second, result.stderr)
+                    self.assertNotIn("EVIDENCE psg.contract:passed", result.stdout)
+        for name, data in tracked.items():
+            self.assertEqual((ROOT / name).read_bytes(), data, f"{name} changed")
+
+    NO_FIXTURE = "/nonexistent/colecoloco-no-such-fixture.bin"
+    VDP_FIXTURE_STOP = "VDP contract failure: video guest must be exactly 32768 bytes"
+
+    def run_vdp_mutations(self, cases: "list[tuple[str, list[tuple[str, str, str]], str]]") -> None:
+        """Positive control stops only at the final fixture read; each mutation hits its own message."""
+        tracked_names = ("src/vdp.c", "src/cpu_bus.c", "tests/test_vdp.c")
+        tracked = {name: (ROOT / name).read_bytes() for name in tracked_names}
+        with tempfile.TemporaryDirectory(prefix="colecoloco-mutation-control-") as temp_name:
+            (Path(temp_name) / "positive").mkdir()
+            positive = self.build_contract(Path(temp_name) / "positive", "test_vdp.c", [])
+            result = self.run_contract(positive, [self.NO_FIXTURE])
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertEqual(result.stderr.strip(), self.VDP_FIXTURE_STOP)
+            self.assertIn("EVIDENCE vdp.fifth_sprite_status:passed", result.stdout)
+            for label, mutations, message in cases:
+                with self.subTest(label):
+                    work = Path(temp_name) / label
+                    work.mkdir()
+                    result = self.run_contract(
+                        self.build_contract(work, "test_vdp.c", mutations), [self.NO_FIXTURE])
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertEqual(result.stderr.strip(), f"VDP contract failure: {message}")
+                    self.assertNotIn("EVIDENCE vdp.contract:passed", result.stdout)
+        for name, data in tracked.items():
+            self.assertEqual((ROOT / name).read_bytes(), data, f"{name} changed")
+
+    def test_f_position_one_line_off_fails_guest_oracle(self) -> None:
+        site = "if (vdp->raster_line == CV_VDP_ACTIVE_END_LINE) {"
+        self.run_vdp_mutations([
+            ("f_one_line_late",
+             [("src/vdp.c", site, "if (vdp->raster_line == CV_VDP_ACTIVE_END_LINE + 1) {")],
+             "guest had not observed F by the frozen latest store tick 43835"),
+            ("f_one_line_early",
+             [("src/vdp.c", site, "if (vdp->raster_line == CV_VDP_ACTIVE_END_LINE - 1) {")],
+             "guest observed F before the frozen earliest store tick 43787"),
+            ("nmi_edge_cut_from_f",
+             [("src/cpu_bus.c", "if (cv_vdp_nmi_pending(machine)) input_pins |= Z80_NMI;",
+               "if (cv_vdp_nmi_pending(machine) && machine == NULL) input_pins |= Z80_NMI;")],
+             "NMI handler had not run within the frozen 64 ticks after F"),
+        ])
+
+    def test_register_write_latch_control(self) -> None:
+        call = "vdp->address = cv_vdp_register_write_address(value, vdp->control_latch);"
+        self.run_vdp_mutations([
+            ("m1_revert", [("src/vdp.c", call, "vdp->address = vdp->address;")],
+             "register write did not leave the address at the frozen value"),
+            ("m2_low_byte_from_address",
+             [("src/vdp.c", "cv_vdp_register_write_address(value, vdp->control_latch)",
+               "cv_vdp_register_write_address(value, (uint8_t)vdp->address)")],
+             "register write did not complete from the stored control latch"),
+            ("m3_wrong_mask",
+             [("src/vdp.c", "second_byte & UINT16_C(0x3F)", "second_byte & UINT16_C(0x07)")],
+             "register write address differs from a frozen table case"),
+            ("m4_first_byte_writes_low_byte",
+             [("src/vdp.c", "vdp->control_latch = value;",
+               "vdp->control_latch = value; "
+               "vdp->address = (uint16_t)((vdp->address & UINT16_C(0x3F00)) | value);")],
+             "a lone first control byte changed the address"),
+            ("m5_read_ahead_without_increment",
+             [("src/vdp.c", call, call + " vdp->read_buffer = vdp->vram[vdp->address];")],
+             "register write changed the read buffer or read ahead"),
+            ("m6_mirror_port_only",
+             [("src/vdp.c", call,
+               "if (low == UINT8_C(0xA1)) vdp->address = "
+               "cv_vdp_register_write_address(value, vdp->control_latch);")],
+             "guest register write in a VRAM stream wrote the next byte to the wrong address"),
+        ])
+
+    def test_fs_tracking_control(self) -> None:
+        reload_site = "(last_visited & CV_VDP_STATUS_FS)"
+        self.run_vdp_mutations([
+            ("f1_stale_fs",
+             [("src/vdp.c", reload_site, "(vdp->status & CV_VDP_STATUS_FS)")],
+             "FS did not hold the terminator entry index"),
+            ("f2_latched_5s_not_frozen",
+             [("src/vdp.c", "if ((vdp->status & CV_VDP_STATUS_5S) == 0) {", "if (true) {")],
+             "FS was not frozen by a latched 5S"),
+            ("f3_scan_never_stops_at_fifth",
+             [("src/vdp.c", "if (!scan_stopped) last_visited = entry;", "last_visited = entry;")],
+             "FS did not follow the fifth qualifying sprite while F was pending"),
+            ("f4_display_off_rewrites_fs",
+             [("src/vdp.c", "if ((vdp->registers[1] & UINT8_C(0x40)) == 0) return;",
+               "if ((vdp->registers[1] & UINT8_C(0x40)) == 0) { "
+               "vdp->status = (uint8_t)(vdp->status | CV_VDP_STATUS_FS); return; }")],
+             "FS changed on a display-off line"),
+            ("f5_status_read_clears_fs",
+             [("src/vdp.c", "vdp->status &= (uint8_t)CV_VDP_STATUS_FS;", "vdp->status = 0;")],
+             "FS did not follow the status-read then next-line sequence"),
+        ])
+
+    @staticmethod
+    def emit_fixtures(scratch: Path) -> Path:
+        """Emit the coordinated fixtures from copies of the tracked inputs; return av.bin."""
+        for relative in ("fixtures/emit.py", "tests/consumer/av.c", "tests/consumer/boot.c",
+                         "tests/consumer/game.c", "docs/gem-grid.md"):
+            target = scratch / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, target)
+        out_dir = scratch / "fixtures-out"
+        result = subprocess.run(
+            [sys.executable, "-B", "fixtures/emit.py", "--out-dir", str(out_dir),
+             "--include", str(out_dir / "shim.inc")],
+            cwd=scratch, capture_output=True, text=True, timeout=120, check=False)
+        if result.returncode != 0:
+            raise AssertionError("fixture emit failed:\n" + result.stdout + result.stderr)
+        return out_dir / "av.bin"
+
+    def test_old_state_load_control(self) -> None:
+        site = "cv_vdp_register_write_address(value, vdp->control_latch)"
+        tracked_names = ("src/vdp.c", "tests/test_state.c", "fixtures/emit.py", "fixtures/manifest.json")
+        tracked = {name: (ROOT / name).read_bytes() for name in tracked_names}
+        cases = (
+            ("s1_latch_from_address",
+             [("src/vdp.c", site, "cv_vdp_register_write_address(value, (uint8_t)vdp->address)")],
+             "state contract failure: old state pending register write did not complete "
+             "from the stored latch"),
+            ("s2_stale_fs",
+             [("src/vdp.c", "(last_visited & CV_VDP_STATUS_FS)", "(vdp->status & CV_VDP_STATUS_FS)")],
+             "state contract failure: old state FS was not rewritten by the next scanned line"),
+        )
+        with tempfile.TemporaryDirectory(prefix="colecoloco-mutation-control-") as temp_name:
+            emit_root = Path(temp_name) / "emit"
+            emit_root.mkdir()
+            av_bin = self.emit_fixtures(emit_root)
+            (Path(temp_name) / "positive").mkdir()
+            positive = self.build_contract(Path(temp_name) / "positive", "test_state.c", [])
+            result = self.run_contract(positive, [str(av_bin)])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("EVIDENCE state.contract:passed", result.stdout)
+            for label, mutations, message in cases:
+                with self.subTest(label):
+                    work = Path(temp_name) / label
+                    work.mkdir()
+                    result = self.run_contract(
+                        self.build_contract(work, "test_state.c", mutations), [str(av_bin)])
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertEqual(result.stderr.strip(), message)
+                    self.assertNotIn("EVIDENCE state.contract:passed", result.stdout)
+        for name, data in tracked.items():
+            self.assertEqual((ROOT / name).read_bytes(), data, f"{name} changed")
+
+
+PROBE_CORE_SOURCES = ("core.c", "cpu_bus.c", "vdp.c", "input.c", "psg.c", "state.c")
+PROBE_FIXTURE_DIR: "Path | None" = None
+
+
+def compile_probe(source: Path, output: Path) -> "tuple[int, str]":
+    """Build the probe from `source` with the public Makefile's flags; returns (status, log)."""
+    compiler = shlex.split(os.environ.get("CC", "")) or [shutil.which("cc")]
+    if compiler[0] is None:
+        return 1, "no C compiler: set CC or provide cc"
+    flags = ["-std=c11", "-O2", "-fPIC", "-Wall", "-Wextra"]
+    if os.environ.get("COLECOLOCO_PROBE_SANITIZE") == "1":
+        flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-g"]
+    result = subprocess.run(
+        [*compiler, *flags, f"-I{ROOT / 'include'}", f"-I{ROOT / 'src'}",
+         f"-I{ROOT / 'third_party/chips'}", str(source),
+         *[str(ROOT / "src" / name) for name in PROBE_CORE_SOURCES], "-o", str(output)],
+        capture_output=True, text=True, timeout=240, check=False)
+    return result.returncode, result.stdout + result.stderr
+
+
+def run_probe_scan(probe: Path, folder: "Path | str", *extra: str) -> "tuple[int, str, str]":
+    result = subprocess.run([str(probe), "--dir", str(folder), *extra],
+                            capture_output=True, text=True, timeout=120, check=False)
+    return result.returncode, result.stdout, result.stderr
+
+
+def run_probe(probe: Path, *args: str) -> "tuple[int, str, str]":
+    result = subprocess.run([str(probe), *args], capture_output=True, text=True,
+                            timeout=120, check=False)
+    return result.returncode, result.stdout, result.stderr
+
+
+PROBE_SCAN_HEADER = "probe dir-scan frames=900\n"
+PROBE_USAGE_PREFIX = "usage:"
+PROBE_LEAK_TOKEN = "LEAKTOKEN7"
+PROBE_LINE_GRAMMAR = tuple(re.compile(pattern) for pattern in (
+    r"probe dir-scan frames=[0-9]+",
+    r"bios status=(found source=(folder|explicit)|missing|unreadable|ambiguous candidates=[0-9]+)",
+    r"row ordinal=[0-9]+ size=(8K|16K|24K|32K) result=(ok|refused|black) frames=[0-9]+ "
+    r"mode=[A-Za-z]+ first_drawn=([0-9]+|none) reason=[A-Za-z]+",
+    r"row ordinal=[0-9]+ size=(8K|16K|24K|32K) result=error stage=(read|create|load|advance)",
+    r"summary entries=[0-9]+ carts=[0-9]+ run=[0-9]+ ok=[0-9]+ refused=[0-9]+ black=[0-9]+ "
+    r"error=[0-9]+ skipped_size=[0-9]+ skipped_other=[0-9]+ not_run=[0-9]+",
+))
+
+
+def probe_summary(entries: int, carts: int, run: int, ok: int = 0, refused: int = 0,
+                  black: int = 0, error: int = 0, skipped_size: int = 0,
+                  skipped_other: int = 0, not_run: int = 0) -> str:
+    return (f"summary entries={entries} carts={carts} run={run} ok={ok} refused={refused} "
+            f"black={black} error={error} skipped_size={skipped_size} "
+            f"skipped_other={skipped_other} not_run={not_run}\n")
+
+
+def probe_ok_row(ordinal: int, size: str) -> str:
+    return (f"row ordinal={ordinal} size={size} result=ok frames=900 mode=GraphicsI "
+            "first_drawn=1 reason=none\n")
+
+
+def _probe_expect(got: "tuple[int, str, str]", code: int, out: str, err: str) -> "str | None":
+    if got != (code, out, err):
+        return f"got {got!r}, wanted {(code, out, err)!r}"
+    return None
+
+
+def _probe_build_folder(root: Path, label: str, entries: dict) -> Path:
+    """Fresh folder of synthetic entries; a value is a fixture name, bytes, or a kind marker."""
+    base = root / label
+    if base.exists():
+        shutil.rmtree(base)
+    folder = base / "folder"
+    folder.mkdir(parents=True)
+    for name, value in entries.items():
+        target = folder / name
+        if isinstance(value, bytes):
+            target.write_bytes(value)
+        elif isinstance(value, tuple) and value[0] == "symlink":
+            os.symlink(value[1], target)
+        elif value == ("dir",):
+            target.mkdir()
+        elif value == ("fifo",):
+            os.mkfifo(target)
+        else:
+            shutil.copy2(PROBE_FIXTURE_DIR / value, target)
+    return folder
+
+
+def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
+    """Run every synthetic case independently; returns ({case: failure}, [(case, stdout, stderr)])."""
+    transcript: "list[tuple[str, str, str]]" = []
+    fixture_dir = PROBE_FIXTURE_DIR
+    assert fixture_dir is not None
+
+    def scan(case: str, folder: "Path | str", *extra: str) -> "tuple[int, str, str]":
+        got = run_probe_scan(probe, folder, *extra)
+        transcript.append((case, got[1], got[2]))
+        return got
+
+    def folder_for(label: str, entries: dict) -> Path:
+        return _probe_build_folder(work, label, entries)
+
+    def ok_row() -> "str | None":
+        folder = folder_for("ok-row", {"b-bios.rom": "bios-like-firmware.bin",
+                                        "c-cart.bin": "bios-like-cart.bin"})
+        return _probe_expect(scan("ok-row", folder), 0,
+                             PROBE_SCAN_HEADER + "bios status=found source=folder\n" +
+                             probe_ok_row(2, "32K") + probe_summary(2, 1, 1, ok=1), "")
+
+    def refused_row() -> "str | None":
+        folder = folder_for("refused-row", {"b-bios.rom": "bios-like-refused-firmware.bin",
+                                             "c-cart.bin": "bios-like-cart.bin"})
+        return _probe_expect(scan("refused-row", folder), 0,
+                             PROBE_SCAN_HEADER + "bios status=found source=folder\n"
+                             "row ordinal=2 size=32K result=refused frames=1 mode=GraphicsI "
+                             "first_drawn=none reason=ExternalVideo\n" +
+                             probe_summary(2, 1, 1, refused=1), "")
+
+    def black_row() -> "str | None":
+        folder = folder_for("black-row", {"b-bios.rom": "firmware-loop.bin",
+                                           "c-cart.bin": "cartridge.bin"})
+        return _probe_expect(scan("black-row", folder), 0,
+                             PROBE_SCAN_HEADER + "bios status=found source=folder\n"
+                             "row ordinal=2 size=32K result=black frames=900 mode=GraphicsI "
+                             "first_drawn=none reason=none\n" +
+                             probe_summary(2, 1, 1, black=1), "")
+
+    def missing_bios() -> "str | None":
+        folder = folder_for("missing-bios", {"c-cart.bin": "bios-like-cart.bin",
+                                              "d-junk.bin": bytes(5000)})
+        return _probe_expect(scan("missing-bios", folder), 3,
+                             PROBE_SCAN_HEADER + "bios status=missing\n" +
+                             probe_summary(2, 1, 0, skipped_size=1), "")
+
+    def ambiguous_bios() -> "str | None":
+        folder = folder_for("ambiguous-bios", {"a-one.rom": "bios-like-firmware.bin",
+                                                "b-two.rom": "firmware-loop.bin",
+                                                "c-cart.bin": "bios-like-cart.bin"})
+        return _probe_expect(scan("ambiguous-bios", folder), 3,
+                             PROBE_SCAN_HEADER + "bios status=ambiguous candidates=2\n" +
+                             probe_summary(3, 1, 0), "")
+
+    def explicit_bios() -> "str | None":
+        folder = folder_for("explicit-bios", {"a-8k.bin": "cartridge-8k.bin",
+                                               "c-cart.bin": "bios-like-cart.bin"})
+        outside = work / "explicit-bios" / "bios-copy.bin"
+        shutil.copy2(fixture_dir / "bios-like-firmware.bin", outside)
+        return _probe_expect(scan("explicit-bios", folder, "--bios", str(outside)), 0,
+                             PROBE_SCAN_HEADER + "bios status=found source=explicit\n" +
+                             probe_ok_row(1, "8K") + probe_ok_row(2, "32K") +
+                             probe_summary(2, 2, 2, ok=2), "")
+
+    def explicit_same_file() -> "str | None":
+        folder = folder_for("explicit-same-file", {"a-bios.rom": "bios-like-firmware.bin",
+                                                    "c-cart.bin": "bios-like-cart.bin"})
+        return _probe_expect(scan("explicit-same-file", folder, "--bios", str(folder / "a-bios.rom")), 0,
+                             PROBE_SCAN_HEADER + "bios status=found source=explicit\n" +
+                             probe_ok_row(2, "32K") + probe_summary(2, 1, 1, ok=1), "")
+
+    def special_files() -> "str | None":
+        folder = folder_for("special-files", {
+            "b-bios.rom": "bios-like-firmware.bin", "c-cart.bin": "bios-like-cart.bin",
+            "d-link.bin": ("symlink", "c-cart.bin"), "e-dir": ("dir",), "f-fifo": ("fifo",),
+            "g-big.bin": bytes(40000), "h-small.bin": bytes(100)})
+        return _probe_expect(scan("special-files", folder), 0,
+                             PROBE_SCAN_HEADER + "bios status=found source=folder\n" +
+                             probe_ok_row(2, "32K") +
+                             probe_summary(7, 1, 1, ok=1, skipped_size=2, skipped_other=3), "")
+
+    def nonexistent_folder() -> "str | None":
+        got = scan("nonexistent-folder", work / (PROBE_LEAK_TOKEN + "-absent"))
+        return _probe_expect(got, 1, "", "probe: cannot open the folder\n")
+
+    def bad_explicit_bios() -> "str | None":
+        folder = folder_for("bad-explicit-bios", {"c-cart.bin": "bios-like-cart.bin"})
+        short = work / "bad-explicit-bios" / "short.bin"
+        short.write_bytes(bytes(100))
+        return _probe_expect(scan("bad-explicit-bios", folder, "--bios", str(short)), 1, "",
+                             "probe: BIOS must be exactly 8192 bytes\n")
+
+    def entry_limit() -> "str | None":
+        folder = folder_for("entry-limit", {})
+        for number in range(4097):
+            (folder / f"e{number:05d}").touch()
+        return _probe_expect(scan("entry-limit", folder), 1, "",
+                             "probe: the folder has more than 4096 entries; name a smaller folder\n")
+
+    def usage() -> "str | None":
+        folder = folder_for("usage", {"c-cart.bin": "bios-like-cart.bin"})
+        argument_sets = (
+            ("--dir", str(folder), "--cart", "x"), ("--dir", str(folder), "--json"),
+            ("--dir", str(folder), "--timing"), ("--dir", str(folder), "--contract", "x"),
+            ("--dir",), ("--dir", str(folder), "--frames", "3001"),
+            ("--dir", str(folder), "--frames", "0"))
+        for arguments in argument_sets:
+            code, out, err = run_probe(probe, *arguments)
+            transcript.append(("usage", out, err))
+            if code != 2 or out != "" or not err.startswith(PROBE_USAGE_PREFIX):
+                return f"{arguments[2:] or arguments!r} gave {(code, out, err)!r}"
+        return None
+
+    def leak_free() -> "str | None":
+        parent = work / "leak-free" / (PROBE_LEAK_TOKEN + "-parent")
+        if parent.parent.exists():
+            shutil.rmtree(parent.parent)
+        parent.mkdir(parents=True)
+        shutil.copy2(fixture_dir / "bios-like-firmware.bin", parent / (PROBE_LEAK_TOKEN + "-bios.rom"))
+        shutil.copy2(fixture_dir / "bios-like-cart.bin", parent / (PROBE_LEAK_TOKEN + "-cart.bin"))
+        short = parent.parent / "short.bin"
+        short.write_bytes(bytes(100))
+        runs = [scan("leak-free", parent),
+                scan("leak-free", work / (PROBE_LEAK_TOKEN + "-absent")),
+                scan("leak-free", parent, "--bios", str(short))]
+        wanted = (PROBE_SCAN_HEADER + "bios status=found source=folder\n" +
+                  probe_ok_row(2, "32K") + probe_summary(2, 1, 1, ok=1))
+        if (runs[0][0], runs[0][1]) != (0, wanted):
+            return f"scan of the token folder gave {runs[0]!r}"
+        for code, out, err in runs:
+            for text in (out, err):
+                if PROBE_LEAK_TOKEN in text or str(parent) in text or str(work) in text:
+                    return "a folder path or entry name reached the output"
+                if re.search(r"[0-9a-fA-F]{16}", text):
+                    return "a run of sixteen hex digits reached the output"
+        return None
+
+    def pair_refused() -> "str | None":
+        got = run_probe(probe, "--bios", str(fixture_dir / "bios-like-refused-firmware.bin"),
+                        "--cart", str(fixture_dir / "bios-like-cart.bin"))
+        return _probe_expect(got, 0, "event=refusal frame=1 tick=59736 mode=GraphicsI "
+                             "reason=ExternalVideo cart_bytes=32768\n", "")
+
+    def pair_black_timing() -> "str | None":
+        got = run_probe(probe, "--bios", str(fixture_dir / "firmware-loop.bin"),
+                        "--cart", str(fixture_dir / "cartridge.bin"), "--timing", "--frames", "30")
+        return _probe_expect(got, 0, "event=no-refusal frames=30 cart_bytes=32768\n", "")
+
+    def pair_ok() -> "str | None":
+        got = run_probe(probe, "--bios", str(fixture_dir / "bios-like-firmware.bin"),
+                        "--cart", str(fixture_dir / "bios-like-cart.bin"), "--frames", "60")
+        failure = _probe_expect(got, 0, "event=no-refusal frames=60 cart_bytes=32768\n", "")
+        if failure:
+            return failure
+        code, out, _err = run_probe(probe, "--contract", str(fixture_dir))
+        if code != 0 or "contract=passed\n" not in out:
+            return f"--contract gave {(code, out)!r}"
+        return None
+
+    cases = {
+        "ok-row": ok_row, "refused-row": refused_row, "black-row": black_row,
+        "missing-bios": missing_bios, "ambiguous-bios": ambiguous_bios,
+        "explicit-bios": explicit_bios, "explicit-same-file": explicit_same_file,
+        "special-files": special_files, "nonexistent-folder": nonexistent_folder,
+        "bad-explicit-bios": bad_explicit_bios, "entry-limit": entry_limit, "usage": usage,
+        "leak-free": leak_free, "pair-refused": pair_refused,
+        "pair-black-timing": pair_black_timing, "pair-ok": pair_ok,
+    }
+    failures = {}
+    for name, case in cases.items():
+        try:
+            failure = case()
+        except Exception as error:  # a crashed case is a failing case, never a pass
+            failure = f"case raised {type(error).__name__}"
+        if failure is not None:
+            failures[name] = failure
+    return failures, transcript
+
+
+def scan_cases(probe: Path, work: Path) -> "list[str]":
+    """Names of failing synthetic cases; an empty list means every case passed."""
+    return sorted(probe_scan_case_details(probe, work)[0])
+
+
+class ProbeScanControls(unittest.TestCase):
+    """The folder scan, driven through the real compiled probe on synthetic folders only."""
+
+    TRACER_STDOUT = (
+        "probe dir-scan frames=900\n"
+        "bios status=found source=folder\n"
+        "row ordinal=2 size=32K result=ok frames=900 mode=GraphicsI first_drawn=1 reason=none\n"
+        "summary entries=2 carts=1 run=1 ok=1 refused=0 black=0 error=0 "
+        "skipped_size=0 skipped_other=0 not_run=0\n")
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        global PROBE_FIXTURE_DIR
+        cls.work = Path(tempfile.mkdtemp(prefix="colecoloco-probe-scan-"))
+        cls.addClassCleanup(shutil.rmtree, cls.work, True)
+        generated = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "fixtures" / "emit.py"),
+             "--out-dir", str(cls.work / "fixtures"), "--include", str(cls.work / "shim.inc")],
+            capture_output=True, text=True, timeout=120, check=False)
+        if generated.returncode != 0:
+            raise AssertionError("fixture generation failed:\n" + generated.stdout + generated.stderr)
+        PROBE_FIXTURE_DIR = cls.work / "fixtures"
+        cls.probe = cls.work / "probe"
+        status, log = compile_probe(ROOT / "tools" / "colecoloco_probe.c", cls.probe)
+        if status != 0 or "warning:" in log:
+            raise AssertionError("probe build failed or warned:\n" + log)
+        cls.failures, cls.transcript = probe_scan_case_details(cls.probe, cls.work / "cases")
+
+    def test_scan_reports_each_synthetic_case(self) -> None:
+        folder = self.work / "tracer"
+        folder.mkdir()
+        shutil.copy2(self.work / "fixtures" / "bios-like-firmware.bin", folder / "b-bios.rom")
+        shutil.copy2(self.work / "fixtures" / "bios-like-cart.bin", folder / "c-cart.bin")
+        code, out, err = run_probe_scan(self.probe, folder)
+        self.assertEqual((code, out, err), (0, self.TRACER_STDOUT, ""))
+        self.assertEqual(self.failures, {})
+
+    def test_scan_output_is_paste_safe(self) -> None:
+        self.assertNotIn("leak-free", self.failures, self.failures.get("leak-free"))
+        scanned = [(case, out) for case, out, _err in self.transcript if case != "usage"]
+        self.assertTrue(scanned)
+        for case, out in scanned:
+            for line in out.splitlines():
+                self.assertTrue(any(rule.fullmatch(line) for rule in PROBE_LINE_GRAMMAR),
+                                f"{case}: line outside the closed grammar: {line!r}")
+        for case, out, err in self.transcript:
+            self.assertNotIn(PROBE_LEAK_TOKEN, out + err, case)
+
+    PROBE_MUTATIONS = (
+        ("drawn_pixel_old_nonzero_test", "return index > 1u;", "return index != 0u;",
+         ["black-row", "pair-black-timing"]),
+        ("refusal_gate_never_fires", "if (info.supported == 0) {", "if (info.supported == 2) {",
+         # pair-ok also runs --contract, which exercises the same shared gate
+         ["pair-ok", "pair-refused", "refused-row"]),
+        ("missing_bios_exits_zero", "EXIT_BIOS_UNAVAILABLE = 3", "EXIT_BIOS_UNAVAILABLE = 0",
+         ["ambiguous-bios", "missing-bios"]),
+        ("links_followed", "#define SCAN_STAT_FLAGS AT_SYMLINK_NOFOLLOW",
+         "#define SCAN_STAT_FLAGS 0", ["special-files"]),
+        ("folder_argument_printed", 'fprintf(stderr, "probe: cannot open the folder\\n");',
+         'fprintf(stderr, "probe: cannot open the folder %s\\n", folder);',
+         ["leak-free", "nonexistent-folder"]),
+    )
+
+    def test_scan_mutations_fail_their_own_case(self) -> None:
+        tracked = {name: (ROOT / name).read_bytes()
+                   for name in ("tools/colecoloco_probe.c", "tests/test_runner.py")}
+        original = tracked["tools/colecoloco_probe.c"].decode("utf-8")
+        with tempfile.TemporaryDirectory(prefix="colecoloco-probe-mutation-") as temp_name:
+            temp = Path(temp_name)
+            self.assertEqual(scan_cases(self.probe, temp / "positive"), [],
+                             "the unmutated probe must pass every case first")
+            for label, old, new, expected in self.PROBE_MUTATIONS:
+                with self.subTest(label):
+                    self.assertEqual(original.count(old), 1,
+                                     f"mutation must name exactly one site: {old!r}")
+                    source = temp / f"{label}.c"
+                    source.write_text(original.replace(old, new), encoding="utf-8")
+                    mutated = temp / label
+                    status, log = compile_probe(source, mutated)
+                    self.assertEqual(status, 0, "mutated build failed:\n" + log)
+                    self.assertEqual(scan_cases(mutated, temp / f"work-{label}"), expected)
+        for name, data in tracked.items():
+            self.assertEqual((ROOT / name).read_bytes(), data, f"{name} changed")
+
+    def test_scan_refuses_links_special_files_and_bounds(self) -> None:
+        for case in ("special-files", "entry-limit", "nonexistent-folder",
+                     "bad-explicit-bios", "usage"):
+            self.assertNotIn(case, self.failures, f"{case}: {self.failures.get(case)}")
+
+    def test_existing_pair_mode_still_works(self) -> None:
+        for case in ("pair-refused", "pair-black-timing", "pair-ok"):
+            self.assertNotIn(case, self.failures, f"{case}: {self.failures.get(case)}")
 
 
 def main() -> int:

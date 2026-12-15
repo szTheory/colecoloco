@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOFTWARE_VERSION = "0.5.0"
+SOFTWARE_VERSION = "0.6.0"
 # The request the installed package must refuse as newer: one patch ahead.
 NEWER_VERSION = "{}.{}.{}".format(*SOFTWARE_VERSION.split(".")[:2],
                                   int(SOFTWARE_VERSION.split(".")[2]) + 1)
@@ -1208,6 +1208,80 @@ def verify_version_sources(root: Path) -> None:
         raise CheckFailure("version: header, CMake project and checker disagree")
 
 
+INSTALLED_STALE_CLAIMS = (
+    "Multicolor, which remain refused",
+    "Text (R1 bit 4), Multicolor (R1 bit 3), external video",
+    "Supported output is Graphics I or Graphics II.",
+    "Qualified video is Graphics I or Graphics II with",
+    "with the Text mode and Text reason",
+    "sprites unsupported", "sprites are not supported",
+    "physical controls, sprites, other VDP modes",
+    "exactly 80 records", "80 IDs", "those 80",
+    "fourteen-test", "these fourteen tests", "Fourteen CTest",
+    "fifteen-test", "fifteen CTest cases", "Fifteen CTest",
+    "eleven native contracts", "80 normal records",
+    "fourteen CTest cases", "eleven-contract",
+    "sixteen-test", "sixteen CTest cases", "Sixteen CTest",
+    "81 normal records", "exactly 81 records", "81 IDs",
+    "93 normal records", "exactly 93 records", "93 IDs")
+
+PUBLIC_STALE_CLAIMS = (
+    "Text, Multicolor and external video are refused",
+    "Text, Multicolor and external video refused",
+    "Text and Multicolor are refused",
+    "Text and Multicolor remain refused",
+)
+PUBLIC_TEXT_FILES = ("README.md", "CHANGELOG.md", "libretro/colecoloco_libretro.info",
+                     "docs/libfuturo-onboarding.md")
+PROBE_HOWTO_PHRASES = ("colecoloco_probe --dir", "never prints", "LC_ALL=C ls -A1",
+                       "Result template", "exit code 3", "not a compatibility claim", "8192")
+
+
+def _probe_howto_forbidden() -> tuple:
+    """Patterns built from fragments so this file carries none of the literals itself."""
+    return (
+        ("home-directory path", re.compile("/(?:Us" + "ers|ho" + "me)/[A-Za-z0-9._-]+")),
+        ("temp-directory path", re.compile("/(?:pri" + "vate/t" + "mp|var/fol" + "ders)/")),
+        ("windows user path", re.compile("[A-Za-z]:\\\\{1,2}Us" + "ers\\\\")),
+        ("planning directory", re.compile("\\.pla" + "nning")),
+        ("phase reference", re.compile("Pha" + "se\\s*[0-9]")),
+    )
+
+
+def verify_probe_howto(path: Path) -> None:
+    """Require the owner how-to claims and reject personal-path or planning text in it."""
+    text = _bounded_bytes(path, "owner probe how-to").decode("utf-8")
+    normalized = " ".join(text.split())
+    for phrase in PROBE_HOWTO_PHRASES:
+        if phrase not in normalized:
+            raise CheckFailure(f"probe how-to omits the required claim: {phrase}")
+    for label, pattern in _probe_howto_forbidden():
+        if pattern.search(normalized):
+            raise CheckFailure(f"probe how-to contains forbidden text: {label}")
+
+
+def _top_changelog_section(text: str) -> str:
+    sections = re.split(r"^## ", text, flags=re.MULTILINE)
+    return sections[1] if len(sections) > 1 else ""
+
+
+def verify_public_text_tree(root: Path, require_all: bool = False) -> None:
+    """Reject stale wording in the README, top CHANGELOG section, .info notes and onboarding guide."""
+    for name in PUBLIC_TEXT_FILES:
+        path = root / name
+        if not path.is_file():
+            if require_all:
+                raise CheckFailure(f"public text is missing: {name}")
+            continue
+        text = _bounded_bytes(path, name).decode("utf-8")
+        if name == "CHANGELOG.md":
+            text = _top_changelog_section(text)
+        normalized = " ".join(text.split())
+        for stale in INSTALLED_STALE_CLAIMS + PUBLIC_STALE_CLAIMS:
+            if stale in normalized:
+                raise CheckFailure(f"public text {name} retains a stale claim: {stale}")
+
+
 def verify_docs_claims(docs_dir: Path) -> None:
     """Reject stale or missing installed documentation claims and drifted fixture hashes."""
     docs = {}
@@ -1219,9 +1293,10 @@ def verify_docs_claims(docs_dir: Path) -> None:
         # Only these sentences may still name an older version; every other mention is stale.
         remainder = " ".join(text.split())
         for historical in ("state saved by version 0.3.0 or 0.4.0",
-                           "pinned to exact 0.4.0"):
+                           "state saved by version 0.3.0, 0.4.0 or 0.5.0",
+                           "pinned to exact 0.5.0"):
             remainder = remainder.replace(historical, "")
-        for superseded in ("0.1.0", "0.2.0", "0.3.0", "0.4.0"):
+        for superseded in ("0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0"):
             if superseded in remainder:
                 raise CheckFailure(
                     f"installed {name} still states the superseded {superseded} version")
@@ -1239,24 +1314,23 @@ def verify_docs_claims(docs_dir: Path) -> None:
     for name, text in docs.items():
         # Line wrapping must not hide an old claim.
         normalized = " ".join(text.split())
-        for stale in ("Multicolor, which remain refused",
-                      "Text (R1 bit 4), Multicolor (R1 bit 3), external video",
-                      "Supported output is Graphics I or Graphics II.",
-                      "Qualified video is Graphics I or Graphics II with",
-                      "with the Text mode and Text reason",
-                      "sprites unsupported", "sprites are not supported",
-                      "physical controls, sprites, other VDP modes",
-                      "exactly 80 records", "80 IDs", "those 80",
-                      "fourteen-test", "these fourteen tests", "Fourteen CTest",
-                      "fifteen-test", "fifteen CTest cases", "Fifteen CTest",
-                      "eleven native contracts", "80 normal records",
-                      "fourteen CTest cases", "eleven-contract",
-                      "sixteen-test", "sixteen CTest cases", "Sixteen CTest",
-                      "81 normal records", "exactly 81 records", "81 IDs",
-                      "93 normal records", "exactly 93 records", "93 IDs"):
+        for stale in INSTALLED_STALE_CLAIMS:
             if stale in normalized:
                 raise CheckFailure(
                     f"installed {name} retains a stale claim: {stale}")
+    for doc_name, phrases in (
+            ("supported-behavior.md", ("behavior revision 3",
+                                       "A register write sets the VRAM address",
+                                       "model-derived")),
+            ("native-api.md", ("Revision 3",)),
+            ("verification.md", ("noise start-up phase",
+                                 "end of the last active line",
+                                 "hosted run of the check workflow passed"))):
+        normalized_doc = " ".join(docs[doc_name].split())
+        for phrase in phrases:
+            if phrase not in normalized_doc:
+                raise CheckFailure(
+                    f"installed {doc_name} omits the required claim: {phrase}")
     native = docs["native-api.md"]
     for needle in ("CV_CAP_VIDEO_SPRITES", "CV_CAP_VIDEO_COLLISION_STATUS",
                    "CV_CAP_VIDEO_GRAPHICS_II", "CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE",
@@ -2068,7 +2142,7 @@ def version_compatibility_controls(prefix: Path, work: Path) -> list[dict]:
         raise CheckFailure("version control cannot resolve one installed package config")
     records = []
     cases = ((None, True, "unversioned"), (f"{SOFTWARE_VERSION} EXACT", True, "exact"),
-             ("0.4.0", False, "older"), (NEWER_VERSION, False, "newer"))
+             ("0.5.0", False, "older"), (NEWER_VERSION, False, "newer"))
     for request, should_pass, label in cases:
         source = work / f"version-{label}-source"
         build = work / f"version-{label}-build"
@@ -3288,7 +3362,7 @@ def _validate_archive_roundtrip(roundtrip: object, software_version: str) -> Non
     }
     if software_version == "0.1.0":
         expected_keys = base_keys
-    elif software_version in ("0.2.0", "0.3.0", "0.4.0", "0.5.0"):
+    elif software_version in ("0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0"):
         expected_keys = base_keys | {"cartridge_result", "video_modes_result"}
     else:
         raise CheckFailure(f"archive round-trip software version is not admitted: {software_version!r}")
@@ -3304,7 +3378,7 @@ def _validate_archive_roundtrip(roundtrip: object, software_version: str) -> Non
     _validate_exact_json_value(
         roundtrip["controls"], {name: "passed" for name in PACKAGE_ARCHIVE_CONTROL_NAMES},
         "archive refusal controls")
-    if software_version in ("0.2.0", "0.3.0", "0.4.0", "0.5.0"):
+    if software_version in ("0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0"):
         _validate_exact_json_value(roundtrip["cartridge_result"],
                                    _expected_archive_cartridge_result(),
                                    "archive cartridge proof")
@@ -3382,7 +3456,7 @@ def _validate_archive_payload_shape(payload: dict, expected_payload: dict,
             raise CheckFailure("previous package qualification payload has an unexpected path type")
 
 
-ALLOWED_PRIOR_VERSIONS = ("0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0")
+ALLOWED_PRIOR_VERSIONS = ("0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0")
 
 
 def _expected_archive_name(target: dict, digest: str, version: str) -> str:
@@ -4228,6 +4302,8 @@ def canonical_check(build_dir: Path) -> dict:
 
     input_started = time.perf_counter()
     verify_version_sources(ROOT)
+    verify_probe_howto(ROOT / "docs/owner-probe.md")
+    verify_public_text_tree(ROOT)
     cpu_hash = verify_cpu_source()
     generated = generate_and_verify_fixtures(build_dir)
     verify_vdp_oracle_manifest()
@@ -4243,7 +4319,11 @@ def canonical_check(build_dir: Path) -> dict:
     check_ctest_inventory(build_dir, inventory["required_ctest"])
     ctest_started = time.perf_counter()
     ctest_result = run(["ctest", "--test-dir", str(build_dir), "--verbose", "--output-on-failure",
-                        "--output-junit", str(ctest_report)], cwd=ROOT, timeout=120)
+                        "--output-junit", str(ctest_report)], cwd=ROOT,
+                       # Measured 2026-12-15: the inventory sums to about 220 s under host
+                       # load (installed.tracer ~40-106 s, harness.contract ~25-105 s as the
+                       # runner controls grew). 120 s timed out on a moderately loaded host.
+                       timeout=360)
     ctest_seconds = time.perf_counter() - ctest_started
     embed_started = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="colecoloco-embed-") as temp_name:
@@ -4360,7 +4440,7 @@ def canonical_check(build_dir: Path) -> dict:
                 actual.get("size") != record.get("size") or actual.get("sha256") != record.get("sha256")):
             raise CheckFailure(f"installed package evidence lost independent image identity for {name}")
     expected_version_requests = [
-        "unversioned", f"{SOFTWARE_VERSION} EXACT", "0.4.0", NEWER_VERSION]
+        "unversioned", f"{SOFTWARE_VERSION} EXACT", "0.5.0", NEWER_VERSION]
     version_cases = package_data.get("version_cases")
     if (not isinstance(version_cases, list) or
             [case.get("request") for case in version_cases if isinstance(case, dict)] != expected_version_requests or

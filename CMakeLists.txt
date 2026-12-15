@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(ColecoLoco VERSION 0.5.0 LANGUAGES C)
+project(ColecoLoco VERSION 0.6.0 LANGUAGES C)
 
 # Tests, tools, install rules and packaging belong to a top-level build only. A
 # parent that adds this directory gets the library and nothing else.

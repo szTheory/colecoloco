@@ -10,9 +10,9 @@ extern "C" {
 
 /* Library version; the installed package accepts exactly this version. */
 #define CV_VERSION_MAJOR 0
-#define CV_VERSION_MINOR 5
+#define CV_VERSION_MINOR 6
 #define CV_VERSION_PATCH 0
-#define CV_VERSION_STRING "0.5.0"
+#define CV_VERSION_STRING "0.6.0"
 
 typedef struct cv_machine cv_machine;
 
@@ -210,7 +210,7 @@ enum {
 /* Schema written by cv_machine_save_state. */
 #define CV_STATE_SCHEMA_VERSION 1
 /* Rises when guest-visible output for the same content and inputs changes. */
-#define CV_BEHAVIOR_REVISION 2
+#define CV_BEHAVIOR_REVISION 3
 
 /* The nominal palette has one R, G, B triple per color index. */
 enum {

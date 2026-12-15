@@ -337,6 +337,71 @@ static int test_register_protocol_and_phase(void) {
     return 1;
 }
 
+/*
+ * Noise cross-check (SND-01), recorded without any change to src/psg.c.
+ * Public sources: the TI SN76489 datasheet states an XOR feedback, a clear on
+ * every noise-control write, lock-up protection and the shift rates N/512,
+ * N/1024, N/2048 or tone-generator 3, but gives no register width, taps or
+ * seed. The SMS Power SN76489 page describes the ColecoVision variant as a
+ * 15-bit register, tapped bits 0 and 1, reset leaving only the highest bit
+ * set; the core matches that model. The one-shift start-up phase is an open
+ * unknown: SMS Power's sample code reads the output after the shift (one
+ * shift earlier than the frozen strings) while MAME's SN76489A constants,
+ * simulated locally, give one shift later; neither is measured on silicon.
+ * No PCM golden changes because of noise (SND-03).
+ */
+static const char sega16_periodic_bits[] = "00000000000000010000000000000001";
+static const char sega16_white_bits[] = "00000000000000010000000000001001";
+static const char taps_0_3_white_bits[] = "00000000000000100000000000100100";
+static const char tandy_taps_0_4_white_bits[] = "00000000000000100000000001000100";
+
+/* Independent reference written from the SMS Power description, not from src/psg.c. */
+static void reference_noise_bits(unsigned int width, unsigned int tap_a, unsigned int tap_b,
+                                 uint32_t seed, int white, int after_shift, char *out) {
+    uint32_t reg = seed;
+    size_t index;
+    for (index = 0; index < 32; ++index) {
+        uint32_t feedback = (reg >> tap_a) & 1U;
+        if (white) feedback ^= (reg >> tap_b) & 1U;
+        if (!after_shift) out[index] = (char)('0' + (int)(reg & 1U));
+        reg = (reg >> 1) | (feedback << (width - 1U));
+        if (after_shift) out[index] = (char)('0' + (int)(reg & 1U));
+    }
+    out[32] = '\0';
+}
+
+static int check_reference_noise_model(const char *periodic_bits, const char *white_bits) {
+    char model[33];
+    char shifted[33];
+    size_t index;
+    int white;
+
+    for (white = 0; white < 2; ++white) {
+        const char *frozen = white ? white_bits : periodic_bits;
+        reference_noise_bits(15, 0, 1, UINT32_C(0x4000), white, 0, model);
+        REQUIRE(strcmp(model, frozen) == 0,
+                "reference noise model disagreed with the frozen noise string");
+        reference_noise_bits(15, 0, 1, UINT32_C(0x4000), white, 1, shifted);
+        for (index = 0; index < 31; ++index) {
+            REQUIRE(shifted[index] == frozen[index + 1],
+                    "after-shift noise phase is not the frozen string moved one position");
+        }
+    }
+    reference_noise_bits(16, 0, 3, UINT32_C(0x8000), 0, 0, model);
+    REQUIRE(strcmp(model, sega16_periodic_bits) == 0 && strcmp(model, periodic_bits) != 0,
+            "Sega 16-bit periodic variant string changed or equals the frozen string");
+    reference_noise_bits(16, 0, 3, UINT32_C(0x8000), 1, 0, model);
+    REQUIRE(strcmp(model, sega16_white_bits) == 0 && strcmp(model, white_bits) != 0,
+            "Sega 16-bit white variant string changed or equals the frozen string");
+    reference_noise_bits(15, 0, 3, UINT32_C(0x4000), 1, 0, model);
+    REQUIRE(strcmp(model, taps_0_3_white_bits) == 0 && strcmp(model, white_bits) != 0,
+            "15-bit taps 0/3 variant string changed or equals the frozen string");
+    reference_noise_bits(15, 0, 4, UINT32_C(0x4000), 1, 0, model);
+    REQUIRE(strcmp(model, tandy_taps_0_4_white_bits) == 0 && strcmp(model, white_bits) != 0,
+            "Tandy taps 0/4 variant string changed or equals the frozen string");
+    return 1;
+}
+
 static int test_noise_vectors_and_rates(void) {
     static const char periodic_bits[] = "00000000000000100000000000000100";
     static const char white_bits[] = "00000000000000100000000000001100";
@@ -346,6 +411,7 @@ static int test_noise_vectors_and_rates(void) {
     size_t step;
 
     REQUIRE(machine != NULL, "could not create noise-vector machine");
+    if (!check_reference_noise_model(periodic_bits, white_bits)) return 0;
     for (mode = 0; mode < 3; ++mode) {
         cv_psg_reset(machine);
         cv_psg_write(machine, (uint8_t)(UINT8_C(0xE0) | (uint8_t)mode));

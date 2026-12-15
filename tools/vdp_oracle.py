@@ -519,19 +519,212 @@ def scene_record(description: str, registers: dict[int, int],
     }
 
 
+# Guest-observation constants from the Zilog Z80 T-state tables (never from emulator output).
+POLL_IN_T = 11
+POLL_STORE_T = 13
+POLL_BIT_T = 8
+POLL_JR_TAKEN_T = 12
+POLL_PERIOD_TICKS = POLL_IN_T + POLL_STORE_T + POLL_BIT_T + POLL_JR_TAKEN_T
+STORE_VISIBLE_MIN_TICKS = 11  # IN samples in T8..T11; store commits in T11..T13 of the 13 T store
+STORE_VISIBLE_MAX_TICKS = 16
+NMI_HANDLER_MIN_TICKS = 11 + 10 + 13 + 4 + 13
+NMI_HANDLER_MAX_TICKS = 64
+FS_FALLBACK = 31
+
+
+def fs_scan(registers: dict[int, int], vram: list[int], line: int,
+            f_pending: bool, fs_preload: int = 0,
+            five_s_set: bool = False) -> tuple[int, bool]:
+    """Model-derived FS/5S after one line's sprite-attribute scan (never the C code).
+
+    The scan visits entries in order and stops at the $D0 terminator (FS is that
+    entry) or at the fifth qualifying sprite (FS is that entry; 5S is set only
+    while F is clear), else FS is 31. A display-off line does not scan, and a
+    line scanned while 5S is already set leaves FS unchanged.
+    """
+    if not display_enabled(registers):
+        return fs_preload, five_s_set
+    if five_s_set:
+        return fs_preload, True
+    is_16, mag = sprite_geometry(registers)
+    height = SPRITE_LARGE if is_16 else SPRITE_SMALL
+    entries = sprite_entries(registers, vram)
+    qualifying = 0
+    for entry in entries:
+        top = sprite_top(entry[1])
+        if top <= line < top + height * mag:
+            qualifying += 1
+            if qualifying == SPRITE_DRAW_LIMIT + 1:
+                return entry[0], not f_pending
+    return (len(entries) if len(entries) < SAT_ENTRIES else FS_FALLBACK), False
+
+
+def fs_scene(terminator: int | None, hidden_y: int = 0xC0,
+             five_at_y: int | None = None, display_on: bool = True
+             ) -> tuple[dict[int, int], list[int]]:
+    vram = [0] * VRAM_SIZE
+    for entry in range(SAT_ENTRIES):
+        set_sat(vram, entry, hidden_y, 0, 0, 1)
+    if five_at_y is not None:
+        for entry in range(5):
+            set_sat(vram, entry, five_at_y, entry * 16, 0, 1)
+    if terminator is not None:
+        vram[0x1B00 + terminator * 4] = SAT_TERMINATOR
+    registers = {0: 0x00, 1: 0x40 if display_on else 0x00, 2: 0x06, 3: 0xFF,
+                 4: 0x00, 5: 0x36, 7: 0x04}
+    return registers, vram
+
+
+def fs_case(description: str, scene: tuple[dict[int, int], list[int]], line: int,
+            f_pending: bool, fs_preload: int = 0, five_s_set: bool = False) -> dict:
+    registers, vram = scene
+    fs, five_s = fs_scan(registers, vram, line, f_pending, fs_preload, five_s_set)
+    return {
+        "description": description,
+        "registers": {f"r{index}": registers.get(index, 0) for index in range(8)},
+        "vram_writes": sparse_vram_writes(vram),
+        "scanned_line": line,
+        "f_pending": f_pending,
+        "fs_before": fs_preload,
+        "expected_fs": fs,
+        "expected_5s": five_s,
+    }
+
+
+def fs_tracking_cases() -> dict:
+    five = fs_scene(5, five_at_y=0x1F)
+    cases = {
+        "terminator_at_3": fs_case("entries 0-2 hidden, terminator at entry 3", fs_scene(3), 100, False),
+        "terminator_at_0": fs_case("terminator at entry 0", fs_scene(0), 100, False),
+        "no_terminator_all_hidden": fs_case(
+            "32 entries with Y $C0 and no terminator", fs_scene(None), 100, False),
+        "five_sprites_f_clear": fs_case(
+            "five sprites span lines 32-39, terminator at entry 5, F clear", five, 32, False),
+        "five_sprites_held_on_following_line": fs_case(
+            "line after the first fifth-sprite line while 5S stays set", five, 33, False,
+            fs_preload=4, five_s_set=True),
+        "five_sprites_before_band": fs_case(
+            "same scene on line 1 before any sprite qualifies", five, 1, False),
+        "five_sprites_f_pending": fs_case(
+            "same scene with F set and unread on line 33", five, 33, True),
+        "display_off_line_unchanged": fs_case(
+            "display off leaves a preloaded FS unchanged (open unknown, policy)",
+            fs_scene(5, five_at_y=0x1F, display_on=False), 33, False, fs_preload=0x0A),
+    }
+    expected = {"terminator_at_3": (3, False), "terminator_at_0": (0, False),
+                "no_terminator_all_hidden": (31, False),
+                "five_sprites_f_clear": (4, True),
+                "five_sprites_held_on_following_line": (4, True),
+                "five_sprites_before_band": (5, False),
+                "five_sprites_f_pending": (4, False),
+                "display_off_line_unchanged": (0x0A, False)}
+    for name, (fs, five_s) in expected.items():
+        assert (cases[name]["expected_fs"], cases[name]["expected_5s"]) == (fs, five_s), name
+    return cases
+
+
+def register_write_address(first: int, second: int) -> int:
+    return ((second & 0x3F) << 8) | first
+
+
+def register_write_address_facts() -> dict:
+    cases = [(0x34, 0x87, 0x0734), (0xFF, 0x81, 0x01FF),
+             (0x00, 0x82, 0x0200), (0xFF, 0xBB, 0x3BFF)]
+    for first, second, address in cases:
+        assert register_write_address(first, second) == address
+    return {
+        "rule": "address = ((second & 0x3F) << 8) | first",
+        "read_ahead": False,
+        "read_buffer_and_vram_unchanged": True,
+        "first_byte_alone_changes_address": False,
+        "basis": (
+            "model-derived: the TI manual states only that the CPU address is "
+            "destroyed by writing to the VDP register; MAME and openMSX agree "
+            "on the value"
+        ),
+        "cases": [{"first": f, "second": sec, "address": a} for f, sec, a in cases],
+    }
+
+
+def f_guest_observation() -> dict:
+    first_min = F_SET_TICK + STORE_VISIBLE_MIN_TICKS
+    first_max = F_SET_TICK + (POLL_PERIOD_TICKS - 1) + STORE_VISIBLE_MAX_TICKS
+    assert (first_min, first_max) == (43787, 43835)
+    return {
+        "basis": (
+            "Zilog Z80 T-state tables: IN A,($A1) 11 T, LD ($6100),A 13 T, "
+            "BIT 7,A 8 T, JR Z taken 12 T"
+        ),
+        "poll_period_ticks": POLL_PERIOD_TICKS,
+        "in_samples_status_in_last_m_cycle": "instruction T8 to T11",
+        "store_commits_in_last_m_cycle": "T11 to T13 of the 13 T store",
+        "store_visible_after_sample_ticks": [STORE_VISIBLE_MIN_TICKS, STORE_VISIBLE_MAX_TICKS],
+        "first_observing_in_samples_at_or_after_f_set_within_ticks": POLL_PERIOD_TICKS - 1,
+        "first_store_tick_min": first_min,
+        "first_store_tick_max": first_max,
+    }
+
+
+def nmi_guest_observation() -> dict:
+    return {
+        "basis": (
+            "CPU halted with IE set; Z80 NMI acknowledge 11 T, JP at $0066 10 T, "
+            "LD 13 T, INC 4 T, store 13 T"
+        ),
+        "handler_store_min_ticks_after_f": NMI_HANDLER_MIN_TICKS,
+        "handler_store_max_ticks_after_f": NMI_HANDLER_MAX_TICKS,
+        "max_note": (
+            "existing project bound; the derived worst case is 55 with a "
+            "halt-boundary wait and one tick of CPU/VDP ordering"
+        ),
+    }
+
+
+def open_unknowns() -> list[str]:
+    return [
+        "noise start-up phase: one shift between sources (SMS Power sample code vs MAME constants)",
+        "F horizontal dot: no source read pins it inside line 192",
+        "MAME sets F when y equals 193, one line later than the TI manual and Sean Young",
+        "sprite Y $E0: the core treats $E0-$FF as negative, MAME keeps $E0 positive",
+        "FS on display-off or Text lines is unchanged by policy",
+        "FS when F is set during a fifth-sprite line is frozen as 4 with 5S clear",
+        "a half-written control pair followed by a data-port access: MAME and openMSX change the address low byte on the first byte, the core does not",
+    ]
+
+
 def status_facts() -> dict:
     """Status and NMI policy shared by every display-mode manifest."""
     return {
         "f_set_tick": F_SET_TICK,
+        "f_set_position": {
+            "line": 192,
+            "dot": 0,
+            "tick": F_SET_TICK,
+            "sources": [
+                "TI data manual section 2.3.1: end of the raster scan of the last line of the active display",
+                "Sean Young, The TMS9918A Video Display Processor: after vertical line 192",
+            ],
+            "note": (
+                "MAME sets F when y equals 193; the horizontal dot is not "
+                "pinned by any source read"
+            ),
+        },
+        "f_guest_observation": f_guest_observation(),
+        "nmi_guest_observation": nmi_guest_observation(),
         "field_publish_tick": FIELD_PUBLISH_TICK,
         "status_read_returns_pre_clear_byte": True,
         "status_read_clears": ["F", "5S", "C", "control_latch"],
         "status_read_preserves": ["FS"],
         "fs_policy": (
-            "FS keeps the last latched fifth-sprite index while 5S is clear "
-            "and is never zeroed by a status read; TI leaves the value "
-            "undefined, so this is a declared project policy."
+            "Model-derived: while 5S is clear, FS holds the index of the last "
+            "sprite-attribute entry visited by the line's scan, which is the "
+            "$D0 terminator entry, else the fifth qualifying sprite's entry, "
+            "else 31; a status read preserves FS. TI documents FS only while "
+            "5S is set, so this follows MAME and the F18A description."
         ),
+        "fs_tracking_cases": fs_tracking_cases(),
+        "register_write_address": register_write_address_facts(),
+        "open_unknowns": open_unknowns(),
         "nmi_policy": (
             "NMI is edge-triggered from the F && IE level. 5S and C never "
             "generate NMI, and the level is not re-asserted while F stays set."

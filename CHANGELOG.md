@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.6.0-preview.1 — 2026-12-15
+
+Change two VDP behaviors, fix a misleading adapter log line and ship the owner probe.
+
+- Core `0.6.0` has behavior revision `3`. A register write sets the VRAM address
+  from the stored first byte and the low six bits of the second byte, with no
+  read-ahead. Status bits 4-0 follow the index of the last sprite-attribute
+  entry the line's scan visited while 5S is clear. Both are model-derived and
+  not measured on hardware.
+- The sound noise generator did not change. The cross-check against the
+  [SMS Power SN76489 analysis](https://www.smspower.org/Development/SN76489?from=Development.PSG) found the same 15 bits with taps 0 and 1,
+  and a difference of one shift of noise start-up phase that was computed
+  locally, not measured.
+- F is set at the end of the last active line (tick 43776, line 192 dot 0) per the TI manual and Sean Young; the horizontal dot is not established by any source read and MAME sets F one line later; both are open unknowns. The noise start-up phase and sprite Y `$E0` are also open unknowns.
+- A guest-observed oracle polls with a window of 43787 to 43835 ticks for the first observed F and an NMI counter 51 to 64 ticks after F, derived from Zilog instruction timings.
+- Sources: the [TI TMS9918A data manual](https://www.bitsavers.org/components/ti/TMS9900/TMS9918A_TMS9928A_TMS9929A_Video_Display_Processors_Data_Manual_Nov82.pdf), the
+  [Zilog Z80 User Manual](https://www.zilog.com/docs/z80/z80cpu_um.pdf) and the
+  [MAME ColecoVision driver](https://github.com/mamedev/mame/blob/ca22ea616c031b9afeb5dad5533d419278c90c43/src/mame/coleco/coleco.cpp). Details are in
+  [docs/supported-behavior.md](docs/supported-behavior.md) and
+  [docs/verification.md](docs/verification.md).
+- The save-state schema stays 1, and states saved by `0.3.0`, `0.4.0` and `0.5.0`
+  load. A state saved before behavior revision 3 keeps its stored status bits
+  4-0 on load, and the next scanned line rewrites them while 5S is clear. A
+  pending register write completes from the stored latch. The older-state tests
+  load states of that shape built through the current code, and no older binary
+  is run.
+- A host that asks for exact version `0.5.0` must change its request.
+- Adapter `0.6.0-preview.1` logs the first non-black pixel line only for a drawn
+  pixel (palette index above 1), so an all-black frame no longer reports one.
+  The adapter tests now check Text and Multicolor pixels.
+- The release tarball now carries a statically linked `colecoloco_probe`,
+  `docs/owner-probe.md` and `THIRD-PARTY-NOTICES.md`. The package script checks
+  that the probe is statically linked, that every required file exists and that
+  every relative link in the packaged documents resolves. The CI artifact action
+  is pinned to a commit.
+- Not claimed: no retail compatibility. This release has not been tried in
+  RetroArch or on a Steam Deck, and the probe has run only on original synthetic
+  folders.
+
 ## 0.5.0-preview.1 — 2026-12-15
 
 Draw the Text and Multicolor display modes.

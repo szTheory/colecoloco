@@ -18,6 +18,14 @@ static uint16_t cv_vdp_wrap_address(uint16_t address) {
     return (uint16_t)(address & UINT16_C(0x3FFF));
 }
 
+/* Model-derived rule (TI manual: a register write destroys the CPU address; MAME and
+   openMSX agree on the value): the second control byte supplies address bits 13-8 and
+   the stored first byte supplies bits 7-0. There is no read-ahead. */
+static uint16_t cv_vdp_register_write_address(uint8_t second_byte, uint8_t first_byte) {
+    return cv_vdp_wrap_address(
+        (uint16_t)((((uint16_t)second_byte & UINT16_C(0x3F)) << 8) | first_byte));
+}
+
 static uint16_t cv_vdp_increment_address(uint16_t address) {
     return (uint16_t)((address + 1u) & UINT16_C(0x3FFF));
 }
@@ -176,12 +184,21 @@ static void cv_vdp_begin_line(cv_machine *machine, uint16_t line) {
         const int height = (vdp->registers[1] & UINT8_C(0x02)) != 0 ? 16 : 8;
         const int mag = (vdp->registers[1] & UINT8_C(0x01)) != 0 ? 2 : 1;
         unsigned int entry;
+        /* FS tracking (model-derived: the TI manual documents FS only while 5S is set;
+           MAME and the F18A description agree it otherwise holds the last visited
+           sprite entry). No new state field: FS lives in the serialized status byte. */
+        unsigned int last_visited = 31u;
+        bool scan_stopped = false;
         for (entry = 0; entry < 32; ++entry) {
             const uint16_t sat_address = cv_vdp_wrap_address(
                 (uint16_t)(sat_base + (uint16_t)entry * 4u));
             const uint8_t y = vdp->vram[sat_address];
+            if (!scan_stopped) last_visited = entry;
             CV_VDP_COUNT(vdp, sat_scans, 1);
-            if (y == UINT8_C(0xD0)) break;
+            if (y == UINT8_C(0xD0)) {
+                scan_stopped = true;
+                break;
+            }
             {
                 const int top = cv_vdp_sprite_top(y);
                 if ((int)line >= top && (int)line < top + height * mag) {
@@ -192,14 +209,21 @@ static void cv_vdp_begin_line(cv_machine *machine, uint16_t line) {
                             vdp->vram[cv_vdp_wrap_address((uint16_t)(sat_address + 2u))],
                             vdp->vram[cv_vdp_wrap_address((uint16_t)(sat_address + 3u))]);
                         ++vdp->sprites_drawn_this_line;
-                    } else if ((vdp->status & CV_VDP_STATUS_5S) == 0 &&
-                               (vdp->status & CV_VDP_STATUS_F) == 0) {
-                        vdp->status = (uint8_t)((vdp->status & ~CV_VDP_STATUS_FS) |
-                                                (entry & CV_VDP_STATUS_FS));
-                        vdp->status |= CV_VDP_STATUS_5S;
+                    } else {
+                        scan_stopped = true;
+                        if ((vdp->status & CV_VDP_STATUS_5S) == 0 &&
+                            (vdp->status & CV_VDP_STATUS_F) == 0) {
+                            vdp->status = (uint8_t)((vdp->status & ~CV_VDP_STATUS_FS) |
+                                                    (entry & CV_VDP_STATUS_FS));
+                            vdp->status |= CV_VDP_STATUS_5S;
+                        }
                     }
                 }
             }
+        }
+        if ((vdp->status & CV_VDP_STATUS_5S) == 0) {
+            vdp->status = (uint8_t)((vdp->status & ~CV_VDP_STATUS_FS) |
+                                    (last_visited & CV_VDP_STATUS_FS));
         }
     }
 }
@@ -477,6 +501,7 @@ void cv_vdp_write_port(cv_machine *machine, uint16_t port, uint8_t value) {
     vdp->control_pending = false;
     if ((value & UINT8_C(0x80)) != 0) {
         vdp->registers[value & UINT8_C(0x07)] = vdp->control_latch;
+        vdp->address = cv_vdp_register_write_address(value, vdp->control_latch);
         return;
     }
 

@@ -22,6 +22,9 @@ else
 LDFLAGS ?= -shared
 endif
 
+# Extra link flags for the probe only (the release package passes -static).
+PROBE_LDFLAGS ?=
+
 all: $(TARGET)
 
 $(SHIM): ../fixtures/emit.py
@@ -44,7 +47,7 @@ $(TEST_STATE): $(SRC) test_adapter_state.c libretro.h ../include/colecoloco.h $(
 	$(CC) $(CFLAGS) $(STATE_DEFS) $(SRC) test_adapter_state.c -o $@
 
 $(PROBE): $(CORE_SRC) colecoloco_probe.c ../include/colecoloco.h $(SHIM)
-	$(CC) $(CFLAGS) $(CORE_SRC) colecoloco_probe.c -o $@
+	$(CC) $(CFLAGS) $(CORE_SRC) colecoloco_probe.c -o $@ $(PROBE_LDFLAGS)
 
 probe: $(PROBE)
 

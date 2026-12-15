@@ -661,8 +661,10 @@ static void present_frame(void) {
         }
         if (!logged_first_pixel) {
             size_t index;
+            /* A pixel is drawn when its palette index is above 1: index 0 is
+             * transparent and 1 is black. The owner probe uses the same rule. */
             for (index = 0; index < sizeof(pixels); index++) {
-                if (pixels[index] != 0) {
+                if (pixels[index] > 1) {
                     log_msg(RETRO_LOG_INFO,
                             "ColecoLoco: first non-black pixel frame=%llu tick=%llu index=%zu\n",
                             (unsigned long long)info.frame_number,
@@ -743,7 +745,7 @@ unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 void retro_get_system_info(struct retro_system_info *info) {
     memset(info, 0, sizeof(*info));
     info->library_name = "ColecoLoco";
-    info->library_version = "0.5.0-preview.1";
+    info->library_version = "0.6.0-preview.1";
     info->valid_extensions = "bin|rom|col|cv";
     info->need_fullpath = true;
     info->block_extract = false;

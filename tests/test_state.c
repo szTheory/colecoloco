@@ -2499,6 +2499,60 @@ cleanup:
     return result;
 }
 
+/* A state of this shape is what a build before behavior revision 3 could have saved: a
+   pending control byte, a stale FS and a scene whose last visited entry is 3. No older
+   binary is run. Schema 1 is unchanged; the stored status byte is rewritten by the next
+   scanned line, and the pending register write completes from the stored latch.
+   The cartridge is zero-filled so the guest cannot disturb the seeded VDP scene. */
+static int check_pre_revision_vdp_state_loads(void) {
+    int result = 1;
+    uint8_t *blank = (uint8_t *)calloc(CV_CARTRIDGE_SIZE_BYTES, 1);
+    cv_machine *source = NULL;
+    cv_machine *loaded = NULL;
+    cv_advance_result advanced;
+    unsigned int entry;
+
+    REQUIRE(blank != NULL, "could not allocate the old-state cartridge");
+    REQUIRE(create_fixture_machine(blank, &source) && create_fixture_machine(blank, &loaded),
+            "could not create the old-state machines");
+    source->vdp.registers[0] = 0;
+    source->vdp.registers[1] = UINT8_C(0x40);
+    source->vdp.registers[2] = UINT8_C(0x16);
+    source->vdp.registers[3] = UINT8_C(0xFF);
+    source->vdp.registers[4] = UINT8_C(0x08);
+    source->vdp.registers[5] = UINT8_C(0xB6); /* SAT base $1B00 */
+    source->vdp.registers[6] = UINT8_C(0x02);
+    source->vdp.registers[7] = UINT8_C(0x04);
+    for (entry = 0; entry < 32; ++entry) {
+        source->vdp.vram[UINT16_C(0x1B00) + entry * 4u] =
+            entry == 3 ? UINT8_C(0xD0) : UINT8_C(0xC0);
+    }
+    source->vdp.control_pending = true;
+    source->vdp.control_latch = UINT8_C(0x34);
+    source->vdp.address = UINT16_C(0x1299);
+    source->vdp.status = UINT8_C(0x05); /* stale FS, no flags */
+
+    REQUIRE(save_and_load_machine(source, loaded) == CV_STATUS_OK,
+            "old state did not load under schema 1");
+    REQUIRE((loaded->vdp.status & UINT8_C(0x1F)) == UINT8_C(0x05) &&
+                loaded->vdp.control_pending && loaded->vdp.control_latch == UINT8_C(0x34),
+            "old state lost its stored FS on load");
+    cv_vdp_write_port(loaded, UINT16_C(0x00A1), UINT8_C(0x87));
+    REQUIRE(loaded->vdp.address == UINT16_C(0x0734) &&
+                loaded->vdp.registers[7] == UINT8_C(0x34) && !loaded->vdp.control_pending,
+            "old state pending register write did not complete from the stored latch");
+    REQUIRE(cv_machine_advance(loaded, UINT64_C(229), &advanced) == CV_STATUS_OK &&
+                advanced.ticks_advanced == UINT64_C(229) &&
+                (loaded->vdp.status & UINT8_C(0x1F)) == UINT8_C(0x03),
+            "old state FS was not rewritten by the next scanned line");
+
+cleanup:
+    free(blank);
+    cv_machine_destroy(source);
+    cv_machine_destroy(loaded);
+    return result;
+}
+
 enum {
     CV_STATE_TRACER_SAVE_TICK = 60000,
     CV_STATE_TRACER_NEXT_TICK = 59472
@@ -2598,6 +2652,7 @@ int main(int argc, char **argv) {
                 "state contract failure: expected the coordinated av.bin fixture path\n");
         return EXIT_FAILURE;
     }
+    if (!check_pre_revision_vdp_state_loads()) return EXIT_FAILURE;
     if (!test_machine_state_tracer(argv[1])) return EXIT_FAILURE;
     if (!test_machine_state_identity_and_refusal(argv[1])) return EXIT_FAILURE;
     if (!test_machine_state_hostile_matrix(argv[1])) return EXIT_FAILURE;
