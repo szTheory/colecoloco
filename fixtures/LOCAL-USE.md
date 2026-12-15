@@ -7,4 +7,5 @@ fixtures contain no protected firmware or game bytes.
 
 The checked fixture manifest and generated manifest record source, generation,
 expected-result ancestry, and rights details for the images and test vectors.
-The vendored Z80 retains its zlib/libpng notice (see `third_party/NOTICE.z80`).
+The vendored Z80 retains its zlib/libpng notice (see the `NOTICE.z80` file
+installed with this package, `third_party/NOTICE.z80` in the source tree).

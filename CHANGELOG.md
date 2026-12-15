@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.4.0-preview.1 — 2026-12-14
+
+Make the core easier to embed, and take the adapter colors from the core.
+
+- Core `0.4.0` adds `cv_get_palette_rgb888`, a nominal palette derived from the
+  VDP data manual and not measured on hardware.
+- The header states the version (`CV_VERSION_STRING` and its parts), the base
+  NTSC clock, field length and per-field sample maximum
+  (`CV_NTSC_CPU_CLOCK_HZ`, `CV_NTSC_FIELD_TICKS`,
+  `CV_NTSC_MAX_FIELD_AUDIO_SAMPLES`), the state schema version and the behavior
+  revision.
+- State load needs little stack. The scratch storage now lives in the machine,
+  which makes each machine about 139 KiB larger.
+- The library file is `libcolecoloco.a` and its external symbols start with
+  `cv_`.
+- A parent project that uses `add_subdirectory` gets only the library target
+  `ColecoLoco::core`.
+- A library build with `-DBUILD_TESTING=OFF` needs no Python. Unlike `0.3.0`,
+  such a build no longer installs the diagnostic data, and its package does not
+  set `ColecoLoco_DIAGNOSTIC_DIR`. Add `-DCOLECOLOCO_BUILD_DIAGNOSTICS=ON`,
+  which needs Python, to keep both. A default build still installs them.
+- Every install carries the license and notices.
+- Adapter `0.4.0-preview.1` takes its colors from the core. Cyan changes by one
+  green step, from `42 EB F5` to `42 EC F5`.
+- A host that asks for exact version `0.3.0` must change its request.
+- The save-state schema stays 1, and states saved by `0.3.0` load. This is
+  checked for original fixtures only.
+
+### Fixed
+
+- State load now refuses frame color values above 15, which `0.3.0` accepted.
+
 ## 0.3.0-preview.1 — 2026-12-11
 
 Add save states, rewind and a truthful frontend memory map.

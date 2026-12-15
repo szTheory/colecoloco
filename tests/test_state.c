@@ -41,11 +41,82 @@ static int make_machine(cv_machine **out) {
     return cv_machine_create(&config, out) == CV_STATUS_OK && *out != NULL;
 }
 
+static int read_fixture(const char *path, uint8_t **out) {
+    FILE *file;
+    uint8_t *bytes;
+    size_t count;
+    int trailing;
+    int close_status;
+
+    *out = NULL;
+    file = fopen(path, "rb");
+    if (file == NULL) {
+        fprintf(stderr, "state contract failure: could not open av.bin fixture\n");
+        return 0;
+    }
+    bytes = (uint8_t *)malloc(CV_CARTRIDGE_SIZE_BYTES);
+    if (bytes == NULL) {
+        (void)fclose(file);
+        fprintf(stderr, "state contract failure: could not allocate av.bin fixture\n");
+        return 0;
+    }
+    count = fread(bytes, 1, CV_CARTRIDGE_SIZE_BYTES, file);
+    trailing = fgetc(file);
+    close_status = fclose(file);
+    if (count != CV_CARTRIDGE_SIZE_BYTES || trailing != EOF || close_status != 0) {
+        free(bytes);
+        fprintf(stderr, "state contract failure: av.bin did not contain exactly 32768 bytes\n");
+        return 0;
+    }
+    *out = bytes;
+    return 1;
+}
+
+static int create_fixture_machine(const uint8_t *fixture, cv_machine **out) {
+    cv_machine_config config;
+    cv_controller_inputs neutral;
+
+    config.profile = CV_PROFILE_BASE_NTSC;
+    config.boot_route = CV_BOOT_ORIGINAL_DIAGNOSTIC_SHIM;
+    config.firmware = (cv_byte_span){NULL, 0};
+    *out = NULL;
+    if (cv_machine_create(&config, out) != CV_STATUS_OK || *out == NULL) return 0;
+    if (cv_machine_load_flat_cartridge(
+            *out, (cv_byte_span){fixture, CV_CARTRIDGE_SIZE_BYTES}) != CV_STATUS_OK) {
+        cv_machine_destroy(*out);
+        *out = NULL;
+        return 0;
+    }
+    memset(&neutral, 0, sizeof(neutral));
+    if (cv_machine_set_controller_inputs(*out, &neutral) != CV_STATUS_OK) {
+        cv_machine_destroy(*out);
+        *out = NULL;
+        return 0;
+    }
+    return 1;
+}
+
 static uint32_t read_u32(const uint8_t *bytes) {
     return ((uint32_t)bytes[0]) |
            ((uint32_t)bytes[1] << 8) |
            ((uint32_t)bytes[2] << 16) |
            ((uint32_t)bytes[3] << 24);
+}
+
+static uint64_t read_u64(const uint8_t *bytes) {
+    uint64_t value = 0;
+    unsigned int index;
+    for (index = 0; index < 8; ++index) {
+        value |= (uint64_t)bytes[index] << (index * 8u);
+    }
+    return value;
+}
+
+static void write_u64(uint8_t *bytes, uint64_t value) {
+    unsigned int index;
+    for (index = 0; index < 8; ++index) {
+        bytes[index] = (uint8_t)((value >> (index * 8u)) & UINT64_C(0xFF));
+    }
 }
 
 static void write_u32(uint8_t *bytes, uint32_t value) {
@@ -108,7 +179,14 @@ static int round_trip(cv_machine *source, cv_machine *destination) {
 static uint8_t sentinel_u8(size_t field, size_t element) {
     if (field == CV_STATE_TEST_INDEX_draw_index) return UINT8_C(1);
     if (field == CV_STATE_TEST_INDEX_completed_index) return UINT8_C(0);
-    return (uint8_t)((field * 37u + element * 11u + UINT8_C(0x5A)) & UINT8_C(0xFF));
+    {
+        /* Color buffers must stay palette indices for the loader to accept them. */
+        const size_t mask = field == CV_STATE_TEST_INDEX_frames ||
+                                    field == CV_STATE_TEST_INDEX_sprite_color
+                                ? (size_t)(CV_PALETTE_ENTRY_COUNT - 1)
+                                : (size_t)UINT8_MAX;
+        return (uint8_t)((field * 37u + element * 11u + UINT8_C(0x5A)) & mask);
+    }
 }
 
 static uint16_t sentinel_u16(size_t field, size_t element) {
@@ -875,7 +953,1661 @@ cleanup:
     return result;
 }
 
-int main(void) {
+static int export_machine_state(const cv_machine *machine, uint8_t **out_buffer,
+                                size_t *out_length) {
+    size_t required = 0;
+    size_t written = 0;
+    uint8_t *buffer;
+
+    if (cv_machine_get_state_size(machine, &required) != CV_STATUS_OK || required == 0) {
+        return 0;
+    }
+    buffer = (uint8_t *)malloc(required);
+    if (buffer == NULL) return 0;
+    if (cv_machine_save_state(machine, buffer, required, &written) != CV_STATUS_OK ||
+        written != required) {
+        free(buffer);
+        return 0;
+    }
+    *out_buffer = buffer;
+    *out_length = written;
+    return 1;
+}
+
+static int expect_machine_load_refusal(cv_machine *live, const uint8_t *buffer,
+                                       size_t length, cv_status expected,
+                                       const char *message) {
+    uint8_t *before = NULL;
+    uint8_t *after = NULL;
+    size_t before_length = 0;
+    size_t after_length = 0;
+    cv_status status;
+    int result = 0;
+
+    if (!export_machine_state(live, &before, &before_length)) {
+        fprintf(stderr,
+                "state contract failure: could not export the live machine before a refusal\n");
+        return 0;
+    }
+    status = cv_machine_load_state(live, buffer, length);
+    if (!export_machine_state(live, &after, &after_length)) {
+        fprintf(stderr,
+                "state contract failure: could not export the live machine after a refusal\n");
+        free(before);
+        return 0;
+    }
+    if (status != expected) {
+        fprintf(stderr, "state contract failure: %s returned %d, expected %d\n",
+                message, (int)status, (int)expected);
+    } else if (before_length != after_length || memcmp(before, after, before_length) != 0) {
+        fprintf(stderr, "state contract failure: %s mutated the live machine\n", message);
+    } else {
+        result = 1;
+    }
+    free(before);
+    free(after);
+    return result;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Machine-envelope hostile-import matrix helpers                            */
+/* ------------------------------------------------------------------------- */
+
+enum {
+    CV_MACHINE_TEST_BLOCK_CPU = 0,
+    CV_MACHINE_TEST_BLOCK_RAM,
+    CV_MACHINE_TEST_BLOCK_BUS,
+    CV_MACHINE_TEST_BLOCK_VDP,
+    CV_MACHINE_TEST_BLOCK_PSG,
+    CV_MACHINE_TEST_BLOCK_INPUT
+};
+
+enum {
+    CV_MACHINE_TEST_CPU_STEP_FIELD = 0,
+    CV_MACHINE_TEST_CPU_HLX_IDX_FIELD = 4,
+    CV_MACHINE_TEST_CPU_PREFIX_ACTIVE_FIELD = 5,
+    CV_MACHINE_TEST_CPU_IM_FIELD = 22,
+    CV_MACHINE_TEST_CPU_IFF1_FIELD = 23
+};
+
+enum {
+    CV_MACHINE_TEST_VDP_ADDRESS_FIELD = 6,
+    CV_MACHINE_TEST_VDP_RASTER_LINE_FIELD = 7,
+    CV_MACHINE_TEST_VDP_RASTER_DOT_FIELD = 8,
+    CV_MACHINE_TEST_VDP_DRAW_INDEX_FIELD = 10,
+    CV_MACHINE_TEST_VDP_COMPLETED_INDEX_FIELD = 11,
+    CV_MACHINE_TEST_VDP_HAS_COMPLETED_FIELD = 13,
+    CV_MACHINE_TEST_VDP_FRAMES_FIELD = 15,
+    CV_MACHINE_TEST_VDP_COMPLETED_FRAME_NUMBER_FIELD = 16,
+    CV_MACHINE_TEST_VDP_MODE_LATCHED_FIELD = 18,
+    CV_MACHINE_TEST_VDP_MODE_LATCHED_LINE_FIELD = 19,
+    CV_MACHINE_TEST_VDP_SPRITE_COLOR_FIELD = 20,
+    CV_MACHINE_TEST_VDP_SPRITE_LINE_NUMBER_FIELD = 23
+};
+
+enum {
+    CV_MACHINE_TEST_PSG_SAMPLE_PHASE_FIELD = 11,
+    CV_MACHINE_TEST_PSG_SAMPLE_INDEX_FIELD = 12,
+    CV_MACHINE_TEST_PSG_AUDIO_SAMPLES_FIELD = 13,
+    CV_MACHINE_TEST_PSG_BLOCK_SAMPLE_COUNT_FIELD = 14
+};
+
+enum {
+    CV_MACHINE_TEST_INPUT_P0_DIRECTIONS_FIELD = 0,
+    CV_MACHINE_TEST_INPUT_P0_FIRE_FIELD = 1,
+    CV_MACHINE_TEST_INPUT_P0_KEYPAD_FIELD = 2
+};
+
+#define CV_MACHINE_TEST_COUNT_ONE(type, name, count) + 1
+enum {
+    CV_MACHINE_TEST_CPU_FIELD_COUNT = 0 CV_MACHINE_CPU_FIELDS(CV_MACHINE_TEST_COUNT_ONE),
+    CV_MACHINE_TEST_BUS_FIELD_COUNT = 0 CV_MACHINE_BUS_FIELDS(CV_MACHINE_TEST_COUNT_ONE),
+    CV_MACHINE_TEST_VDP_FIELD_COUNT = 0 CV_MACHINE_VDP_FIELDS(CV_MACHINE_TEST_COUNT_ONE),
+    CV_MACHINE_TEST_PSG_FIELD_COUNT = 0 CV_MACHINE_PSG_FIELDS(CV_MACHINE_TEST_COUNT_ONE),
+    CV_MACHINE_TEST_INPUT_FIELD_COUNT = 0 CV_MACHINE_INPUT_FIELDS(CV_MACHINE_TEST_COUNT_ONE)
+};
+#undef CV_MACHINE_TEST_COUNT_ONE
+
+static size_t machine_skip_fields(const uint8_t *buffer, size_t cursor, size_t field_count) {
+    size_t index;
+    for (index = 0; index < field_count; ++index) {
+        cursor += 4 + (size_t)read_u32(buffer + cursor);
+    }
+    return cursor;
+}
+
+static size_t machine_block_offset(const uint8_t *buffer, int block) {
+    size_t cursor = (size_t)CV_MACHINE_STATE_HEADER_SIZE +
+                    (size_t)CV_MACHINE_STATE_IDENTITY_SIZE;
+    if (block > CV_MACHINE_TEST_BLOCK_CPU) {
+        cursor = machine_skip_fields(buffer, cursor, (size_t)CV_MACHINE_TEST_CPU_FIELD_COUNT);
+    }
+    if (block > CV_MACHINE_TEST_BLOCK_RAM) {
+        cursor = machine_skip_fields(buffer, cursor, 1);
+    }
+    if (block > CV_MACHINE_TEST_BLOCK_BUS) {
+        cursor = machine_skip_fields(buffer, cursor, (size_t)CV_MACHINE_TEST_BUS_FIELD_COUNT);
+    }
+    if (block > CV_MACHINE_TEST_BLOCK_VDP) {
+        cursor = machine_skip_fields(buffer, cursor, (size_t)CV_MACHINE_TEST_VDP_FIELD_COUNT);
+    }
+    if (block > CV_MACHINE_TEST_BLOCK_PSG) {
+        cursor = machine_skip_fields(buffer, cursor, (size_t)CV_MACHINE_TEST_PSG_FIELD_COUNT);
+    }
+    return cursor;
+}
+
+static size_t machine_field_length_offset(const uint8_t *buffer, int block,
+                                          size_t field_index) {
+    size_t cursor = machine_block_offset(buffer, block);
+    size_t index;
+    for (index = 0; index < field_index; ++index) {
+        cursor += 4 + (size_t)read_u32(buffer + cursor);
+    }
+    return cursor;
+}
+
+static size_t machine_field_value_offset(const uint8_t *buffer, int block,
+                                         size_t field_index) {
+    return machine_field_length_offset(buffer, block, field_index) + 4;
+}
+
+static uint32_t envelope_crc32_update(uint32_t crc, const uint8_t *data, size_t size) {
+    size_t index;
+    unsigned int bit;
+    for (index = 0; index < size; ++index) {
+        crc ^= (uint32_t)data[index];
+        for (bit = 0; bit < 8; ++bit) {
+            crc = (crc >> 1) ^
+                  (UINT32_C(0xEDB88320) & (uint32_t)(0u - (crc & UINT32_C(1))));
+        }
+    }
+    return crc;
+}
+
+/* Recompute the envelope CRC exactly as src/state.c does, so a payload
+   mutation can be presented as a semantically invalid but checksum-valid
+   state. This is what makes the range checks, not the CRC, the named cause. */
+static void recompute_envelope_crc(uint8_t *buffer, size_t length) {
+    uint32_t crc = UINT32_C(0xFFFFFFFF);
+    crc = envelope_crc32_update(crc, buffer, (size_t)CV_MACHINE_STATE_CRC_OFFSET);
+    crc = envelope_crc32_update(crc, buffer + CV_MACHINE_STATE_HEADER_SIZE,
+                                length - (size_t)CV_MACHINE_STATE_HEADER_SIZE);
+    write_u32(buffer + CV_MACHINE_STATE_CRC_OFFSET, crc ^ UINT32_C(0xFFFFFFFF));
+}
+
+static int expect_mutation_refusal(cv_machine *live, const uint8_t *valid, size_t required,
+                                   uint8_t *candidate, size_t value_offset, uint64_t value,
+                                   int width, cv_status expected, int recompute,
+                                   const char *message) {
+    memcpy(candidate, valid, required);
+    if (width == 1) {
+        candidate[value_offset] = (uint8_t)value;
+    } else if (width == 2) {
+        write_u16(candidate + value_offset, (uint16_t)value);
+    } else if (width == 4) {
+        write_u32(candidate + value_offset, (uint32_t)value);
+    } else {
+        write_u64(candidate + value_offset, value);
+    }
+    if (recompute) recompute_envelope_crc(candidate, required);
+    return expect_machine_load_refusal(live, candidate, required, expected, message);
+}
+
+static int expect_byte_flip_refusal(cv_machine *live, const uint8_t *valid, size_t required,
+                                    uint8_t *candidate, size_t offset, cv_status expected,
+                                    int recompute, const char *message) {
+    memcpy(candidate, valid, required);
+    candidate[offset] = (uint8_t)(candidate[offset] ^ UINT8_C(0xFF));
+    if (recompute) recompute_envelope_crc(candidate, required);
+    return expect_machine_load_refusal(live, candidate, required, expected, message);
+}
+
+static int expect_accepted_flip(cv_machine *destination, const uint8_t *valid, size_t required,
+                                uint8_t *candidate, size_t offset, size_t region_offset,
+                                size_t region_length, const char *message) {
+    uint8_t *reloaded = NULL;
+    size_t reloaded_length = 0;
+    int ok;
+
+    memcpy(candidate, valid, required);
+    candidate[offset] = (uint8_t)(candidate[offset] ^ UINT8_C(0xFF));
+    recompute_envelope_crc(candidate, required);
+    if (cv_machine_load_state(destination, candidate, required) != CV_STATUS_OK) {
+        fprintf(stderr, "state contract failure: %s was refused\n", message);
+        return 0;
+    }
+    if (!export_machine_state(destination, &reloaded, &reloaded_length) ||
+        reloaded_length != required) {
+        fprintf(stderr, "state contract failure: %s did not re-export\n", message);
+        free(reloaded);
+        return 0;
+    }
+    ok = memcmp(reloaded + region_offset, candidate + region_offset, region_length) == 0 &&
+         memcmp(candidate + offset, valid + offset, 1) != 0;
+    if (!ok) {
+        fprintf(stderr, "state contract failure: %s did not round-trip the flip\n", message);
+    }
+    free(reloaded);
+    return ok;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Machine-envelope inventory, coverage, poison, reset, precision, adjacency */
+/* ------------------------------------------------------------------------- */
+
+#define CV_MACHINE_TEST_CTYPE_u8 uint8_t
+#define CV_MACHINE_TEST_CTYPE_u16 uint16_t
+#define CV_MACHINE_TEST_CTYPE_u32 uint32_t
+#define CV_MACHINE_TEST_CTYPE_u64 uint64_t
+#define CV_MACHINE_TEST_CTYPE_b bool
+#define CV_MACHINE_TEST_CTYPE_mode cv_vdp_mode
+#define CV_MACHINE_TEST_CTYPE_samples int16_t
+
+enum {
+    CV_MACHINE_TEST_KIND_u8 = 0,
+    CV_MACHINE_TEST_KIND_u16,
+    CV_MACHINE_TEST_KIND_u32,
+    CV_MACHINE_TEST_KIND_u64,
+    CV_MACHINE_TEST_KIND_b,
+    CV_MACHINE_TEST_KIND_mode,
+    CV_MACHINE_TEST_KIND_samples
+};
+
+typedef struct cv_machine_field_desc {
+    size_t offset;
+    int kind;
+    const char *name;
+} cv_machine_field_desc;
+
+#define CV_MACHINE_CPU_DESC(type, name, count) \
+    { offsetof(z80_t, name), CV_MACHINE_TEST_KIND_##type, #name },
+static const cv_machine_field_desc cpu_field_descs[] = {
+    CV_MACHINE_CPU_FIELDS(CV_MACHINE_CPU_DESC)
+};
+#undef CV_MACHINE_CPU_DESC
+
+#define CV_MACHINE_BUS_DESC(type, name, count) \
+    { offsetof(cv_machine, name), CV_MACHINE_TEST_KIND_##type, #name },
+static const cv_machine_field_desc bus_field_descs[] = {
+    CV_MACHINE_BUS_FIELDS(CV_MACHINE_BUS_DESC)
+};
+#undef CV_MACHINE_BUS_DESC
+
+#define CV_MACHINE_VDP_DESC(type, name, count) \
+    { offsetof(cv_vdp_state, name), CV_MACHINE_TEST_KIND_##type, #name },
+static const cv_machine_field_desc vdp_field_descs[] = {
+    CV_MACHINE_VDP_FIELDS(CV_MACHINE_VDP_DESC)
+};
+#undef CV_MACHINE_VDP_DESC
+
+#define CV_MACHINE_PSG_DESC(type, name, count) \
+    { offsetof(cv_psg_state, name), CV_MACHINE_TEST_KIND_##type, #name },
+static const cv_machine_field_desc psg_field_descs[] = {
+    CV_MACHINE_PSG_FIELDS(CV_MACHINE_PSG_DESC)
+};
+#undef CV_MACHINE_PSG_DESC
+
+#define CV_MACHINE_INPUT_DESC(type, name, count) \
+    { offsetof(cv_machine, name), CV_MACHINE_TEST_KIND_##type, #name },
+static const cv_machine_field_desc input_field_descs[] = {
+    CV_MACHINE_INPUT_FIELDS(CV_MACHINE_INPUT_DESC)
+};
+#undef CV_MACHINE_INPUT_DESC
+
+static void machine_fill_sentinels(cv_machine *machine) {
+    state_fill_sentinels(&machine->vdp);
+    /* CV_Z80_MAX_DECODER_STEP is the decoder's maximum reachable step; any
+       value above it is rejected by the loader, so the sentinel must stay in
+       range. */
+    machine->cpu.step = (uint16_t)CV_Z80_MAX_DECODER_STEP;
+    machine->cpu.addr = UINT16_C(0x2345);
+    machine->cpu.dlatch = UINT8_C(0x5A);
+    machine->cpu.opcode = UINT8_C(0xA5);
+    machine->cpu.hlx_idx = UINT8_C(1);
+    machine->cpu.prefix_active = true;
+    machine->cpu.pins = UINT64_C(0x0102030405060708);
+    machine->cpu.int_bits = UINT64_C(0x1112131415161718);
+    machine->cpu.pc = UINT16_C(0x3456);
+    machine->cpu.af = UINT16_C(0x4567);
+    machine->cpu.bc = UINT16_C(0x5678);
+    machine->cpu.de = UINT16_C(0x6789);
+    machine->cpu.hl = UINT16_C(0x789A);
+    machine->cpu.ix = UINT16_C(0x89AB);
+    machine->cpu.iy = UINT16_C(0x9ABC);
+    machine->cpu.wz = UINT16_C(0xABCD);
+    machine->cpu.sp = UINT16_C(0xBCDE);
+    machine->cpu.ir = UINT16_C(0xCDEF);
+    machine->cpu.af2 = UINT16_C(0xDEF0);
+    machine->cpu.bc2 = UINT16_C(0xEF01);
+    machine->cpu.de2 = UINT16_C(0xF012);
+    machine->cpu.hl2 = UINT16_C(0x0123);
+    machine->cpu.im = UINT8_C(1);
+    machine->cpu.iff1 = true;
+    machine->cpu.iff2 = false;
+
+    machine->pins = UINT64_C(0x2122232425262728);
+    machine->non_psg_wait = true;
+    machine->m1_wait_issued = false;
+    machine->bus_cycle_active = true;
+    machine->write_serviced = false;
+    machine->read_serviced = true;
+    machine->read_latch = UINT8_C(0x7E);
+    machine->bus_signature = UINT64_C(0x3132333435363738);
+
+    memset(&machine->psg, 0, sizeof(machine->psg));
+    machine->psg.tone_period[0] = UINT16_C(0x0111);
+    machine->psg.tone_period[1] = UINT16_C(0x0222);
+    machine->psg.tone_period[2] = UINT16_C(0x0333);
+    machine->psg.tone_elapsed[0] = UINT16_C(1);
+    machine->psg.tone_elapsed[1] = UINT16_C(2);
+    machine->psg.tone_elapsed[2] = UINT16_C(3);
+    machine->psg.attenuation[0] = UINT8_C(1);
+    machine->psg.attenuation[1] = UINT8_C(2);
+    machine->psg.attenuation[2] = UINT8_C(3);
+    machine->psg.attenuation[3] = UINT8_C(4);
+    machine->psg.latched_register = UINT8_C(3);
+    machine->psg.noise_control = UINT8_C(2);
+    machine->psg.noise_lfsr = UINT16_C(0x1234);
+    machine->psg.noise_elapsed = UINT16_C(7);
+    machine->psg.tone_output[0] = UINT8_C(1);
+    machine->psg.tone_output[1] = UINT8_C(0);
+    machine->psg.tone_output[2] = UINT8_C(1);
+    machine->psg.noise_output = UINT8_C(1);
+    machine->psg.divider_phase = UINT8_C(5);
+    machine->psg.ready_busy_edges = UINT8_C(9);
+    machine->psg.sample_phase = UINT32_C(12345);
+    machine->psg.sample_index = UINT64_C(0x1122334455667788);
+    machine->psg.audio_samples[0] = INT16_C(111);
+    machine->psg.audio_samples[1] = INT16_C(-222);
+    machine->psg.audio_samples[2] = INT16_C(333);
+    machine->psg.audio_samples[3] = INT16_C(-444);
+    machine->psg.block_sample_count = UINT32_C(4);
+    machine->psg.block_first_sample_index = UINT64_C(0x0102030405060708);
+    machine->psg.block_guest_tick_begin = UINT64_C(0x1112131415161718);
+    machine->psg.block_guest_tick_end = UINT64_C(0x2122232425262728);
+    machine->psg.block_available = true;
+
+    machine->controller_ports[0].directions =
+        (uint8_t)(CV_DIRECTION_NORTH | CV_DIRECTION_EAST);
+    machine->controller_ports[0].fire_buttons = (uint8_t)CV_FIRE_LEFT;
+    machine->controller_ports[0].keypad_keys = (uint16_t)CV_KEYPAD_5;
+    machine->controller_ports[1].directions =
+        (uint8_t)(CV_DIRECTION_SOUTH | CV_DIRECTION_WEST);
+    machine->controller_ports[1].fire_buttons = (uint8_t)CV_FIRE_RIGHT;
+    machine->controller_ports[1].keypad_keys = (uint16_t)CV_KEYPAD_HASH;
+    machine->controller_keypad_selected = true;
+
+    memset(machine->ram, UINT8_C(0x3C), sizeof(machine->ram));
+    machine->guest_ticks = UINT64_C(0x1122334455667788);
+}
+
+static void machine_fill_poison(cv_machine *machine) {
+    memset(&machine->cpu, 0xA5, sizeof(machine->cpu));
+    memset(machine->ram, 0xA5, sizeof(machine->ram));
+    machine->pins = UINT64_C(0xA5A5A5A5A5A5A5A5);
+    machine->non_psg_wait = true;
+    machine->m1_wait_issued = true;
+    machine->bus_cycle_active = true;
+    machine->write_serviced = true;
+    machine->read_serviced = true;
+    machine->read_latch = UINT8_C(0xA5);
+    machine->bus_signature = UINT64_C(0xA5A5A5A5A5A5A5A5);
+    memset(&machine->vdp, 0xA5, sizeof(machine->vdp));
+    memset(&machine->psg, 0xA5, sizeof(machine->psg));
+    memset(&machine->controller_ports[0], 0xA5, sizeof(machine->controller_ports[0]));
+    memset(&machine->controller_ports[1], 0xA5, sizeof(machine->controller_ports[1]));
+    machine->controller_keypad_selected = true;
+    machine->guest_ticks = UINT64_C(0xA5A5A5A5A5A5A5A5);
+}
+
+#define CV_MACHINE_COMPARE_ONE(type, name, count) \
+    do { \
+        if (!(skip_output_flags && \
+              (strcmp(#name, "has_completed_field") == 0 || \
+               strcmp(#name, "block_available") == 0)) && \
+            !(skip_vram && strcmp(#name, "vram") == 0)) { \
+            size_t cv_i; \
+            for (cv_i = 0; cv_i < (size_t)(count); ++cv_i) { \
+                if (((const CV_MACHINE_TEST_CTYPE_##type *)&left->name)[cv_i] != \
+                    ((const CV_MACHINE_TEST_CTYPE_##type *)&right->name)[cv_i]) { \
+                    return 0; \
+                } \
+            } \
+        } \
+    } while (0);
+
+static int compare_cpu_fields(const z80_t *left, const z80_t *right,
+                              int skip_output_flags, int skip_vram) {
+    CV_MACHINE_CPU_FIELDS(CV_MACHINE_COMPARE_ONE)
+    return 1;
+}
+
+static int compare_bus_fields(const cv_machine *left, const cv_machine *right,
+                              int skip_output_flags, int skip_vram) {
+    CV_MACHINE_BUS_FIELDS(CV_MACHINE_COMPARE_ONE)
+    return 1;
+}
+
+static int compare_vdp_fields(const cv_vdp_state *left, const cv_vdp_state *right,
+                              int skip_output_flags, int skip_vram) {
+    CV_MACHINE_VDP_FIELDS(CV_MACHINE_COMPARE_ONE)
+    return 1;
+}
+
+static int compare_psg_fields(const cv_psg_state *left, const cv_psg_state *right,
+                              int skip_output_flags, int skip_vram) {
+    CV_MACHINE_PSG_FIELDS(CV_MACHINE_COMPARE_ONE)
+    if (memcmp(left->audio_samples, right->audio_samples,
+               sizeof(left->audio_samples)) != 0) {
+        return 0;
+    }
+    return 1;
+}
+
+static int compare_input_fields(const cv_machine *left, const cv_machine *right,
+                                int skip_output_flags, int skip_vram) {
+    CV_MACHINE_INPUT_FIELDS(CV_MACHINE_COMPARE_ONE)
+    return 1;
+}
+
+#undef CV_MACHINE_COMPARE_ONE
+
+static int compare_serialized(const cv_machine *left, const cv_machine *right,
+                              int skip_output_flags, int skip_vram) {
+    if (!compare_cpu_fields(&left->cpu, &right->cpu, skip_output_flags, skip_vram)) {
+        return 0;
+    }
+    if (memcmp(left->ram, right->ram, (size_t)CV_RAM_SIZE_BYTES) != 0) return 0;
+    if (!compare_bus_fields(left, right, skip_output_flags, skip_vram)) return 0;
+    if (!compare_vdp_fields(&left->vdp, &right->vdp, skip_output_flags, skip_vram)) {
+        return 0;
+    }
+    if (!compare_psg_fields(&left->psg, &right->psg, skip_output_flags, skip_vram)) {
+        return 0;
+    }
+    if (!compare_input_fields(left, right, skip_output_flags, skip_vram)) return 0;
+    return left->guest_ticks == right->guest_ticks;
+}
+
+static void mutate_machine_field(void *field, int kind, const char *name) {
+    if (kind == CV_MACHINE_TEST_KIND_samples) {
+        int16_t *samples = (int16_t *)field;
+        samples[0] = (int16_t)(samples[0] ^ INT16_C(0x5A5A));
+        return;
+    }
+    if (kind == CV_MACHINE_TEST_KIND_b) {
+        bool *flag = (bool *)field;
+        *flag = !*flag;
+        return;
+    }
+    if (kind == CV_MACHINE_TEST_KIND_mode) {
+        cv_vdp_mode *mode = (cv_vdp_mode *)field;
+        *mode = (cv_vdp_mode)(((int)*mode + 1) % (CV_VDP_MODE_ILLEGAL + 1));
+        return;
+    }
+    if (kind == CV_MACHINE_TEST_KIND_u8) {
+        uint8_t *value = (uint8_t *)field;
+        if (strcmp(name, "hlx_idx") == 0 || strcmp(name, "im") == 0) {
+            *value = (uint8_t)((*value + 1) % 3);
+        } else if (strcmp(name, "draw_index") == 0 ||
+                   strcmp(name, "completed_index") == 0) {
+            *value = (uint8_t)(*value ^ UINT8_C(1));
+        } else if (strcmp(name, "attenuation") == 0) {
+            *value = (uint8_t)((*value + 1) % 16);
+        } else if (strcmp(name, "noise_control") == 0 ||
+                   strcmp(name, "latched_register") == 0) {
+            *value = (uint8_t)((*value + 1) % 8);
+        } else if (strcmp(name, "divider_phase") == 0) {
+            *value = (uint8_t)((*value + 1) % 16);
+        } else if (strcmp(name, "ready_busy_edges") == 0) {
+            *value = (uint8_t)((*value + 1) % 33);
+        } else if (strcmp(name, "tone_output") == 0 ||
+                   strcmp(name, "noise_output") == 0) {
+            *value = (uint8_t)(*value ^ UINT8_C(1));
+        } else if (strcmp(name, "directions") == 0) {
+            *value = (*value == (uint8_t)(CV_DIRECTION_NORTH | CV_DIRECTION_EAST))
+                         ? (uint8_t)(CV_DIRECTION_NORTH | CV_DIRECTION_WEST)
+                         : (uint8_t)(CV_DIRECTION_NORTH | CV_DIRECTION_EAST);
+        } else if (strcmp(name, "fire_buttons") == 0) {
+            *value = (uint8_t)(*value ^ (CV_FIRE_LEFT | CV_FIRE_RIGHT));
+        } else {
+            *value = (uint8_t)(*value ^ UINT8_C(0xFF));
+        }
+        return;
+    }
+    if (kind == CV_MACHINE_TEST_KIND_u16) {
+        uint16_t *value = (uint16_t *)field;
+        if (strcmp(name, "raster_line") == 0 ||
+            strcmp(name, "sprite_line_number") == 0) {
+            *value = (uint16_t)((*value + 1) % CV_VDP_LINES_PER_FIELD);
+        } else if (strcmp(name, "raster_dot") == 0) {
+            *value = (uint16_t)((*value + 1) % CV_VDP_DOTS_PER_LINE);
+        } else if (strcmp(name, "address") == 0) {
+            *value = (uint16_t)((*value + 1) % CV_VDP_VRAM_SIZE);
+        } else if (strcmp(name, "mode_latched_line") == 0) {
+            *value = (*value == UINT16_MAX)
+                         ? UINT16_C(0)
+                         : (uint16_t)((*value + 1) % CV_VDP_LINES_PER_FIELD);
+        } else if (strcmp(name, "tone_period") == 0) {
+            *value = (uint16_t)((*value + 1) % UINT16_C(0x400));
+        } else if (strcmp(name, "tone_elapsed") == 0) {
+            *value = (uint16_t)((*value + 1) % UINT16_C(1025));
+        } else if (strcmp(name, "noise_lfsr") == 0) {
+            *value = (uint16_t)((*value + 1) % UINT16_C(0x8000));
+        } else if (strcmp(name, "noise_elapsed") == 0) {
+            *value = (uint16_t)((*value + 1) % UINT16_C(2049));
+        } else if (strcmp(name, "keypad_keys") == 0) {
+            *value = (*value == (uint16_t)CV_KEYPAD_5)
+                         ? (uint16_t)CV_KEYPAD_0
+                         : (uint16_t)CV_KEYPAD_1;
+        } else {
+            *value = (uint16_t)(*value ^ UINT16_C(0xFFFF));
+        }
+        return;
+    }
+    if (kind == CV_MACHINE_TEST_KIND_u32) {
+        uint32_t *value = (uint32_t *)field;
+        if (strcmp(name, "sample_phase") == 0) {
+            *value = (*value + 1u) % UINT32_C(3579545);
+        } else if (strcmp(name, "block_sample_count") == 0) {
+            *value = *value + 1u;
+        } else {
+            *value = *value ^ UINT32_MAX;
+        }
+        return;
+    }
+    if (kind == CV_MACHINE_TEST_KIND_u64) {
+        uint64_t *value = (uint64_t *)field;
+        *value = *value ^ UINT64_MAX;
+        return;
+    }
+}
+
+static int cover_field_list(cv_machine *machine, const cv_machine_field_desc *descs,
+                            size_t count, void *base, const uint8_t *base_export,
+                            size_t base_length, uint8_t *mutated_export,
+                            const char *label) {
+    size_t index;
+
+    for (index = 0; index < count; ++index) {
+        size_t written = 0;
+        machine_fill_sentinels(machine);
+        mutate_machine_field((uint8_t *)base + descs[index].offset, descs[index].kind,
+                             descs[index].name);
+        if (cv_machine_save_state(machine, mutated_export, base_length, &written) !=
+                CV_STATUS_OK ||
+            written != base_length) {
+            fprintf(stderr, "state contract failure: could not export %s field %s\n",
+                    label, descs[index].name);
+            return 0;
+        }
+        if (memcmp(base_export, mutated_export, base_length) == 0) {
+            fprintf(stderr,
+                    "state contract failure: %s field %s is not covered by the envelope\n",
+                    label, descs[index].name);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int test_machine_state_inventory(void) {
+    int result = 1;
+    cv_machine *machine = NULL;
+    uint8_t *buffer = NULL;
+    size_t length = 0;
+    size_t size = 0;
+
+    REQUIRE(make_machine(&machine), "could not create the inventory machine");
+    REQUIRE(cv_machine_get_state_size(machine, &size) == CV_STATUS_OK,
+            "the state size query was refused");
+    REQUIRE(size == (size_t)143782, "the frozen machine-envelope size changed");
+    REQUIRE(export_machine_state(machine, &buffer, &length) &&
+                length == (size_t)143782,
+            "the exported length did not match the frozen size");
+    REQUIRE(read_u32(buffer + 12) == (uint32_t)CV_MACHINE_STATE_BLOCK_COUNT,
+            "the header block count is not six");
+    REQUIRE(read_u32(buffer + 12) == UINT32_C(6), "the block count literal is not six");
+
+cleanup:
+    free(buffer);
+    cv_machine_destroy(machine);
+    return result;
+}
+
+static int test_machine_state_coverage(const char *fixture_path) {
+    int result = 1;
+    uint8_t *fixture = NULL;
+    cv_machine *machine = NULL;
+    uint8_t *base_export = NULL;
+    uint8_t *mutated_export = NULL;
+    size_t base_length = 0;
+    size_t written = 0;
+
+    REQUIRE(read_fixture(fixture_path, &fixture), "could not read the coverage fixture");
+    REQUIRE(create_fixture_machine(fixture, &machine),
+            "could not create the coverage machine");
+    machine_fill_sentinels(machine);
+    REQUIRE(export_machine_state(machine, &base_export, &base_length),
+            "could not export the coverage base");
+    mutated_export = (uint8_t *)malloc(base_length);
+    REQUIRE(mutated_export != NULL, "could not allocate the coverage buffer");
+
+    REQUIRE(cover_field_list(machine, cpu_field_descs,
+                             sizeof(cpu_field_descs) / sizeof(cpu_field_descs[0]),
+                             &machine->cpu, base_export, base_length, mutated_export,
+                             "CPU"),
+            "a CPU field is not covered");
+    REQUIRE(cover_field_list(machine, bus_field_descs,
+                             sizeof(bus_field_descs) / sizeof(bus_field_descs[0]),
+                             machine, base_export, base_length, mutated_export, "bus"),
+            "a bus field is not covered");
+    REQUIRE(cover_field_list(machine, vdp_field_descs,
+                             sizeof(vdp_field_descs) / sizeof(vdp_field_descs[0]),
+                             &machine->vdp, base_export, base_length, mutated_export,
+                             "VDP"),
+            "a VDP field is not covered");
+    REQUIRE(cover_field_list(machine, psg_field_descs,
+                             sizeof(psg_field_descs) / sizeof(psg_field_descs[0]),
+                             &machine->psg, base_export, base_length, mutated_export,
+                             "PSG"),
+            "a PSG field is not covered");
+    REQUIRE(cover_field_list(machine, input_field_descs,
+                             sizeof(input_field_descs) / sizeof(input_field_descs[0]),
+                             machine, base_export, base_length, mutated_export, "input"),
+            "an input field is not covered");
+
+    machine_fill_sentinels(machine);
+    machine->ram[0] = (uint8_t)(machine->ram[0] ^ UINT8_C(0xFF));
+    REQUIRE(cv_machine_save_state(machine, mutated_export, base_length, &written) ==
+                CV_STATUS_OK &&
+                written == base_length &&
+                memcmp(base_export, mutated_export, base_length) != 0,
+            "RAM is not covered by the envelope");
+
+    machine_fill_sentinels(machine);
+    machine->guest_ticks = machine->guest_ticks ^ UINT64_MAX;
+    REQUIRE(cv_machine_save_state(machine, mutated_export, base_length, &written) ==
+                CV_STATUS_OK &&
+                written == base_length &&
+                memcmp(base_export, mutated_export, base_length) != 0,
+            "guest ticks are not covered by the envelope");
+
+cleanup:
+    free(fixture);
+    free(base_export);
+    free(mutated_export);
+    cv_machine_destroy(machine);
+    return result;
+}
+
+static int test_machine_state_poison(const char *fixture_path) {
+    int result = 1;
+    uint8_t *fixture = NULL;
+    cv_machine *source = NULL;
+    cv_machine *destination = NULL;
+    uint8_t *buffer = NULL;
+    size_t length = 0;
+
+    REQUIRE(read_fixture(fixture_path, &fixture), "could not read the poison fixture");
+    REQUIRE(create_fixture_machine(fixture, &source) &&
+                create_fixture_machine(fixture, &destination),
+            "could not create the poison machines");
+    machine_fill_sentinels(source);
+    machine_fill_poison(destination);
+    REQUIRE(export_machine_state(source, &buffer, &length),
+            "could not export the poison source");
+    REQUIRE(cv_machine_load_state(destination, buffer, length) == CV_STATUS_OK,
+            "load refused a valid state into a poisoned machine");
+    REQUIRE(!destination->vdp.has_completed_field,
+            "a successful load left has_completed_field set");
+    REQUIRE(!destination->psg.block_available,
+            "a successful load left psg.block_available set");
+    REQUIRE(compare_serialized(source, destination, 1, 0),
+            "a successful load left a poisoned serialized field");
+    REQUIRE(destination->guest_ticks == source->guest_ticks,
+            "a successful load left poisoned guest ticks");
+
+cleanup:
+    free(fixture);
+    free(buffer);
+    cv_machine_destroy(source);
+    cv_machine_destroy(destination);
+    return result;
+}
+
+static int test_machine_state_reset_completeness(const char *fixture_path) {
+    int result = 1;
+    uint8_t *fixture = NULL;
+    cv_machine *loaded = NULL;
+    cv_machine *fresh = NULL;
+    uint8_t *pre_reset = NULL;
+    size_t pre_reset_length = 0;
+
+    REQUIRE(read_fixture(fixture_path, &fixture),
+            "could not read the reset-completeness fixture");
+    REQUIRE(create_fixture_machine(fixture, &loaded) &&
+                create_fixture_machine(fixture, &fresh),
+            "could not create the reset-completeness machines");
+    machine_fill_sentinels(loaded);
+    REQUIRE(export_machine_state(loaded, &pre_reset, &pre_reset_length),
+            "could not export the pre-reset state");
+    REQUIRE(cv_machine_load_state(loaded, pre_reset, pre_reset_length) == CV_STATUS_OK,
+            "could not load the sentinel state");
+
+    memset(loaded->ram, UINT8_C(0x5A), sizeof(loaded->ram));
+    memset(fresh->ram, UINT8_C(0x5A), sizeof(fresh->ram));
+    memset(loaded->vdp.vram, UINT8_C(0x3C), sizeof(loaded->vdp.vram));
+    memset(fresh->vdp.vram, UINT8_C(0x3C), sizeof(fresh->vdp.vram));
+    REQUIRE(cv_machine_reset(loaded) == CV_STATUS_OK &&
+                cv_machine_reset(fresh) == CV_STATUS_OK,
+            "reset was refused");
+    REQUIRE(compare_serialized(loaded, fresh, 0, 0),
+            "reset did not restore the same machine state as a fresh reset machine");
+
+    REQUIRE(cv_machine_load_state(loaded, pre_reset, pre_reset_length) == CV_STATUS_OK,
+            "a pre-reset state did not load after reset");
+
+cleanup:
+    free(fixture);
+    free(pre_reset);
+    cv_machine_destroy(loaded);
+    cv_machine_destroy(fresh);
+    return result;
+}
+
+static int round_trip_machine(cv_machine *source, cv_machine *destination) {
+    uint8_t *buffer = NULL;
+    size_t length = 0;
+    int ok;
+
+    if (!export_machine_state(source, &buffer, &length)) return 0;
+    ok = cv_machine_load_state(destination, buffer, length) == CV_STATUS_OK &&
+         compare_serialized(source, destination, 1, 0) &&
+         source->guest_ticks == destination->guest_ticks;
+    free(buffer);
+    return ok;
+}
+
+static int test_machine_state_precision(const char *fixture_path) {
+    int result = 1;
+    uint8_t *fixture = NULL;
+    cv_machine *source = NULL;
+    cv_machine *destination = NULL;
+    cv_machine *zero_source = NULL;
+    cv_machine *zero_destination = NULL;
+    size_t index;
+
+    REQUIRE(read_fixture(fixture_path, &fixture), "could not read the precision fixture");
+    REQUIRE(create_fixture_machine(fixture, &source) &&
+                create_fixture_machine(fixture, &destination),
+            "could not create the precision machines");
+
+    machine_fill_sentinels(source);
+    source->guest_ticks = UINT64_MAX;
+    REQUIRE(round_trip_machine(source, destination),
+            "maximum guest ticks and nonzero digests did not round-trip");
+
+    machine_fill_sentinels(source);
+    source->vdp.mode_latched_line = UINT16_MAX;
+    REQUIRE(round_trip_machine(source, destination),
+            "the UINT16_MAX mode-line reset sentinel did not round-trip");
+
+    machine_fill_sentinels(source);
+    memset(source->psg.audio_samples, 0, sizeof(source->psg.audio_samples));
+    source->psg.block_sample_count = 0;
+    REQUIRE(round_trip_machine(source, destination),
+            "the empty canonical sample block did not round-trip");
+
+    machine_fill_sentinels(source);
+    for (index = 0; index < (size_t)CV_AUDIO_MAX_SAMPLES_PER_ADVANCE; ++index) {
+        source->psg.audio_samples[index] = (int16_t)((index % 512u) - 256);
+    }
+    source->psg.block_sample_count = (uint32_t)CV_AUDIO_MAX_SAMPLES_PER_ADVANCE;
+    REQUIRE(round_trip_machine(source, destination),
+            "the full canonical sample block did not round-trip");
+
+    REQUIRE(make_machine(&zero_source) && make_machine(&zero_destination),
+            "could not create the no-cartridge precision machines");
+    machine_fill_sentinels(zero_source);
+    zero_source->cartridge_digest = 0;
+    REQUIRE(zero_source->cartridge_kind == CV_CARTRIDGE_NONE &&
+                zero_source->cartridge_size == 0,
+            "the no-cartridge machine did not start with zero identity");
+    REQUIRE(round_trip_machine(zero_source, zero_destination),
+            "a zero cartridge digest did not round-trip");
+
+cleanup:
+    free(fixture);
+    cv_machine_destroy(source);
+    cv_machine_destroy(destination);
+    cv_machine_destroy(zero_source);
+    cv_machine_destroy(zero_destination);
+    return result;
+}
+
+static cv_status save_and_load_machine(cv_machine *source, cv_machine *destination) {
+    uint8_t *buffer = NULL;
+    size_t length = 0;
+    cv_status status;
+
+    if (!export_machine_state(source, &buffer, &length)) return (cv_status)255;
+    status = cv_machine_load_state(destination, buffer, length);
+    free(buffer);
+    return status;
+}
+
+static int test_machine_state_adjacency(const char *fixture_path) {
+    int result = 1;
+    uint8_t *fixture = NULL;
+    cv_machine *source = NULL;
+    cv_machine *destination = NULL;
+
+    REQUIRE(read_fixture(fixture_path, &fixture), "could not read the adjacency fixture");
+    REQUIRE(create_fixture_machine(fixture, &source) &&
+                create_fixture_machine(fixture, &destination),
+            "could not create the adjacency machines");
+
+    machine_fill_sentinels(source);
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_OK,
+            "the sentinel adjacency base was refused");
+
+    /* The decoder's valid step set is exactly 0..CV_Z80_MAX_DECODER_STEP; one
+       past the maximum must be refused rather than reaching
+       __builtin_unreachable(). */
+    source->cpu.step = (uint16_t)CV_Z80_MAX_DECODER_STEP;
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_OK,
+            "the maximum decoder step was refused");
+    source->cpu.step = (uint16_t)(CV_Z80_MAX_DECODER_STEP + 1);
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_STATE_INVALID,
+            "a decoder step one past the maximum was not refused");
+    source->cpu.step = (uint16_t)CV_Z80_MAX_DECODER_STEP;
+
+    source->vdp.raster_line = UINT16_C(261);
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_OK,
+            "raster_line 261 was refused");
+    source->vdp.raster_line = UINT16_C(262);
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_STATE_INVALID,
+            "raster_line 262 was not refused");
+
+    source->vdp.raster_line = UINT16_C(0);
+    source->vdp.raster_dot = UINT16_C(341);
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_OK,
+            "raster_dot 341 was refused");
+    source->vdp.raster_dot = UINT16_C(342);
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_STATE_INVALID,
+            "raster_dot 342 was not refused");
+
+    source->vdp.raster_dot = UINT16_C(0);
+    source->vdp.address = UINT16_C(16383);
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_OK,
+            "address 16383 was refused");
+    source->vdp.address = UINT16_C(16384);
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_STATE_INVALID,
+            "address 16384 was not refused");
+
+    source->vdp.address = UINT16_C(0);
+    source->vdp.mode_latched_line = UINT16_C(261);
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_OK,
+            "mode_latched_line 261 was refused");
+    source->vdp.mode_latched_line = UINT16_C(262);
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_STATE_INVALID,
+            "mode_latched_line 262 was not refused");
+    source->vdp.mode_latched_line = UINT16_MAX;
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_OK,
+            "the UINT16_MAX mode-line reset sentinel was refused");
+
+    source->vdp.mode_latched_line = UINT16_C(0);
+    source->vdp.sprite_line_number = UINT16_C(261);
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_OK,
+            "sprite_line_number 261 was refused");
+    source->vdp.sprite_line_number = UINT16_C(262);
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_STATE_INVALID,
+            "sprite_line_number 262 was not refused");
+
+    source->vdp.sprite_line_number = UINT16_C(0);
+    source->vdp.has_completed_field = false;
+    source->vdp.draw_index = UINT8_C(0);
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_OK,
+            "draw_index zero was refused");
+    source->vdp.draw_index = UINT8_C(1);
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_OK,
+            "draw_index one was refused");
+    source->vdp.draw_index = UINT8_C(2);
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_STATE_INVALID,
+            "draw_index two was not refused");
+
+    source->vdp.draw_index = UINT8_C(0);
+    source->vdp.completed_index = UINT8_C(0);
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_OK,
+            "completed_index zero was refused");
+    source->vdp.completed_index = UINT8_C(1);
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_OK,
+            "completed_index one was refused");
+    source->vdp.completed_index = UINT8_C(2);
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_STATE_INVALID,
+            "completed_index two was not refused");
+
+    source->vdp.completed_index = UINT8_C(0);
+    source->vdp.draw_index = UINT8_C(1);
+    source->vdp.has_completed_field = true;
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_OK,
+            "a completed field with distinct buffers was refused");
+    source->vdp.draw_index = UINT8_C(0);
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_STATE_INVALID,
+            "a completed field with equal buffers was not refused");
+
+    machine_fill_sentinels(source);
+    source->psg.block_sample_count = 0;
+    memset(source->psg.audio_samples, 0, sizeof(source->psg.audio_samples));
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_OK,
+            "block_sample_count zero was refused");
+    source->psg.block_sample_count = (uint32_t)CV_AUDIO_MAX_SAMPLES_PER_ADVANCE;
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_OK,
+            "block_sample_count at the maximum was refused");
+    source->psg.block_sample_count =
+        (uint32_t)CV_AUDIO_MAX_SAMPLES_PER_ADVANCE + 1u;
+    REQUIRE(save_and_load_machine(source, destination) == CV_STATUS_STATE_INVALID,
+            "block_sample_count one over the maximum was not refused");
+
+cleanup:
+    free(fixture);
+    cv_machine_destroy(source);
+    cv_machine_destroy(destination);
+    return result;
+}
+
+static int test_machine_state_diagnostic_boundary(const char *fixture_path) {
+    int result = 1;
+    uint8_t *fixture = NULL;
+    cv_machine *source = NULL;
+    cv_machine *destination = NULL;
+    uint8_t *buffer = NULL;
+    size_t length = 0;
+    cv_advance_result advanced;
+    cv_video_status_info status;
+
+    REQUIRE(read_fixture(fixture_path, &fixture),
+            "could not read the diagnostic-boundary fixture");
+    REQUIRE(create_fixture_machine(fixture, &source) &&
+                create_fixture_machine(fixture, &destination),
+            "could not create the diagnostic-boundary machines");
+
+    /* An unsupported mid-field configuration: Text mode with external video.
+       Supported content never sets field_refused, so the unsupported mid-field
+       diagnostic attribution is outside the supported-content oracle. */
+    source->vdp.registers[1] = UINT8_C(0x10);
+    source->vdp.registers[0] = UINT8_C(0x01);
+    REQUIRE(cv_machine_advance(source, 1000, &advanced) == CV_STATUS_OK &&
+                advanced.ticks_advanced == 1000,
+            "could not advance into the unsupported field");
+    REQUIRE(source->vdp.field_refused,
+            "the unsupported field did not record a refusal");
+    REQUIRE(export_machine_state(source, &buffer, &length),
+            "could not export the unsupported mid-field state");
+    REQUIRE(cv_machine_load_state(destination, buffer, length) == CV_STATUS_OK,
+            "load refused a supported-content state with excluded diagnostics");
+    REQUIRE(cv_machine_get_video_status(destination, &status) ==
+                CV_STATUS_VIDEO_NOT_READY,
+            "a loaded machine published a stale completed field");
+    REQUIRE(!destination->vdp.field_refused,
+            "a load did not reset field_refused to its default");
+    REQUIRE(destination->vdp.field_refused_mode == CV_VDP_MODE_GRAPHICS_I,
+            "a load did not reset field_refused_mode to its default");
+    REQUIRE(destination->vdp.field_refused_reason == CV_VIDEO_REFUSAL_NONE,
+            "a load did not reset field_refused_reason to its default");
+
+cleanup:
+    free(fixture);
+    free(buffer);
+    cv_machine_destroy(source);
+    cv_machine_destroy(destination);
+    return result;
+}
+
+static int test_machine_state_identity_and_refusal(const char *fixture_path) {
+    int result = 1;
+    uint8_t *fixture = NULL;
+    cv_machine *source = NULL;
+    cv_machine *live = NULL;
+    uint8_t *valid = NULL;
+    uint8_t *candidate = NULL;
+    uint8_t *sentinel = NULL;
+    uint8_t pixels[CV_VIDEO_PIXEL_BYTES];
+    int16_t pcm[CV_AUDIO_MAX_SAMPLES_PER_ADVANCE];
+    cv_advance_result advanced;
+    cv_video_frame_info video;
+    cv_audio_block_info audio;
+    size_t required = 0;
+    size_t valid_length = 0;
+    size_t size_before = 0;
+    size_t size_after = 0;
+    size_t out_length = 12345;
+    const size_t identity = (size_t)CV_MACHINE_STATE_HEADER_SIZE;
+
+    REQUIRE(read_fixture(fixture_path, &fixture), "could not read the identity fixture");
+    REQUIRE(create_fixture_machine(fixture, &source) &&
+                create_fixture_machine(fixture, &live),
+            "could not create the identity machines");
+    REQUIRE(cv_machine_advance(source, 60000, &advanced) == CV_STATUS_OK &&
+                advanced.ticks_advanced == 60000,
+            "could not advance the identity source");
+    REQUIRE(export_machine_state(source, &valid, &valid_length),
+            "could not export a valid machine state");
+    required = valid_length;
+    candidate = (uint8_t *)malloc(required);
+    sentinel = (uint8_t *)malloc(required);
+    REQUIRE(candidate != NULL && sentinel != NULL,
+            "could not allocate the identity buffers");
+
+    memcpy(candidate, valid, required);
+    write_u32(candidate + identity + 0, UINT32_C(0));
+    REQUIRE(expect_machine_load_refusal(live, candidate, required,
+                                        CV_STATUS_STATE_MISMATCH, "wrong profile"),
+            "a wrong profile was not refused as a mismatch");
+    memcpy(candidate, valid, required);
+    write_u32(candidate + identity + 4, UINT32_C(0));
+    REQUIRE(expect_machine_load_refusal(live, candidate, required,
+                                        CV_STATUS_STATE_MISMATCH, "wrong boot route"),
+            "a wrong boot route was not refused as a mismatch");
+    memcpy(candidate, valid, required);
+    write_u32(candidate + identity + 8, UINT32_C(2));
+    REQUIRE(expect_machine_load_refusal(live, candidate, required,
+                                        CV_STATUS_STATE_MISMATCH, "wrong cartridge kind"),
+            "a wrong cartridge kind was not refused as a mismatch");
+    memcpy(candidate, valid, required);
+    write_u32(candidate + identity + 12, UINT32_C(1));
+    REQUIRE(expect_machine_load_refusal(live, candidate, required,
+                                        CV_STATUS_STATE_MISMATCH, "wrong admitted size"),
+            "a wrong admitted cartridge size was not refused as a mismatch");
+    memcpy(candidate, valid, required);
+    write_u64(candidate + identity + 16,
+              read_u64(valid + identity + 16) ^ UINT64_C(1));
+    REQUIRE(expect_machine_load_refusal(live, candidate, required,
+                                        CV_STATUS_STATE_MISMATCH, "wrong firmware digest"),
+            "a wrong firmware digest was not refused as a mismatch");
+    memcpy(candidate, valid, required);
+    write_u64(candidate + identity + 24,
+              read_u64(valid + identity + 24) ^ UINT64_C(1));
+    REQUIRE(expect_machine_load_refusal(live, candidate, required,
+                                        CV_STATUS_STATE_MISMATCH, "wrong cartridge digest"),
+            "a wrong cartridge digest was not refused as a mismatch");
+
+    memcpy(candidate, valid, required);
+    write_u32(candidate + 8, UINT32_C(0));
+    REQUIRE(expect_machine_load_refusal(live, candidate, required,
+                                        CV_STATUS_STATE_MISMATCH, "schema version zero"),
+            "schema version zero was not refused as a mismatch");
+    memcpy(candidate, valid, required);
+    write_u32(candidate + 8, UINT32_C(2));
+    REQUIRE(expect_machine_load_refusal(live, candidate, required,
+                                        CV_STATUS_STATE_MISMATCH, "schema version two"),
+            "schema version two was not refused as a mismatch");
+    memcpy(candidate, valid, required);
+    write_u32(candidate + 8, UINT32_C(0xFFFFFFFF));
+    REQUIRE(expect_machine_load_refusal(live, candidate, required,
+                                        CV_STATUS_STATE_MISMATCH, "schema version all ones"),
+            "an all-ones schema version was not refused as a mismatch");
+
+    memcpy(candidate, valid, required);
+    candidate[0] = (uint8_t)(candidate[0] ^ UINT8_C(0xFF));
+    REQUIRE(expect_machine_load_refusal(live, candidate, required,
+                                        CV_STATUS_STATE_INVALID, "bad magic"),
+            "a corrupted magic was not refused as invalid");
+    memcpy(candidate, valid, required);
+    write_u32(candidate + 12, UINT32_C(5));
+    REQUIRE(expect_machine_load_refusal(live, candidate, required,
+                                        CV_STATUS_STATE_INVALID, "wrong block count"),
+            "a wrong block count was not refused as invalid");
+    memcpy(candidate, valid, required);
+    write_u32(candidate + 16, read_u32(valid + 16) + UINT32_C(1));
+    REQUIRE(expect_machine_load_refusal(live, candidate, required,
+                                        CV_STATUS_STATE_INVALID, "wrong payload length"),
+            "a wrong payload length was not refused as invalid");
+    memcpy(candidate, valid, required);
+    write_u32(candidate + 20, UINT32_C(1));
+    REQUIRE(expect_machine_load_refusal(live, candidate, required,
+                                        CV_STATUS_STATE_INVALID, "nonzero flags"),
+            "nonzero flags were not refused as invalid");
+    memcpy(candidate, valid, required);
+    candidate[CV_MACHINE_STATE_CRC_OFFSET] =
+        (uint8_t)(candidate[CV_MACHINE_STATE_CRC_OFFSET] ^ UINT8_C(0xFF));
+    REQUIRE(expect_machine_load_refusal(live, candidate, required,
+                                        CV_STATUS_STATE_INVALID, "bad CRC"),
+            "a corrupted CRC was not refused as invalid");
+    REQUIRE(expect_machine_load_refusal(live, valid, required - 1,
+                                        CV_STATUS_STATE_INVALID, "truncated envelope"),
+            "a truncated envelope was not refused as invalid");
+
+    REQUIRE(cv_machine_save_state(live, (uint8_t *)live, required, &out_length) ==
+                CV_STATUS_INVALID_ARGUMENT,
+            "a save buffer aliasing the machine was not refused");
+    REQUIRE(cv_machine_load_state(live, (const uint8_t *)live, required) ==
+                CV_STATUS_INVALID_ARGUMENT,
+            "a load buffer aliasing the machine was not refused");
+    REQUIRE(cv_machine_load_state(live, live->cartridge, required) ==
+                CV_STATUS_INVALID_ARGUMENT,
+            "a load buffer aliasing the cartridge was not refused");
+
+    memset(candidate, UINT8_C(0xA5), required);
+    memcpy(sentinel, candidate, required);
+    out_length = 12345;
+    REQUIRE(cv_machine_save_state(live, candidate, required - 1, &out_length) ==
+                CV_STATUS_BUFFER_TOO_SMALL,
+            "a one-byte-short save buffer was not refused");
+    REQUIRE(memcmp(candidate, sentinel, required) == 0,
+            "a short save wrote the destination buffer");
+    REQUIRE(out_length == 12345, "a short save wrote out_len");
+
+    REQUIRE(cv_machine_get_state_size(source, &size_before) == CV_STATUS_OK &&
+                size_before == required,
+            "the state size did not match the saved length");
+    REQUIRE(cv_machine_copy_video_frame(source, pixels, CV_VIDEO_PIXEL_BYTES, &video) ==
+                CV_STATUS_OK &&
+                cv_machine_copy_audio_block(source, pcm, CV_AUDIO_MAX_SAMPLES_PER_ADVANCE,
+                                            &audio) == CV_STATUS_OK,
+            "the source machine did not publish its saved output");
+    REQUIRE(cv_machine_get_state_size(source, &size_after) == CV_STATUS_OK &&
+                size_after == required,
+            "the state size changed after output copies");
+    REQUIRE(cv_machine_advance(source, 1, &advanced) == CV_STATUS_OK,
+            "could not advance the source by one tick");
+    REQUIRE(cv_machine_get_state_size(source, &size_after) == CV_STATUS_OK &&
+                size_after == required,
+            "the state size changed after an advance");
+    REQUIRE(cv_machine_reset(source) == CV_STATUS_OK,
+            "could not reset the source machine");
+    REQUIRE(cv_machine_get_state_size(source, &size_after) == CV_STATUS_OK &&
+                size_after == required,
+            "the state size changed after reset");
+
+    REQUIRE(cv_machine_load_state(live, valid, valid_length) == CV_STATUS_OK,
+            "load refused a valid state with matching identity");
+    REQUIRE(cv_machine_get_state_size(live, &size_after) == CV_STATUS_OK &&
+                size_after == required,
+            "the state size changed after a save/load cycle");
+    REQUIRE(cv_machine_copy_video_frame(live, pixels, CV_VIDEO_PIXEL_BYTES, &video) ==
+                CV_STATUS_VIDEO_NOT_READY,
+            "a loaded machine published a stale pre-save frame");
+    REQUIRE(cv_machine_copy_audio_block(live, pcm, CV_AUDIO_MAX_SAMPLES_PER_ADVANCE,
+                                        &audio) == CV_STATUS_AUDIO_NOT_READY,
+            "a loaded machine published stale pre-save PCM");
+
+cleanup:
+    free(fixture);
+    free(valid);
+    free(candidate);
+    free(sentinel);
+    cv_machine_destroy(source);
+    cv_machine_destroy(live);
+    return result;
+}
+
+static int test_machine_state_hostile_matrix(const char *fixture_path) {
+    int result = 1;
+    uint8_t *fixture = NULL;
+    uint8_t *firmware = NULL;
+    uint8_t *replacement = NULL;
+    cv_machine *source = NULL;
+    cv_machine *live = NULL;
+    cv_machine *destination = NULL;
+    cv_machine *normal = NULL;
+    uint8_t *valid = NULL;
+    uint8_t *candidate = NULL;
+    uint8_t *oversized = NULL;
+    uint8_t *sentinel = NULL;
+    size_t required = 0;
+    size_t valid_length = 0;
+    size_t out_length = 12345;
+    size_t cpu_step_off;
+    size_t cpu_hlx_off;
+    size_t cpu_prefix_off;
+    size_t cpu_im_off;
+    size_t cpu_first_length_off;
+    size_t vdp_vram_off;
+    size_t vdp_address_off;
+    size_t vdp_raster_line_off;
+    size_t vdp_raster_dot_off;
+    size_t vdp_draw_off;
+    size_t vdp_completed_off;
+    size_t vdp_has_completed_off;
+    size_t vdp_frames_off;
+    size_t vdp_mode_off;
+    size_t vdp_mode_line_off;
+    size_t vdp_sprite_line_off;
+    size_t vdp_sprite_color_off;
+    size_t psg_sample_phase_off;
+    size_t psg_samples_off;
+    size_t psg_count_off;
+    size_t input_dir_off;
+    size_t input_fire_off;
+    size_t input_keypad_off;
+    size_t ram_off;
+    const size_t identity = (size_t)CV_MACHINE_STATE_IDENTITY_OFFSET;
+    cv_advance_result advanced;
+
+    REQUIRE(read_fixture(fixture_path, &fixture),
+            "could not read the hostile-matrix fixture");
+    REQUIRE(create_fixture_machine(fixture, &source) &&
+                create_fixture_machine(fixture, &live) &&
+                create_fixture_machine(fixture, &destination),
+            "could not create the hostile-matrix machines");
+    REQUIRE(cv_machine_advance(source, 60000, &advanced) == CV_STATUS_OK &&
+                advanced.ticks_advanced == 60000,
+            "could not advance the hostile-matrix source");
+    REQUIRE(export_machine_state(source, &valid, &valid_length),
+            "could not export the hostile-matrix base state");
+    required = valid_length;
+    candidate = (uint8_t *)malloc(required);
+    oversized = (uint8_t *)malloc(required + 1);
+    sentinel = (uint8_t *)malloc(required);
+    firmware = (uint8_t *)calloc(CV_FIRMWARE_SIZE_BYTES, 1);
+    replacement = (uint8_t *)malloc(CV_CARTRIDGE_SIZE_BYTES);
+    REQUIRE(candidate != NULL && oversized != NULL && sentinel != NULL &&
+                firmware != NULL && replacement != NULL,
+            "could not allocate the hostile-matrix buffers");
+    memcpy(replacement, fixture, CV_CARTRIDGE_SIZE_BYTES);
+    replacement[100] = (uint8_t)(replacement[100] ^ UINT8_C(0xFF));
+
+    cpu_step_off = machine_field_value_offset(valid, CV_MACHINE_TEST_BLOCK_CPU,
+                                              CV_MACHINE_TEST_CPU_STEP_FIELD);
+    cpu_hlx_off = machine_field_value_offset(valid, CV_MACHINE_TEST_BLOCK_CPU,
+                                             CV_MACHINE_TEST_CPU_HLX_IDX_FIELD);
+    cpu_prefix_off = machine_field_value_offset(valid, CV_MACHINE_TEST_BLOCK_CPU,
+                                                CV_MACHINE_TEST_CPU_PREFIX_ACTIVE_FIELD);
+    cpu_im_off = machine_field_value_offset(valid, CV_MACHINE_TEST_BLOCK_CPU,
+                                            CV_MACHINE_TEST_CPU_IM_FIELD);
+    cpu_first_length_off = machine_field_length_offset(valid, CV_MACHINE_TEST_BLOCK_CPU, 0);
+    ram_off = machine_field_value_offset(valid, CV_MACHINE_TEST_BLOCK_RAM, 0);
+    vdp_vram_off = machine_field_value_offset(valid, CV_MACHINE_TEST_BLOCK_VDP, 0);
+    vdp_address_off = machine_field_value_offset(valid, CV_MACHINE_TEST_BLOCK_VDP,
+                                                 CV_MACHINE_TEST_VDP_ADDRESS_FIELD);
+    vdp_raster_line_off = machine_field_value_offset(
+        valid, CV_MACHINE_TEST_BLOCK_VDP, CV_MACHINE_TEST_VDP_RASTER_LINE_FIELD);
+    vdp_raster_dot_off = machine_field_value_offset(
+        valid, CV_MACHINE_TEST_BLOCK_VDP, CV_MACHINE_TEST_VDP_RASTER_DOT_FIELD);
+    vdp_draw_off = machine_field_value_offset(valid, CV_MACHINE_TEST_BLOCK_VDP,
+                                              CV_MACHINE_TEST_VDP_DRAW_INDEX_FIELD);
+    vdp_completed_off = machine_field_value_offset(
+        valid, CV_MACHINE_TEST_BLOCK_VDP, CV_MACHINE_TEST_VDP_COMPLETED_INDEX_FIELD);
+    vdp_has_completed_off = machine_field_value_offset(
+        valid, CV_MACHINE_TEST_BLOCK_VDP, CV_MACHINE_TEST_VDP_HAS_COMPLETED_FIELD);
+    vdp_frames_off = machine_field_value_offset(valid, CV_MACHINE_TEST_BLOCK_VDP,
+                                                CV_MACHINE_TEST_VDP_FRAMES_FIELD);
+    vdp_mode_off = machine_field_value_offset(valid, CV_MACHINE_TEST_BLOCK_VDP,
+                                              CV_MACHINE_TEST_VDP_MODE_LATCHED_FIELD);
+    vdp_mode_line_off = machine_field_value_offset(
+        valid, CV_MACHINE_TEST_BLOCK_VDP, CV_MACHINE_TEST_VDP_MODE_LATCHED_LINE_FIELD);
+    vdp_sprite_line_off = machine_field_value_offset(
+        valid, CV_MACHINE_TEST_BLOCK_VDP, CV_MACHINE_TEST_VDP_SPRITE_LINE_NUMBER_FIELD);
+    vdp_sprite_color_off = machine_field_value_offset(
+        valid, CV_MACHINE_TEST_BLOCK_VDP, CV_MACHINE_TEST_VDP_SPRITE_COLOR_FIELD);
+    psg_sample_phase_off = machine_field_value_offset(
+        valid, CV_MACHINE_TEST_BLOCK_PSG, CV_MACHINE_TEST_PSG_SAMPLE_PHASE_FIELD);
+    psg_samples_off = machine_field_value_offset(
+        valid, CV_MACHINE_TEST_BLOCK_PSG, CV_MACHINE_TEST_PSG_AUDIO_SAMPLES_FIELD);
+    psg_count_off = machine_field_value_offset(
+        valid, CV_MACHINE_TEST_BLOCK_PSG, CV_MACHINE_TEST_PSG_BLOCK_SAMPLE_COUNT_FIELD);
+    input_dir_off = machine_field_value_offset(
+        valid, CV_MACHINE_TEST_BLOCK_INPUT, CV_MACHINE_TEST_INPUT_P0_DIRECTIONS_FIELD);
+    input_fire_off = machine_field_value_offset(
+        valid, CV_MACHINE_TEST_BLOCK_INPUT, CV_MACHINE_TEST_INPUT_P0_FIRE_FIELD);
+    input_keypad_off = machine_field_value_offset(
+        valid, CV_MACHINE_TEST_BLOCK_INPUT, CV_MACHINE_TEST_INPUT_P0_KEYPAD_FIELD);
+
+    /* Length, magic, header and aliasing refusals. */
+    REQUIRE(expect_machine_load_refusal(live, valid, 0, CV_STATUS_STATE_INVALID,
+                                        "empty envelope"),
+            "an empty envelope was not refused");
+    REQUIRE(expect_machine_load_refusal(live, valid, required - 1,
+                                        CV_STATUS_STATE_INVALID, "truncated envelope"),
+            "a truncated envelope was not refused");
+    memcpy(oversized, valid, required);
+    oversized[required] = UINT8_C(0);
+    REQUIRE(expect_machine_load_refusal(live, oversized, required + 1,
+                                        CV_STATUS_STATE_INVALID, "oversized envelope"),
+            "an oversized envelope was not refused");
+    REQUIRE(expect_byte_flip_refusal(live, valid, required, candidate, 0,
+                                     CV_STATUS_STATE_INVALID, 0, "bad magic"),
+            "a corrupted magic was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, 12, UINT32_C(5), 4,
+                                    CV_STATUS_STATE_INVALID, 1, "wrong block count"),
+            "a wrong block count was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, 16,
+                                    (uint64_t)read_u32(valid + 16) + 1u, 4,
+                                    CV_STATUS_STATE_INVALID, 1, "wrong payload length"),
+            "a wrong payload length was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, cpu_first_length_off,
+                                    (uint64_t)read_u32(valid + cpu_first_length_off) + 1u, 4,
+                                    CV_STATUS_STATE_INVALID, 1, "wrong per-field length"),
+            "a wrong per-field length was not refused");
+    REQUIRE(expect_byte_flip_refusal(live, valid, required, candidate,
+                                     (size_t)CV_MACHINE_STATE_CRC_OFFSET,
+                                     CV_STATUS_STATE_INVALID, 0, "wrong CRC"),
+            "a wrong CRC was not refused");
+    REQUIRE(cv_machine_load_state(NULL, valid, required) == CV_STATUS_INVALID_ARGUMENT,
+            "a null machine was not refused");
+    REQUIRE(cv_machine_load_state(live, NULL, required) == CV_STATUS_INVALID_ARGUMENT,
+            "a null buffer was not refused");
+    REQUIRE(cv_machine_load_state(live, (const uint8_t *)live, required) ==
+                CV_STATUS_INVALID_ARGUMENT,
+            "a buffer aliasing the machine was not refused");
+    REQUIRE(cv_machine_load_state(live, live->cartridge, required) ==
+                CV_STATUS_INVALID_ARGUMENT,
+            "a buffer aliasing the cartridge was not refused");
+
+    /* Semantic field range refusals, each with a corrected CRC so the named
+       range check is the cause rather than the checksum. */
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, cpu_prefix_off, 2, 1,
+                                    CV_STATUS_STATE_INVALID, 1, "boolean byte of two"),
+            "a boolean byte of two was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, vdp_draw_off, 2, 1,
+                                    CV_STATUS_STATE_INVALID, 1, "draw_index of two"),
+            "a draw_index of two was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, vdp_completed_off, 2, 1,
+                                    CV_STATUS_STATE_INVALID, 1, "completed_index of two"),
+            "a completed_index of two was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, vdp_mode_off, 5, 1,
+                                    CV_STATUS_STATE_INVALID, 1, "mode_latched of five"),
+            "a mode_latched of five was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, vdp_mode_off, 0xFF, 1,
+                                    CV_STATUS_STATE_INVALID, 1, "mode_latched of 0xFF"),
+            "a mode_latched of 0xFF was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, vdp_raster_line_off,
+                                    CV_VDP_LINES_PER_FIELD, 2, CV_STATUS_STATE_INVALID, 1,
+                                    "raster_line at the field line count"),
+            "raster_line 262 was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, vdp_raster_dot_off,
+                                    CV_VDP_DOTS_PER_LINE, 2, CV_STATUS_STATE_INVALID, 1,
+                                    "raster_dot at the line dot count"),
+            "raster_dot 342 was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, vdp_address_off,
+                                    CV_VDP_VRAM_SIZE, 2, CV_STATUS_STATE_INVALID, 1,
+                                    "address outside VRAM"),
+            "address 16384 was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, vdp_mode_line_off,
+                                    CV_VDP_LINES_PER_FIELD, 2, CV_STATUS_STATE_INVALID, 1,
+                                    "mode_latched_line at the field line count"),
+            "mode_latched_line 262 was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, vdp_sprite_line_off,
+                                    CV_VDP_LINES_PER_FIELD, 2, CV_STATUS_STATE_INVALID, 1,
+                                    "sprite_line_number at the field line count"),
+            "sprite_line_number 262 was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate,
+                                    vdp_frames_off + CV_VIDEO_PIXEL_BYTES,
+                                    CV_PALETTE_ENTRY_COUNT, 1, CV_STATUS_STATE_INVALID, 1,
+                                    "frame color outside the palette"),
+            "a frame color of 16 was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, vdp_sprite_color_off,
+                                    CV_PALETTE_ENTRY_COUNT, 1, CV_STATUS_STATE_INVALID, 1,
+                                    "sprite color outside the palette"),
+            "a sprite color of 16 was not refused");
+    memcpy(candidate, valid, required);
+    candidate[vdp_has_completed_off] = UINT8_C(1);
+    candidate[vdp_completed_off] = candidate[vdp_draw_off];
+    recompute_envelope_crc(candidate, required);
+    REQUIRE(expect_machine_load_refusal(
+                live, candidate, required, CV_STATUS_STATE_INVALID,
+                "completed field with equal draw and completed indices"),
+            "a completed field with equal indices was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, cpu_hlx_off, 3, 1,
+                                    CV_STATUS_STATE_INVALID, 1, "CPU hlx_idx of three"),
+            "a CPU hlx_idx of three was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, cpu_im_off, 3, 1,
+                                    CV_STATUS_STATE_INVALID, 1, "CPU im of three"),
+            "a CPU im of three was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, cpu_step_off,
+                                    UINT16_C(0xFFFF), 2, CV_STATUS_STATE_INVALID, 1,
+                                    "CPU step outside the decoder range"),
+            "a CPU step outside the decoder range was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, psg_count_off,
+                                    (uint64_t)CV_AUDIO_MAX_SAMPLES_PER_ADVANCE + 1u, 4,
+                                    CV_STATUS_STATE_INVALID, 1,
+                                    "PSG block_sample_count one over the maximum"),
+            "a PSG block_sample_count one over the maximum was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, psg_sample_phase_off,
+                                    UINT32_C(3579545), 4, CV_STATUS_STATE_INVALID, 1,
+                                    "PSG sample_phase at the clock rate"),
+            "a PSG sample_phase at the clock rate was not refused");
+    memcpy(candidate, valid, required);
+    write_u32(candidate + psg_count_off, UINT32_C(0));
+    write_u16(candidate + psg_samples_off, UINT16_C(1));
+    recompute_envelope_crc(candidate, required);
+    REQUIRE(expect_machine_load_refusal(live, candidate, required, CV_STATUS_STATE_INVALID,
+                                        "nonzero PSG sample tail beyond the count"),
+            "a nonzero PSG sample tail was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, input_dir_off,
+                                    UINT8_C(0x80), 1, CV_STATUS_STATE_INVALID, 1,
+                                    "unknown direction bit"),
+            "an unknown direction bit was not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, input_dir_off,
+                                    (uint64_t)(CV_DIRECTION_NORTH | CV_DIRECTION_SOUTH), 1,
+                                    CV_STATUS_STATE_INVALID, 1, "opposite directions"),
+            "opposite directions were not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, input_keypad_off,
+                                    (uint64_t)(CV_KEYPAD_0 | CV_KEYPAD_1), 2,
+                                    CV_STATUS_STATE_INVALID, 1, "multiple keypad keys"),
+            "multiple keypad keys were not refused");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, input_fire_off,
+                                    UINT8_C(0x80), 1, CV_STATUS_STATE_INVALID, 1,
+                                    "unknown fire bit"),
+            "an unknown fire bit was not refused");
+
+    /* Schema and identity mismatches. */
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, 8, UINT32_C(0), 4,
+                                    CV_STATUS_STATE_MISMATCH, 1, "schema version zero"),
+            "schema version zero was not refused as a mismatch");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, 8, UINT32_C(2), 4,
+                                    CV_STATUS_STATE_MISMATCH, 1, "schema version two"),
+            "schema version two was not refused as a mismatch");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, 8,
+                                    UINT32_C(0xFFFFFFFF), 4, CV_STATUS_STATE_MISMATCH, 1,
+                                    "schema version all ones"),
+            "an all-ones schema version was not refused as a mismatch");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, identity + 0,
+                                    UINT32_C(0), 4, CV_STATUS_STATE_MISMATCH, 1,
+                                    "wrong profile"),
+            "a wrong profile was not refused as a mismatch");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, identity + 4,
+                                    UINT32_C(0), 4, CV_STATUS_STATE_MISMATCH, 1,
+                                    "wrong boot route"),
+            "a wrong boot route was not refused as a mismatch");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, identity + 8,
+                                    UINT32_C(2), 4, CV_STATUS_STATE_MISMATCH, 1,
+                                    "wrong cartridge kind"),
+            "a wrong cartridge kind was not refused as a mismatch");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, identity + 12,
+                                    UINT32_C(1), 4, CV_STATUS_STATE_MISMATCH, 1,
+                                    "wrong admitted cartridge size"),
+            "a wrong admitted size was not refused as a mismatch");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, identity + 16,
+                                    read_u64(valid + identity + 16) ^ UINT64_C(1), 8,
+                                    CV_STATUS_STATE_MISMATCH, 1, "wrong firmware digest"),
+            "a wrong firmware digest was not refused as a mismatch");
+    REQUIRE(expect_mutation_refusal(live, valid, required, candidate, identity + 24,
+                                    read_u64(valid + identity + 24) ^ UINT64_C(1), 8,
+                                    CV_STATUS_STATE_MISMATCH, 1, "wrong cartridge digest"),
+            "a wrong cartridge digest was not refused as a mismatch");
+
+    /* Save-boundary controls. */
+    memset(candidate, UINT8_C(0xA5), required);
+    memcpy(sentinel, candidate, required);
+    out_length = 12345;
+    REQUIRE(cv_machine_save_state(live, candidate, required - 1, &out_length) ==
+                CV_STATUS_BUFFER_TOO_SMALL,
+            "a one-byte-short save was not refused");
+    REQUIRE(memcmp(candidate, sentinel, required) == 0,
+            "a short save wrote the destination buffer");
+    REQUIRE(out_length == 12345, "a short save wrote out_len");
+    out_length = 0;
+    REQUIRE(cv_machine_save_state(live, candidate, required, &out_length) == CV_STATUS_OK &&
+                out_length == required,
+            "an exact save did not report the required size");
+
+    /* Positive controls: integrity is not authentication, so a recomputed-CRC
+       bit flip in guest data is a different valid state by design. */
+    REQUIRE(expect_accepted_flip(destination, valid, required, candidate, ram_off + 10,
+                                 ram_off, (size_t)CV_RAM_SIZE_BYTES, "RAM bit flip"),
+            "a CRC-corrected RAM bit flip was not accepted");
+    REQUIRE(expect_accepted_flip(destination, valid, required, candidate, vdp_vram_off + 100,
+                                 vdp_vram_off, (size_t)CV_VDP_VRAM_SIZE, "VRAM bit flip"),
+            "a CRC-corrected VRAM bit flip was not accepted");
+    /* Frame bytes are range-checked color indices, not free guest data. */
+    REQUIRE(expect_byte_flip_refusal(live, valid, required, candidate, vdp_frames_off + 100,
+                                     CV_STATUS_STATE_INVALID, 1, "frame-pixel bit flip"),
+            "a CRC-corrected frame-pixel bit flip was not refused");
+
+    /* A pre-reset state loads after reset; a synthetic-route state is refused
+       by a normal-firmware machine; a pre-replacement state is refused after
+       the cartridge content changes. */
+    REQUIRE(cv_machine_reset(source) == CV_STATUS_OK, "could not reset the source machine");
+    REQUIRE(cv_machine_load_state(source, valid, required) == CV_STATUS_OK,
+            "a pre-reset state did not load after reset");
+    {
+        cv_machine_config config;
+        config.profile = CV_PROFILE_BASE_NTSC;
+        config.boot_route = CV_BOOT_NORMAL_FIRMWARE;
+        config.firmware = (cv_byte_span){firmware, CV_FIRMWARE_SIZE_BYTES};
+        REQUIRE(cv_machine_create(&config, &normal) == CV_STATUS_OK && normal != NULL,
+                "could not create a normal-firmware machine");
+        REQUIRE(expect_machine_load_refusal(
+                    normal, valid, required, CV_STATUS_STATE_MISMATCH,
+                    "synthetic-route state into a normal-firmware machine"),
+                "a synthetic-route state was not refused by a normal-firmware machine");
+    }
+    REQUIRE(cv_machine_load_flat_cartridge(
+                source, (cv_byte_span){replacement, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK,
+            "could not replace the source cartridge");
+    REQUIRE(expect_machine_load_refusal(
+                source, valid, required, CV_STATUS_STATE_MISMATCH,
+                "pre-replacement state after cartridge replacement"),
+            "a pre-replacement state was not refused after replacement");
+
+cleanup:
+    free(fixture);
+    free(firmware);
+    free(replacement);
+    free(valid);
+    free(candidate);
+    free(oversized);
+    free(sentinel);
+    cv_machine_destroy(source);
+    cv_machine_destroy(live);
+    cv_machine_destroy(destination);
+    cv_machine_destroy(normal);
+    return result;
+}
+
+enum {
+    CV_STATE_TRACER_SAVE_TICK = 60000,
+    CV_STATE_TRACER_NEXT_TICK = 59472
+};
+
+static int test_machine_state_tracer(const char *fixture_path) {
+    int result = 1;
+    uint8_t *fixture = NULL;
+    cv_machine *a = NULL;
+    cv_machine *b = NULL;
+    uint8_t *state = NULL;
+    size_t state_size = 0;
+    size_t written = 0;
+    size_t after_size = 0;
+    uint8_t pixels_a[CV_VIDEO_PIXEL_BYTES];
+    uint8_t pixels_b[CV_VIDEO_PIXEL_BYTES];
+    cv_video_frame_info info_a;
+    cv_video_frame_info info_b;
+    int16_t pcm_a[CV_AUDIO_MAX_SAMPLES_PER_ADVANCE];
+    int16_t pcm_b[CV_AUDIO_MAX_SAMPLES_PER_ADVANCE];
+    cv_audio_block_info audio_a;
+    cv_audio_block_info audio_b;
+    cv_advance_result advanced_a;
+    cv_advance_result advanced_b;
+
+    REQUIRE(read_fixture(fixture_path, &fixture), "could not read the tracer fixture");
+    REQUIRE(create_fixture_machine(fixture, &a) && create_fixture_machine(fixture, &b),
+            "could not create the tracer machines");
+    REQUIRE(cv_machine_advance(a, CV_STATE_TRACER_SAVE_TICK, &advanced_a) == CV_STATUS_OK &&
+                advanced_a.ticks_advanced == CV_STATE_TRACER_SAVE_TICK,
+            "could not advance the source machine to the named tick");
+    REQUIRE(cv_machine_get_state_size(a, &state_size) == CV_STATUS_OK && state_size > 0,
+            "the state size was not reported");
+    state = (uint8_t *)malloc(state_size);
+    REQUIRE(state != NULL, "could not allocate the state buffer");
+    REQUIRE(cv_machine_save_state(a, state, state_size, &written) == CV_STATUS_OK &&
+                written == state_size,
+            "save did not write exactly the reported size");
+    REQUIRE(cv_machine_load_state(b, state, written) == CV_STATUS_OK,
+            "load refused a state saved from an identical machine");
+    memset(pixels_b, UINT8_C(0xA5), sizeof(pixels_b));
+    REQUIRE(cv_machine_copy_video_frame(b, pixels_b, CV_VIDEO_PIXEL_BYTES, &info_b) ==
+                CV_STATUS_VIDEO_NOT_READY,
+            "a loaded machine published a stale pre-save frame");
+    REQUIRE(cv_machine_copy_audio_block(b, pcm_b, CV_AUDIO_MAX_SAMPLES_PER_ADVANCE,
+                                        &audio_b) == CV_STATUS_AUDIO_NOT_READY,
+            "a loaded machine published stale pre-save PCM");
+    REQUIRE(cv_machine_get_state_size(a, &after_size) == CV_STATUS_OK &&
+                after_size == state_size,
+            "the state size changed after an advance and a save");
+
+    REQUIRE(cv_machine_advance(a, CV_STATE_TRACER_NEXT_TICK, &advanced_a) == CV_STATUS_OK &&
+                advanced_a.ticks_advanced == CV_STATE_TRACER_NEXT_TICK &&
+                cv_machine_advance(b, CV_STATE_TRACER_NEXT_TICK, &advanced_b) == CV_STATUS_OK &&
+                advanced_b.ticks_advanced == CV_STATE_TRACER_NEXT_TICK,
+            "could not advance both machines to the next field");
+    REQUIRE(cv_machine_copy_video_frame(a, pixels_a, CV_VIDEO_PIXEL_BYTES, &info_a) ==
+                CV_STATUS_OK &&
+                cv_machine_copy_video_frame(b, pixels_b, CV_VIDEO_PIXEL_BYTES, &info_b) ==
+                    CV_STATUS_OK,
+            "both machines did not publish a next frame");
+    REQUIRE(info_a.frame_number == info_b.frame_number &&
+                info_a.completed_at_tick == info_b.completed_at_tick &&
+                memcmp(pixels_a, pixels_b, CV_VIDEO_PIXEL_BYTES) == 0,
+            "the loaded machine's next frame differed from the uninterrupted run");
+    REQUIRE(cv_machine_copy_audio_block(a, pcm_a, CV_AUDIO_MAX_SAMPLES_PER_ADVANCE,
+                                        &audio_a) == CV_STATUS_OK &&
+                cv_machine_copy_audio_block(b, pcm_b, CV_AUDIO_MAX_SAMPLES_PER_ADVANCE,
+                                            &audio_b) == CV_STATUS_OK,
+            "both machines did not publish a next PCM block");
+    REQUIRE(audio_a.sample_count == audio_b.sample_count &&
+                audio_a.first_sample_index == audio_b.first_sample_index &&
+                audio_a.guest_tick_begin == audio_b.guest_tick_begin &&
+                audio_a.guest_tick_end == audio_b.guest_tick_end &&
+                (audio_a.sample_count == 0 ||
+                 memcmp(pcm_a, pcm_b,
+                        (size_t)audio_a.sample_count * sizeof(int16_t)) == 0),
+            "the loaded machine's next PCM block differed from the uninterrupted run");
+    REQUIRE(memcmp(a->ram, b->ram, (size_t)CV_RAM_SIZE_BYTES) == 0,
+            "the loaded machine's RAM differed from the uninterrupted run");
+    REQUIRE(a->guest_ticks == b->guest_ticks,
+            "the loaded machine's guest ticks differed from the uninterrupted run");
+    REQUIRE(a->vdp.completed_frame_number == b->vdp.completed_frame_number,
+            "the loaded machine's frame number differed from the uninterrupted run");
+
+cleanup:
+    free(fixture);
+    free(state);
+    cv_machine_destroy(a);
+    cv_machine_destroy(b);
+    return result;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) {
+        fprintf(stderr,
+                "state contract failure: expected the coordinated av.bin fixture path\n");
+        return EXIT_FAILURE;
+    }
+    if (!test_machine_state_tracer(argv[1])) return EXIT_FAILURE;
+    if (!test_machine_state_identity_and_refusal(argv[1])) return EXIT_FAILURE;
+    if (!test_machine_state_hostile_matrix(argv[1])) return EXIT_FAILURE;
+    if (!test_machine_state_inventory()) return EXIT_FAILURE;
+    if (!test_machine_state_coverage(argv[1])) return EXIT_FAILURE;
+    if (!test_machine_state_poison(argv[1])) return EXIT_FAILURE;
+    if (!test_machine_state_reset_completeness(argv[1])) return EXIT_FAILURE;
+    if (!test_machine_state_precision(argv[1])) return EXIT_FAILURE;
+    if (!test_machine_state_adjacency(argv[1])) return EXIT_FAILURE;
+    if (!test_machine_state_diagnostic_boundary(argv[1])) return EXIT_FAILURE;
     if (!test_round_trip_into_fresh_machine()) return EXIT_FAILURE;
     if (!test_refusal_matrix()) return EXIT_FAILURE;
     if (!test_poison_overwrite()) return EXIT_FAILURE;

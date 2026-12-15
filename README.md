@@ -5,9 +5,13 @@ bounded machine. It is experimental. This repository contains the core, its
 native tests, the original fixture generator, and a Linux x86_64 libretro
 adapter for RetroArch and ES-DE.
 
-**Preview status:** the libretro adapter is `0.3.0-preview.1`. It is not a
+**Preview status:** the libretro adapter is `0.4.0-preview.1`. It is not a
 compatibility claim, not a public ABI promise, and not a retail-software
-qualification. The core software version is `0.3.0`.
+qualification. The core software version is `0.4.0`.
+
+To embed the core in another host, see
+[docs/native-api.md](docs/native-api.md). For a LibFuturo profile, which does
+not exist yet, see [docs/libfuturo-onboarding.md](docs/libfuturo-onboarding.md).
 
 ## What works
 
@@ -168,14 +172,21 @@ claim; `.info` declares `savestate_features = "serialized"`, not
   and not portable across schema versions or content changes.
 - Text, Multicolor and external video fields are refused; the R1 bit 7 4/16K
   selector is accepted and the core models 16 KiB VRAM.
-- The libretro adapter is Linux x86_64 only in this preview. The native macOS
-  viewer is a separate, paused milestone.
-- The RGB565 palette is a documented host-side approximation, not a
-  hardware-calibrated colour measurement.
+- The libretro adapter is Linux x86_64 only in this preview.
+- Colors are the core's nominal palette, derived from the VDP data manual and
+  not measured on any console or display.
 
 ## Build from source
 
-Requirements: C11 compiler, CMake 3.21+, Python 3.10+ for fixture generation.
+The library alone needs only a C11 compiler and CMake 3.21+:
+
+```sh
+cmake -S . -B build-library -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build-library
+```
+
+The tests, the original fixtures and the libretro adapter also need Python
+3.10+:
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release

@@ -11,7 +11,7 @@ enum {
     CV_PSG_NOISE_LFSR_MASK = 0x7FFF,
     CV_PSG_READY_BUSY_EDGES = 32,
     CV_PSG_TONE_DIVIDER_EDGES = 16,
-    CV_PSG_CLOCK_HZ = 3579545
+    CV_PSG_CLOCK_HZ = CV_NTSC_CPU_CLOCK_HZ
 };
 
 static const int16_t cv_psg_gain_q12[16] = {

@@ -8,6 +8,17 @@ instructions that write `$37`, `$C4`, `$6D` and `$A5` to documented RAM offsets.
 The final `$A5` write is the host consumer's completion marker; the machine
 does not inspect it.
 
+The library compiles the shim from `src/shim.inc`, the one generated file that is
+committed. Do not edit it by hand. After changing the shim in `emit.py`,
+regenerate it from the repository root; `<scratch-dir>` receives the other
+fixtures:
+
+```sh
+python3 fixtures/emit.py --out-dir <scratch-dir> --include src/shim.inc
+```
+
+The `harness.contract` test and `tools/check.py` refuse a stale copy.
+
 ## Original reset firmware and header controls
 
 The same emitter creates two original, asset-free 8 KiB firmware images and

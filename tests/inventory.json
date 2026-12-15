@@ -81,7 +81,22 @@
     "video.modes_relocated",
     "control.cartridge_wrong_extent",
     "control.cartridge_wrong_size",
-    "boot.bios_model"
+    "boot.bios_model",
+    "embed.subproject",
+    "control.embed_unguarded",
+    "library.uninstrumented",
+    "control.test_seam_detected",
+    "library.c_only",
+    "control.library_python",
+    "library.names",
+    "control.symbol_collision",
+    "package.licenses",
+    "control.license_missing",
+    "rights.consistent",
+    "control.rights_phrase",
+    "host.installed",
+    "host.relocated",
+    "control.host_consumer"
   ],
   "required_ctest": [
     "installed.tracer",
@@ -98,7 +113,9 @@
     "vdp.work",
     "vdp.work_naive",
     "cartridge.contract",
-    "bios.contract"
+    "bios.contract",
+    "bios.small_stack",
+    "probe.contract"
   ],
   "boot_result_groups": [
     "normal_copy",
@@ -228,5 +245,29 @@
     "fresh_replay",
     "bounds",
     "timing"
+  ],
+  "host_control_cases": [
+    "diagnostic-route",
+    "short-step",
+    "long-step",
+    "stale-frame",
+    "swap-channels",
+    "short-audio-buffer",
+    "lost-audio-block",
+    "no-start",
+    "raw-shift",
+    "keep-opposites",
+    "wrap-unused-code",
+    "read-reserved-bits",
+    "compose-by-value",
+    "skip-restore",
+    "skip-restore-quiet",
+    "skip-new-session-restore",
+    "skip-new-session-restore-quiet",
+    "blank-on-refusal",
+    "stop-on-refusal",
+    "latch-on-refusal",
+    "mute-on-refusal",
+    "drop-input-on-refusal"
   ]
 }

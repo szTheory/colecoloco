@@ -1,22 +1,40 @@
-# Native API: qualified 0.3.0 subset
+# Native API: qualified 0.4.0 subset
 
 ColecoLoco exports a small C11 library and the CMake target
 `ColecoLoco::core`. Include `<colecoloco.h>`. The binary interface is
 experimental; no stable ABI is promised. Original project sources and
 generated diagnostic bytes are licensed under the Apache License, Version 2.0.
-The vendored Z80 core retains its zlib/libpng notice (see
-`third_party/NOTICE.z80`).
+The vendored Z80 core retains its zlib/libpng notice (see the
+`NOTICE.z80` file installed with this package, `third_party/NOTICE.z80` in the
+source tree).
 
-The library software version is `0.3.0`; the GSD milestone label `v1.4` is a
-separate project-planning version. Package discovery accepts unversioned or
-exact `0.3.0` requests. Callers should rebuild against the exact package
-version they use; this policy does not promise ABI stability.
+The library software version is `0.4.0`, also given by `CV_VERSION_STRING` and
+`CV_VERSION_MAJOR`, `CV_VERSION_MINOR` and `CV_VERSION_PATCH`. It is separate
+from planning milestone labels. Package discovery accepts unversioned or
+exact `0.4.0` requests, so a host pinned to exact 0.3.0 must change its
+request. Callers should rebuild against the exact package version they use;
+this policy does not promise ABI stability.
 
 ## Build and install
 
-Building from the source tree requires CMake 3.21 or newer, a C11 compiler,
-and Python 3.10 or newer. Python runs the fixture generator and local checks;
-it is not a dependency of the installed library.
+The library alone requires CMake 3.21 or newer and a C11 compiler, configured
+with `-DBUILD_TESTING=OFF`. Python 3.10 or newer is needed only for tests,
+fixtures and diagnostics; it is not a dependency of the installed library.
+The library file is `libcolecoloco.a`, and the external symbols it defines start
+with `cv_`.
+
+A parent project that adds the source with `add_subdirectory` receives only the
+library target `ColecoLoco::core`: no tests, tools, diagnostics or install rules.
+
+With no install rules, the target belongs to no export set. A parent that links
+it into its own static library and then calls `install(EXPORT ...)` on that
+library gets a CMake generate error. Link it as
+`$<BUILD_INTERFACE:ColecoLoco::core>`, in which case whoever links the installed
+library must also link ColecoLoco, or use the installed package instead.
+
+The default top-level build has `BUILD_TESTING` on, so it also builds the
+diagnostics and needs Python. To install diagnostics without the tests, add
+`-DCOLECOLOCO_BUILD_DIAGNOSTICS=ON`.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
@@ -27,13 +45,14 @@ cmake --install build
 
 An installed consumer needs CMake 3.21 or newer and a C compiler; it does not
 need Python. Its `CMakeLists.txt` can discover the exact package version and
-imported target as follows:
+imported target as follows. `ColecoLoco_DIAGNOSTIC_DIR` is set only by a package
+that installed the diagnostics:
 
 ```cmake
 cmake_minimum_required(VERSION 3.21)
 project(host LANGUAGES C)
 
-find_package(ColecoLoco 0.3.0 EXACT CONFIG REQUIRED)
+find_package(ColecoLoco 0.4.0 EXACT CONFIG REQUIRED)
 add_executable(host main.c)
 target_link_libraries(host PRIVATE ColecoLoco::core)
 message(STATUS "Diagnostic data: ${ColecoLoco_DIAGNOSTIC_DIR}")
@@ -60,8 +79,8 @@ cmake -S host -B host-build -DCMAKE_PREFIX_PATH="$PWD/stage-moved"
 cmake --build host-build
 ```
 
-Unversioned discovery and exact `0.3.0` discovery are supported. Exact
-`0.3.0` is the only supported versioned request until a compatibility policy
+Unversioned discovery and exact `0.4.0` discovery are supported. Exact
+`0.4.0` is the only supported versioned request until a compatibility policy
 is chosen; an older and a newer versioned request are refused. The installed
 CMake config exports `ColecoLoco_DIAGNOSTIC_DIR`,
 resolved relative to the current package prefix; use this variable instead of
@@ -134,7 +153,7 @@ unchanged, except `cv_machine_create`: when `out` is non-NULL it is set to
 | `cv_machine_copy_audio_block` | `INVALID_ARGUMENT`, `AUDIO_NOT_READY`, `AUDIO_BUFFER_TOO_SMALL` | Refusal leaves sample bytes, metadata and machine continuation unchanged. |
 | `cv_machine_get_state_size` | `INVALID_ARGUMENT` | Reports the exact, nonzero envelope size; writes the output only on success. |
 | `cv_machine_save_state` | `INVALID_ARGUMENT`, `BUFFER_TOO_SMALL` | Writes exactly the reported size into caller-owned storage; saving is a pure read. |
-| `cv_machine_load_state` | `INVALID_ARGUMENT`, `STATE_MISMATCH`, `STATE_INVALID` | Validates the whole envelope and identity before committing; refusal leaves the machine byte-identical. |
+| `cv_machine_load_state` | `INVALID_ARGUMENT`, `STATE_MISMATCH`, `STATE_INVALID` | Validates the whole envelope and identity before committing; refusal leaves the guest state and saved bytes unchanged. |
 | `cv_machine_get_memory_span` | `INVALID_ARGUMENT` | Writes the borrowed 1 KiB system-RAM span only for `CV_MEMORY_SYSTEM_RAM`; an unknown region or NULL argument leaves the output untouched. |
 
 Status values are part of the public contract: `OK=0`, `INVALID_ARGUMENT=1`,
@@ -178,6 +197,19 @@ a trailing `uint32_t cartridge_size_bytes`, the admitted flat-cartridge extent,
 or zero when no cartridge is loaded. The hardware
 inventory names the Z80A, base RAM, VDP, PSG and two controller ports; the list
 does not claim every device is implemented.
+
+The header states the base NTSC values so that a host does not copy numbers:
+
+| Name | Value | Meaning |
+| --- | ---: | --- |
+| `CV_NTSC_CPU_CLOCK_HZ` | `3579545` | CPU T-states per second (model value) |
+| `CV_NTSC_FIELD_TICKS` | `59736` | T-states in one field |
+| `CV_NTSC_MAX_FIELD_AUDIO_SAMPLES` | `802` | Most samples from an advance of one field (801 or 802) |
+| `CV_STATE_SCHEMA_VERSION` | `1` | Schema written by `cv_machine_save_state` |
+| `CV_BEHAVIOR_REVISION` | `1` | Rises when guest-visible output for the same content and inputs changes |
+
+`CV_AUDIO_MAX_SAMPLES_PER_ADVANCE` (13410) remains the buffer bound for any
+accepted advance.
 
 `cv_machine_get_capabilities` currently returns these known bits:
 
@@ -428,8 +460,21 @@ portable across schema versions, and it is refused after a content change.
 
 Loading is a two-pass validate-then-commit operation with no heap allocation.
 The loader validates magic, schema, block count, payload and field lengths,
-flags, CRC-32, identity equality, field ranges and input masks before writing
-anything. Every refusal leaves the live machine byte-identical.
+flags, CRC-32, identity equality, field ranges (including every stored color
+index) and input masks before writing anything. Every refusal leaves the guest
+state unchanged, so the machine saves the same bytes as before.
+
+Loading decodes into scratch storage held in the machine. It allocates nothing
+at load time and needs little stack, which is checked on a thread with a 64 KiB
+stack where the host can create one. That storage makes each machine about 139 KiB larger.
+
+Schema 1 is unchanged, so a state saved by version 0.3.0 loads. This is checked
+for original fixtures only and is not a promise of identical continuation across
+future versions.
+
+Saving immediately after a load differs from the loaded bytes only in the two
+output-availability fields that a load clears and in the CRC-32. Loading and
+saving again then gives identical bytes.
 
 The exact refusal mapping is:
 
@@ -540,7 +585,8 @@ and mixed or illegal mode bits are refused with
 `CV_STATUS_VIDEO_UNSUPPORTED`. Refusal is evaluated at each active line's start
 for mode bits, while external video (R0 bit 0) is additionally re-checked at
 every active pixel; a mode-bit write after the final active line's latch does
-not taint the field. The R1 bit 7 4/16K selector is accepted. RGB conversion, ordinary
+not taint the field. The R1 bit 7 4/16K selector is accepted. RGB conversion
+(see [Nominal palette](#nominal-palette) for the reference colors), ordinary
 BIOS boot, physical controller wiring, analog sound quality, other profiles
 and broader hardware accuracy remain unqualified. Raw digital PCM for the
 declared diagnostic PSG model is qualified below. The available
@@ -550,6 +596,39 @@ counts. The [ColecoVision technical
 manual](https://www.colecovisionaddict.com/manuals/Colecovision_Technical_Manual.pdf)
 describes the platform's VDP interrupt as a Z80 NMI. Those sources do not
 qualify every console revision, VDP fetch slot or reset-to-raster phase.
+
+## Nominal palette
+
+```c
+cv_status cv_get_palette_rgb888(cv_profile_id profile, uint8_t *rgb, size_t capacity);
+```
+
+Frames stay palette indices. A host that wants colors copies 16 RGB888 entries,
+`CV_PALETTE_RGB888_BYTES` (48) bytes in R, G, B order, entry 0 first. No machine
+is needed and `CV_PROFILE_BASE_NTSC` is the only admitted profile. A refusal
+writes nothing and is checked in this order:
+
+| Condition | Status |
+| --- | --- |
+| `rgb` is NULL | `CV_STATUS_INVALID_ARGUMENT` |
+| Any other profile | `CV_STATUS_UNSUPPORTED_PROFILE` |
+| `capacity` below 48 | `CV_STATUS_BUFFER_TOO_SMALL` |
+
+The colors are "nominal", computed from the data manual and
+"not measured" on any console or display, and a host may use its own. The source
+is Table 2-3 of the
+[TI TMS9918A/TMS9928A/TMS9929A data manual](https://www.bitsavers.org/components/ti/TMS9900/TMS9918A_TMS9928A_TMS9929A_Video_Display_Processors_Data_Manual_Nov82.pdf),
+which gives Y, R-Y and B-Y for the TMS9928A/9929A with zero difference at 0.47.
+Red is Y plus the R-Y difference, blue is Y plus the B-Y difference, and green
+solves the [BT.601](https://www.itu.int/rec/R-REC-BT.601) luma weights. Values
+are clamped to 0..1 and scaled to 0..255, rounding half up. No gamma correction
+is applied.
+
+Entry 0 is transparent and is given as black. The core resolves color 0 to the
+backdrop, and a color 0 backdrop to black, so frames the core draws do not
+contain index 0. A loaded state can carry index 0, which the table shows as
+black. Every frame index is below 16: loading refuses a state with a larger
+color.
 
 ## Copied mono PCM API
 

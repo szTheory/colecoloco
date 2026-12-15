@@ -1,0 +1,275 @@
+# LibFuturo onboarding: ColecoVision
+
+For a LibFuturo maintainer deciding whether, and how, to add a ColecoVision
+profile on ColecoLoco 0.4.0.
+
+This document keeps three kinds of statement apart: what an installed consumer
+checks on every run, what was observed once in a trial, and what is only
+proposed.
+
+## Status
+
+- LibFuturo has no ColecoVision profile. Nothing has been adopted.
+- ColecoLoco is licensed under the Apache License, Version 2.0. Its vendored
+  Z80 core keeps its zlib/libpng license. See [LICENSE](../LICENSE),
+  [NOTICE](../NOTICE) and
+  [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
+- The library has no stable ABI. Build the host and the library from the same
+  version.
+
+## Source to pin
+
+Source tag to pin: `v0.4.0-preview.1`
+
+## Get the library
+
+A library build needs a C11 compiler and CMake 3.21 or newer, and nothing else.
+
+Add the source to your build, which gives only the library target:
+
+```cmake
+add_subdirectory(colecoloco)
+target_link_libraries(your_target PRIVATE ColecoLoco::core)
+```
+
+Or install it and find the package:
+
+```sh
+cmake -S colecoloco -B build -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+cmake --install build --prefix "$PWD/stage"
+```
+
+```cmake
+find_package(ColecoLoco 0.4.0 EXACT CONFIG REQUIRED)
+target_link_libraries(your_target PRIVATE ColecoLoco::core)
+```
+
+Only unversioned and exact `0.4.0` requests are accepted. The public header is
+`colecoloco.h`; [native-api.md](native-api.md) is the reference.
+
+## Profile values
+
+### From the library
+
+| Value | 0.4.0 |
+|---|---|
+| Profile | `CV_PROFILE_BASE_NTSC` |
+| Video | 256x192, one palette index per byte (INDEX8), stride 256 |
+| Audio | 48000 Hz, mono, signed 16-bit |
+| Audio samples per field | at most `CV_NTSC_MAX_FIELD_AUDIO_SAMPLES` = 802 (801 or 802) |
+| Field length | `CV_NTSC_FIELD_TICKS` = 59736 CPU ticks |
+| CPU clock | `CV_NTSC_CPU_CLOCK_HZ` = 3579545, a model value and not a measurement |
+| Field rate | 3579545/59736, about 59.9227 per second |
+| Palette | `cv_get_palette_rgb888`: 16 RGB888 entries; nominal, derived from the VDP data manual, not measured |
+| Firmware | exactly 8192 bytes, supplied by the host |
+| Cartridge | flat image of exactly 8192, 16384, 24576 or 32768 bytes |
+| Behavior revision | `CV_BEHAVIOR_REVISION` = 1 |
+| State schema | `CV_STATE_SCHEMA_VERSION` = 1; size from `cv_machine_get_state_size` |
+
+### Proposed LibFuturo declarations
+
+Everything in this table is a proposal. LibFuturo has not chosen any of these
+identifiers or limits. The `lf_` and `LF_` names were read from LibFuturo source;
+check them against the version you build.
+
+| Field | Proposed value |
+|---|---|
+| `profile_id` | `colecoloco-ntsc-v1` |
+| `core_id` | `colecoloco` |
+| `effective_configuration_id` | `colecoloco-ntsc-default` (normal firmware route) |
+| `build_id` | the pinned ColecoLoco source revision |
+| `api_revision`, `behavior_revision` | `1`, `1` |
+| `time_unit` | `LF_TIME_FRAME` |
+| frame rate numerator / denominator | `3579545` / `59736` |
+| `max_work_units`, `atomic_quantum_units`, `max_overshoot_units` | `1`, `1`, `0` |
+| `input_sampling` | at advance start |
+| `input_mask` | `0x00FFF3F3` (the layout below) |
+| video format, size, stride | `LF_VIDEO_INDEX8`, 256x192, 256 |
+| audio encoding, layout, rate, channels | `LF_AUDIO_S16_NATIVE`, interleaved, `48000` / `1`, `1` |
+| `max_audio_samples_per_call` | `802` |
+| `media_extent_bytes` | `0` (no persistent media) |
+| `max_content_bytes` | depends on the firmware decision below |
+
+## Test fixtures
+
+These are original project-authored images under Apache-2.0. None is a console
+BIOS or a retail game. `fixtures/manifest.json` records their sizes and digests.
+
+| File | Bytes | Use |
+|---|---:|---|
+| `firmware.bin` | 8192 | Replacement firmware for the normal firmware route; checks the cartridge header and enters the cartridge |
+| `gem-grid.bin` | 32768 | Small game: video, controller 1 play and tone cues |
+| `adapter-input.bin` | 32768 | Scans both controllers and stores four bytes at guest `$6080`-`$6083` |
+| `adapter-text.bin` | 32768 | Selects Text mode, which is refused |
+| `av.bin` | 32768 | Plays a tone, scans input and draws it; boots by the diagnostic route |
+
+To build and install them with the library, add
+`-DCOLECOLOCO_BUILD_DIAGNOSTICS=ON`. This needs Python 3.10 or newer. They
+install under `share/colecoloco/diagnostic`, and the package sets
+`ColecoLoco_DIAGNOSTIC_DIR` to that directory.
+
+## Suggested input layout
+
+This is the layout of the host consumer in `tests/host_consumer/host.c`. It is a
+ColecoLoco proposal. The library knows nothing about it.
+
+| Bits | Meaning |
+|---|---|
+| 0, 1 | Port 1 left fire, right fire |
+| 4, 5, 6, 7 | Port 1 Up, Down, Left, Right |
+| 8, 9 and 12-15 | Port 2, the same fields shifted by 8 |
+| 16-19 | Port 1 keypad code |
+| 20-23 | Port 2 keypad code |
+| all others | reserved |
+
+Keypad codes are values, not bit sets: 1 to 10 are digits 0 to 9, 11 is star,
+12 is hash, and 0 and 13 to 15 are no key.
+
+Example: `0x00C26211` is port 1 Up, left fire and key 1; port 2 Down, Left,
+right fire and hash.
+
+Hazard: OR-ing two keypad codes can give a third, valid key. Codes 2 and 4 (keys
+1 and 3) OR to code 6, which reads as key 5. No adapter or library can detect
+this. Whoever builds the word must pick one key by value first.
+
+## Verified by an installed consumer
+
+`tests/host_consumer/host.c` uses only the installed package and the fixtures
+above. Reproduce it from the source root with CMake, a C compiler and Python:
+
+```sh
+python3 tools/check.py --host
+```
+
+The command installs the package, builds and runs the consumer, then moves the
+install prefix and does it again. It also runs controls that each change one
+thing the host does and must fail for a named reason. It has been observed on
+macOS arm64 and, as part of `tools/check.py`, on Linux arm64 in an Ubuntu 24.04
+container. It has not been observed on Linux x86_64.
+
+It asserts the following and no more.
+
+- **Boot.** `firmware.bin` plus `gem-grid.bin` boot by the normal firmware
+  route, and both write their markers.
+- **Video.** One advance of `CV_NTSC_FIELD_TICKS` completes exactly one new
+  frame. Every pixel is a valid index into the palette from
+  `cv_get_palette_rgb888`. On the fourth field, chosen pixels have their
+  expected RGB values and 1760 pixels are white.
+- **Audio.** Blocks follow each other without gaps and end on field boundaries.
+  Fields 1 to 31 give 801 samples, field 32 gives 802, and 32 fields total
+  25633. The output is silent through field 4; from field 6, after fire is
+  pressed on field 5, it equals the expected tone sample for sample.
+- **Input.** The layout above reaches the guest on both ports: each direction
+  and fire bit, keypad codes 1 to 12, and `0x00C26211` giving guest bytes
+  `3E 73 7D 36`. Opposite directions, unused codes and reserved bits act as
+  neutral, which is the consumer's own unpacking rule. The OR hazard is
+  observed.
+- **Save and restore.** After restoring a saved state, four further fields
+  repeat the same RGB frames and PCM, both in the session that saved it and in a
+  new one. The host keeps its own field and sample counters beside the state.
+- **Refused video mode.** A Text field returns `CV_STATUS_VIDEO_UNSUPPORTED` and
+  reports the Text refusal. Frame numbers, audio and input carry on, and frames
+  are presented again when the guest returns to Graphics I. Showing the last
+  good frame meanwhile (black if there is none) is the consumer's choice.
+
+## Observed once in a trial
+
+An unpublished adapter was run once on macOS arm64 against a scratch copy of an
+unpublished LibFuturo development revision. That copy was patched first: trial
+dispatch code for a ColecoVision profile, and one extra function to pass the
+firmware, were inserted into its implementation source. An unmodified LibFuturo
+was not shown to accept the adapter, and LibFuturo itself was not changed.
+Neither that revision, the inserted code nor the adapter is public, so this
+cannot be reproduced from this repository. It is not a conformance result and
+not adoption.
+
+The adapter used only public ColecoLoco 0.4.0 calls and constants. It was built
+with AddressSanitizer and UndefinedBehaviorSanitizer; the installed core library
+was not instrumented. In that run:
+
+- Profile and capability queries answered as intended: input, bounded execution,
+  software video, audio and snapshot supported; media copy, hardware video and
+  concurrent use unsupported.
+- Create, destroy, load (a wrong size was refused and the session kept running)
+  and input worked. Adapter allocations balanced to zero.
+- Eight frames matched a direct run of the library in every indexed pixel and
+  PCM sample, and `0x00C26211` gave the same guest bytes.
+- A snapshot restored and replayed four equal frames; a short capture was
+  refused. A control that skipped the restore failed.
+- A Text-mode guest returned `LF_OK` with solid black video marked valid, and
+  801 audio samples.
+
+Not done:
+
+- LibFuturo's own tests, build system and conformance suite were not run.
+- No web or Linux build.
+- No allocation-failure injection and no leak detection of core memory.
+- No interleaved instances, cross-instance restore or configuration other than
+  the default.
+- No LibFuturo profile exists and nothing was adopted.
+
+## Decisions LibFuturo would need to make
+
+Each "Proposal" is ColecoLoco's suggestion. The decision is LibFuturo's. None of
+these needs a change to ColecoLoco 0.4.0.
+
+1. **BIOS plus cartridge.** A game needs two inputs, and `lf_load_request`
+   carries one content span. The choices are a second span, which changes the
+   load record (its `struct_size` must match exactly, so consumers rebuild), or
+   a defined container that the adapter parses. The trial used an extra
+   function to mark the gap.
+   *Proposal:* a second firmware span. If the shared header must not change,
+   define a container with a magic value, a version, both sizes, then the
+   firmware and cartridge bytes, and check the exact total.
+2. **Dispatch sites.** A profile needs an owner kind, a state pointer and a
+   branch in every public operation and in payload release. In the revision
+   tried, a missed input, load, advance or media branch falls into the synthetic
+   implementation instead of refusing.
+   *Proposal:* have every operation refuse an owner kind it does not handle.
+3. **Capability answers.** The capability query needs the profile in its
+   known-profile check and its own answer table; the shared fallback gave wrong
+   media-copy and snapshot answers for this profile.
+   *Proposal:* a table for this profile with no shared fallback.
+4. **Create fall-through.** A profile added to the create check without its own
+   branch would create an instance of another core.
+   *Proposal:* add the branch first and make the fall-through an error.
+5. **Input layout and keypad composition.** Choose the bit layout and state who
+   composes the keypad code. Opposite directions need a rule too.
+   *Proposal:* the layout above; the party that merges input sources picks one
+   key by value; the adapter makes opposite directions neutral.
+6. **Palette delivery.** Output is INDEX8 and the shared header has no palette
+   channel. The host can call `cv_get_palette_rgb888` or copy the table, or
+   LibFuturo can add a palette query or convert to RGB24.
+   *Proposal:* keep INDEX8 and add a palette query, so hosts need no core call.
+7. **Video validity on a refused field.** The trial repeated the last good frame
+   as valid. That frame is outside the snapshot, so after a restore a refused
+   field can show the frame from before the restore.
+   *Proposal:* mark video invalid and keep audio valid.
+8. **Snapshot envelope identity.** The native state binds schema, profile, boot
+   route, cartridge kind and size, and digests of firmware and cartridge. It
+   binds no build. The envelope needs the LibFuturo build ID, core revision,
+   behavior revision, content digest and size, instance ID and load epoch.
+   *Proposal:* the adapter owns that envelope around the unchanged native state,
+   together with its pending input and frame count.
+9. **Build wiring.** A pinned ColecoLoco source or package, a feature guard like
+   other cores have, a link to `ColecoLoco::core`, profile documentation and
+   conformance tests. A web build of the core has not been tried.
+   *Proposal:* default-off until the conformance tests pass.
+
+**Allocator statement.** The core calls `calloc`, `malloc` and `free` directly,
+so LibFuturo's allocator hooks never see machine or cartridge memory, and a load
+holds two machines at its peak. The trial found no shared contract rule that
+requires the hooks. A profile should say that the core owns these allocations
+and map `CV_STATUS_NO_MEMORY` to `LF_RESOURCE_EXHAUSTED`. LibFuturo may instead
+require hooks for this profile.
+
+## Limits
+
+- No stock-BIOS or retail-software compatibility claim.
+- Text and Multicolor modes are refused, as is external video.
+- No cartridge mappers, Super Game Module, ADAM or PAL.
+- No hardware-accuracy claim: video, audio and timing are model behavior.
+- No stable ABI.
+- A saved state is host-local. It is tied to its firmware and cartridge and
+  carries no promise across versions.

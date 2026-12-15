@@ -6,6 +6,11 @@
 
 #include "shim.inc"
 
+#if defined(COLECO_ENABLE_TEST_SEAMS)
+/* Lets a check ask a built archive whether it is instrumented. */
+const unsigned char cv_test_seams_marker = 1;
+#endif
+
 static bool cv_span_is_consistent(cv_byte_span span) {
     return span.size == 0 || span.data != NULL;
 }
@@ -130,7 +135,7 @@ cv_status cv_machine_get_profile_info(const cv_machine *machine, cv_profile_info
     out->boot_route = machine->boot_route;
     out->cartridge = machine->cartridge_kind;
     out->guest_time_unit = CV_TIME_UNIT_CPU_T_STATE;
-    out->ticks_per_second_numerator = UINT64_C(3579545);
+    out->ticks_per_second_numerator = (uint64_t)CV_NTSC_CPU_CLOCK_HZ;
     out->ticks_per_second_denominator = UINT64_C(1);
     out->max_advance_ticks = CV_MAX_ADVANCE_TICKS;
     out->hardware_devices = CV_DEVICE_Z80A | CV_DEVICE_BASE_RAM | CV_DEVICE_VDP |
@@ -220,7 +225,7 @@ cv_status cv_machine_advance(cv_machine *machine, uint64_t tick_budget,
     psg = &machine->psg;
     predicted_phase = (uint64_t)psg->sample_phase +
                       tick_budget * (uint64_t)CV_AUDIO_SAMPLE_RATE_HZ;
-    predicted_sample_count = predicted_phase / UINT64_C(3579545);
+    predicted_sample_count = predicted_phase / (uint64_t)CV_NTSC_CPU_CLOCK_HZ;
     if (UINT64_MAX - psg->sample_index < predicted_sample_count) {
         return CV_STATUS_TIME_OVERFLOW;
     }
@@ -237,8 +242,8 @@ cv_status cv_machine_advance(cv_machine *machine, uint64_t tick_budget,
         cv_psg_advance_tick(machine);
         phase = (uint64_t)psg->sample_phase +
                 (uint64_t)CV_AUDIO_SAMPLE_RATE_HZ;
-        if (phase >= UINT64_C(3579545)) {
-            phase -= UINT64_C(3579545);
+        if (phase >= (uint64_t)CV_NTSC_CPU_CLOCK_HZ) {
+            phase -= (uint64_t)CV_NTSC_CPU_CLOCK_HZ;
             psg->audio_samples[emitted_samples++] = cv_psg_mix(machine);
             ++psg->sample_index;
         }

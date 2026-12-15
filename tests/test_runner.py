@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -107,11 +108,27 @@ EXPECTED_IDS = (
     "control.cartridge_wrong_extent",
     "control.cartridge_wrong_size",
     "boot.bios_model",
+    "embed.subproject",
+    "control.embed_unguarded",
+    "library.uninstrumented",
+    "control.test_seam_detected",
+    "library.c_only",
+    "control.library_python",
+    "library.names",
+    "control.symbol_collision",
+    "package.licenses",
+    "control.license_missing",
+    "rights.consistent",
+    "control.rights_phrase",
+    "host.installed",
+    "host.relocated",
+    "control.host_consumer",
 )
 EXPECTED_CTEST = (
     "installed.tracer", "api.contract", "boot.contract", "game.contract", "bus.contract", "harness.contract",
     "vdp.contract", "input.contract", "psg.contract", "replay.contract", "state.contract", "vdp.work",
-    "vdp.work_naive", "cartridge.contract", "bios.contract",
+    "vdp.work_naive", "cartridge.contract", "bios.contract", "bios.small_stack",
+    "probe.contract",
 )
 EXPECTED_GAME_SCENARIOS = tuple(
     {"name": name, "script": script, "epochs": len(script)}
@@ -143,7 +160,7 @@ EXPECTED_INCREMENTAL_SOURCE_FILES = (
     "CMakeLists.txt", "cmake/ColecoLocoConfig.cmake.in", "cmake/build-identity.json.in",
     "docs/gem-grid.md", "fixtures/emit.py", "tests/consumer/av.c", "tests/consumer/boot.c",
     "tests/consumer/game.c", "src/core.c", "src/cpu_bus.c",
-    "src/vdp.c", "src/input.c", "src/psg.c", "src/state.c",
+    "src/vdp.c", "src/input.c", "src/psg.c", "src/state.c", "tools/colecoloco_probe.c",
 )
 EXPECTED_BENCHMARK_CHECKS = (
     "literal_ram", "literal_input", "literal_pixels", "frame_metadata",
@@ -231,6 +248,7 @@ def valid_benchmark_result() -> dict:
 def benchmark_output(payload: dict) -> str:
     return check.BENCHMARK_RESULT_PREFIX + json.dumps(payload, separators=(",", ":")) + "\n"
 EXPECTED_UNIT_TESTS = (
+    ("VersionControls", "test_version_sources_agree"),
     ("BuildSafetyControls", "test_existing_nonowned_build_tree_is_rejected_before_checker_writes"),
     ("BuildSafetyControls", "test_existing_nonowned_prefix_is_preserved_and_rejected"),
     ("BuildSafetyControls", "test_repository_root_and_planning_prefix_are_rejected_without_writes"),
@@ -242,6 +260,7 @@ EXPECTED_UNIT_TESTS = (
     ("FixtureOutputSafetyControls", "test_emitter_file_symlinks_are_rejected_without_writing_sentinels"),
     ("FixtureOutputSafetyControls", "test_generated_directory_symlinks_are_rejected_without_writing_sentinels"),
     ("FixtureOutputSafetyControls", "test_fixture_quarantine_restores_originals_after_failure"),
+    ("FixtureOutputSafetyControls", "test_drifted_checked_in_shim_is_rejected"),
     ("InstalledDataAdmissionControls", "test_malformed_installed_metadata_json_is_rejected"),
     ("InstalledDataAdmissionControls", "test_oversized_installed_metadata_and_notice_are_rejected"),
     ("InstalledDataAdmissionControls", "test_incremental_source_copy_allowlist_is_closed"),
@@ -279,6 +298,7 @@ EXPECTED_UNIT_TESTS = (
     ("InstalledConsumerOutputControls", "test_game_result_requires_exact_single_record"),
     ("ConsumerFaultTargetControls", "test_fault_controls_select_only_the_mutated_diagnostic_target"),
     ("DocsContractControls", "test_installed_docs_claims_are_current"),
+    ("CoreStackControls", "test_shipped_sources_have_small_stack_frames"),
     ("InstalledConsumerSelectionControls", "test_selected_target_builds_and_launches_only_it"),
     ("InstalledConsumerSelectionControls", "test_default_positive_builds_and_launches_all_six"),
     ("InstalledConsumerSelectionControls", "test_unknown_target_refuses_before_discovery_or_commands"),
@@ -293,6 +313,8 @@ EXPECTED_UNIT_TESTS = (
     ("InventoryFaultControls", "test_package_archive_control_inventory_is_closed"),
     ("InventoryFaultControls", "test_benchmark_correctness_is_required_by_inventory"),
     ("InventoryFaultControls", "test_benchmark_subcase_inventory_is_closed"),
+    ("HostConsumerControls", "test_host_control_requires_its_exact_refusal"),
+    ("HostConsumerControls", "test_host_pass_requires_every_proof_line"),
     ("BenchmarkResultControls", "test_valid_benchmark_result_matches_literal_contract"),
     ("BenchmarkResultControls", "test_benchmark_parser_accepts_only_closed_unavailable_rss_forms"),
     ("BenchmarkResultControls", "test_benchmark_parser_rejects_missing_duplicate_and_malformed_results"),
@@ -307,6 +329,16 @@ EXPECTED_UNIT_TESTS = (
     ("SanitizerControls", "test_instrumented_report_missing_psg_contract_is_rejected"),
     ("SanitizerControls", "test_instrumented_report_missing_replay_contract_is_rejected"),
     ("SanitizerControls", "test_instrumented_report_missing_or_skipped_boot_contract_is_rejected"),
+)
+
+
+EXPECTED_HOST_CONTROL_CASES = (
+    "diagnostic-route", "short-step", "long-step", "stale-frame", "swap-channels",
+    "short-audio-buffer", "lost-audio-block", "no-start", "raw-shift", "keep-opposites",
+    "wrap-unused-code", "read-reserved-bits", "compose-by-value", "skip-restore",
+    "skip-restore-quiet", "skip-new-session-restore", "skip-new-session-restore-quiet",
+    "blank-on-refusal", "stop-on-refusal", "latch-on-refusal", "mute-on-refusal",
+    "drop-input-on-refusal",
 )
 
 
@@ -395,7 +427,7 @@ class BuildSafetyControls(unittest.TestCase):
 class BuildIdentityControls(unittest.TestCase):
     def _configure_identity(self, build_dir: Path, configuration: str) -> dict:
         command = ["cmake", "-S", str(ROOT), "-B", str(build_dir),
-                   "-DBUILD_TESTING=OFF"]
+                   "-DBUILD_TESTING=OFF", "-DCOLECOLOCO_BUILD_DIAGNOSTICS=ON"]
         command.append(f"-DCMAKE_BUILD_TYPE={configuration}")
         result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
                                 timeout=60, check=False)
@@ -404,7 +436,7 @@ class BuildIdentityControls(unittest.TestCase):
         self.assertTrue(identity_path.is_file(), f"missing generated identity: {identity_path}")
         identity = json.loads(identity_path.read_text(encoding="utf-8"))
         self.assertEqual(identity["project"], "ColecoLoco")
-        self.assertEqual(identity["version"], "0.3.0")
+        self.assertEqual(identity["version"], "0.4.0")
         self.assertEqual(identity["configuration"], configuration)
         return identity
 
@@ -421,7 +453,8 @@ class BuildIdentityControls(unittest.TestCase):
                 multi_build = root / "multi-config"
                 result = subprocess.run(
                     ["cmake", "-S", str(ROOT), "-B", str(multi_build),
-                     "-G", "Ninja Multi-Config", "-DBUILD_TESTING=OFF"],
+                     "-G", "Ninja Multi-Config", "-DBUILD_TESTING=OFF",
+                     "-DCOLECOLOCO_BUILD_DIAGNOSTICS=ON"],
                     cwd=ROOT, capture_output=True, text=True, timeout=60, check=False)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 for configuration in ("Debug", "Release"):
@@ -432,7 +465,7 @@ class BuildIdentityControls(unittest.TestCase):
                                         f"missing generated identity: {identity_path}")
                         identity = json.loads(identity_path.read_text(encoding="utf-8"))
                         self.assertEqual(identity["project"], "ColecoLoco")
-                        self.assertEqual(identity["version"], "0.3.0")
+                        self.assertEqual(identity["version"], "0.4.0")
                         self.assertEqual(identity["configuration"], configuration)
 
 
@@ -476,6 +509,26 @@ class FixtureOutputSafetyControls(unittest.TestCase):
         for relative_output in ("generated", "generated/fixtures"):
             with self.subTest(path=relative_output):
                 self._assert_symlink_rejected(relative_output, directory=True)
+
+    def test_drifted_checked_in_shim_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="colecoloco-shim-drift-control-") as temp_name:
+            temp = Path(temp_name)
+            include = temp / "emitted/shim.inc"
+            check.run([sys.executable, str(ROOT / "fixtures/emit.py"),
+                       "--out-dir", str(temp / "emitted/fixtures"),
+                       "--include", str(include)], cwd=ROOT)
+            emitted = include.read_bytes()
+            check.require_checked_in_shim(emitted)
+            # Control: the same emitter output against a stale checked-in copy.
+            stale = bytearray((ROOT / "src/shim.inc").read_bytes())
+            stale[len(stale) // 2] ^= 1
+            (temp / "src").mkdir()
+            (temp / "src/shim.inc").write_bytes(bytes(stale))
+            with mock.patch.object(check, "ROOT", temp):
+                with self.assertRaisesRegex(
+                        check.CheckFailure,
+                        "checked-in src/shim.inc differs from fixtures/emit.py output"):
+                    check.require_checked_in_shim(emitted)
 
     def test_fixture_quarantine_restores_originals_after_failure(self) -> None:
         with tempfile.TemporaryDirectory(prefix="colecoloco-fixture-quarantine-control-") as temp_name:
@@ -534,6 +587,7 @@ class InventoryFaultControls(unittest.TestCase):
         self.assertEqual(inventory.get("package_archive_control_cases"),
                          list(EXPECTED_PACKAGE_ARCHIVE_CONTROL_CASES))
         self.assertEqual(inventory.get("benchmark_subcases"), list(EXPECTED_BENCHMARK_SUBCASES))
+        self.assertEqual(inventory.get("host_control_cases"), list(EXPECTED_HOST_CONTROL_CASES))
         check.validate_inventory_contract(inventory)
 
     def test_benchmark_correctness_is_required_by_inventory(self) -> None:
@@ -565,7 +619,8 @@ class InventoryFaultControls(unittest.TestCase):
                 "game_control_cases": list(EXPECTED_GAME_CONTROL_CASES),
                 "package_integrity_cases": list(EXPECTED_PACKAGE_INTEGRITY_CASES),
                 "package_archive_control_cases": list(EXPECTED_PACKAGE_ARCHIVE_CONTROL_CASES),
-                "benchmark_subcases": list(EXPECTED_BENCHMARK_SUBCASES)}
+                "benchmark_subcases": list(EXPECTED_BENCHMARK_SUBCASES),
+                "host_control_cases": list(EXPECTED_HOST_CONTROL_CASES)}
         for mutated in (
             {"required_ids": list(EXPECTED_IDS[:-1]), "required_ctest": list(EXPECTED_CTEST),
              "boot_result_groups": list(check.BOOT_RESULT_NAMES),
@@ -577,7 +632,8 @@ class InventoryFaultControls(unittest.TestCase):
              "game_control_cases": list(EXPECTED_GAME_CONTROL_CASES),
              "package_integrity_cases": list(EXPECTED_PACKAGE_INTEGRITY_CASES),
              "package_archive_control_cases": list(EXPECTED_PACKAGE_ARCHIVE_CONTROL_CASES),
-             "benchmark_subcases": list(EXPECTED_BENCHMARK_SUBCASES)},
+             "benchmark_subcases": list(EXPECTED_BENCHMARK_SUBCASES),
+             "host_control_cases": list(EXPECTED_HOST_CONTROL_CASES)},
             {"required_ids": list(EXPECTED_IDS) + [EXPECTED_IDS[0]],
              "required_ctest": list(EXPECTED_CTEST),
              "boot_result_groups": list(check.BOOT_RESULT_NAMES),
@@ -589,7 +645,8 @@ class InventoryFaultControls(unittest.TestCase):
              "game_control_cases": list(EXPECTED_GAME_CONTROL_CASES),
              "package_integrity_cases": list(EXPECTED_PACKAGE_INTEGRITY_CASES),
              "package_archive_control_cases": list(EXPECTED_PACKAGE_ARCHIVE_CONTROL_CASES),
-             "benchmark_subcases": list(EXPECTED_BENCHMARK_SUBCASES)},
+             "benchmark_subcases": list(EXPECTED_BENCHMARK_SUBCASES),
+             "host_control_cases": list(EXPECTED_HOST_CONTROL_CASES)},
             {"required_ids": list(EXPECTED_IDS) + ["control.unknown"],
              "required_ctest": list(EXPECTED_CTEST),
              "boot_result_groups": list(check.BOOT_RESULT_NAMES),
@@ -601,7 +658,8 @@ class InventoryFaultControls(unittest.TestCase):
              "game_control_cases": list(EXPECTED_GAME_CONTROL_CASES),
              "package_integrity_cases": list(EXPECTED_PACKAGE_INTEGRITY_CASES),
              "package_archive_control_cases": list(EXPECTED_PACKAGE_ARCHIVE_CONTROL_CASES),
-             "benchmark_subcases": list(EXPECTED_BENCHMARK_SUBCASES)},
+             "benchmark_subcases": list(EXPECTED_BENCHMARK_SUBCASES),
+             "host_control_cases": list(EXPECTED_HOST_CONTROL_CASES)},
         ):
             with self.subTest(ids=mutated["required_ids"][-2:]):
                 with self.assertRaises(check.CheckFailure):
@@ -953,7 +1011,7 @@ class PackageArchiveControls(unittest.TestCase):
             self.assertGreater(report["roundtrip"]["duration_seconds"], 0)
 
     def test_archive_roundtrip_validator_rejects_nested_tampering_and_bad_duration(self) -> None:
-        check._validate_archive_roundtrip(self._valid_archive_roundtrip(), "0.3.0")
+        check._validate_archive_roundtrip(self._valid_archive_roundtrip(), "0.4.0")
         mutations = (
             lambda proof: proof.update(extra="not admitted"),
             lambda proof: proof["boot_result"]["results"].update(header_boot="failed"),
@@ -972,13 +1030,13 @@ class PackageArchiveControls(unittest.TestCase):
                 proof = json.loads(json.dumps(self._valid_archive_roundtrip()))
                 mutate(proof)
                 with self.assertRaises(check.CheckFailure):
-                    check._validate_archive_roundtrip(proof, "0.3.0")
+                    check._validate_archive_roundtrip(proof, "0.4.0")
         for invalid_duration in (True, "1.25", 0, -1, float("nan"), float("inf")):
             with self.subTest(duration=invalid_duration):
                 proof = self._valid_archive_roundtrip()
                 proof["duration_seconds"] = invalid_duration
                 with self.assertRaisesRegex(check.CheckFailure, "duration"):
-                    check._validate_archive_roundtrip(proof, "0.3.0")
+                    check._validate_archive_roundtrip(proof, "0.4.0")
 
     def test_extracted_archive_refusal_controls_restore_and_readmit_bytes(self) -> None:
         with tempfile.TemporaryDirectory(prefix="colecoloco-extracted-refusal-control-") as temp_name:
@@ -1100,10 +1158,10 @@ class PackageArchiveControls(unittest.TestCase):
                 report_path, qualification, target, expected_payload)
             self.assertIsNotNone(admission)
 
-            current_archive_name = check._expected_archive_name(target, digest, "0.3.0")
+            current_archive_name = check._expected_archive_name(target, digest, "0.4.0")
             (qualification / current_archive_name).write_bytes(archive)
             current_report = dict(report)
-            current_report["software_version"] = "0.3.0"
+            current_report["software_version"] = "0.4.0"
             current_report["archive"] = current_archive_name
             current_report["roundtrip"] = self._valid_archive_roundtrip()
             current_bytes = (json.dumps(current_report, sort_keys=True) + "\n").encode()
@@ -1120,7 +1178,7 @@ class PackageArchiveControls(unittest.TestCase):
                 json.loads(json.dumps(self._valid_archive_roundtrip())), "0.1.0")
         with self.assertRaisesRegex(check.CheckFailure, "not admitted"):
             check._validate_archive_roundtrip(
-                json.loads(json.dumps(self._valid_archive_roundtrip())), "0.4.0")
+                json.loads(json.dumps(self._valid_archive_roundtrip())), "0.5.0")
 
     def test_unsafe_archive_names_are_rejected_before_extraction_writes(self) -> None:
         expected = self._small_expected()
@@ -2383,6 +2441,13 @@ class SanitizerControls(unittest.TestCase):
             with self.assertRaisesRegex(check.CheckFailure, "src/psg.c"):
                 check.validate_sanitizer_instrumentation(build_dir, "address")
             entries[0]["command"] = f"cc -fsanitize=address -c {sources[0]}"
+            # A source built into two libraries: an instrumented later entry
+            # must not hide an uninstrumented earlier one.
+            (build_dir / "compile_commands.json").write_text(
+                json.dumps([{"file": str(sources[1]), "command": f"cc -c {sources[1]}"}] + entries),
+                encoding="utf-8")
+            with self.assertRaisesRegex(check.CheckFailure, "src/core.c"):
+                check.validate_sanitizer_instrumentation(build_dir, "address")
             (build_dir / "compile_commands.json").write_text(
                 json.dumps(entries), encoding="utf-8")
             replay_link = build_dir / "CMakeFiles/test_replay.dir/link.txt"
@@ -2564,9 +2629,138 @@ class SanitizerControls(unittest.TestCase):
                 check.validate_sanitizer_ctest_report(result, junit, "COLECO_ENABLE_ASAN")
 
 
+class HostConsumerControls(unittest.TestCase):
+    @staticmethod
+    def _result(code: int, stdout: str = "", stderr: str = ""):
+        return subprocess.CompletedProcess(["colecoloco_host"], code, stdout, stderr)
+
+    def test_host_control_requires_its_exact_refusal(self) -> None:
+        name, _, reason = check.HOST_CONTROLS[0]
+        stage = 2
+        reached = "".join(line + "\n" for line in check.HOST_PROOF_LINES[:stage])
+        exact = f"host consumer: {reason}\n"
+        check.require_host_control(name, stage, reason, self._result(1, reached, exact))
+        for result, message in (
+            (self._result(0, reached, exact), "control was not detected"),
+            (self._result(-11, reached, exact), "unrelated reason"),
+            (self._result(1, reached, "host consumer: load: could not open a fixture\n"),
+             "unrelated reason"),
+            (self._result(1, reached, exact + "extra\n"), "unrelated reason"),
+            (self._result(1, "", exact), "wrong stage"),
+            (self._result(1, reached + check.HOST_PROOF_LINES[stage] + "\n", exact),
+             "wrong stage"),
+        ):
+            with self.subTest(code=result.returncode, stderr=result.stderr):
+                with self.assertRaisesRegex(check.CheckFailure, message):
+                    check.require_host_control(name, stage, reason, result)
+
+    def test_host_pass_requires_every_proof_line(self) -> None:
+        proof = "".join(line + "\n" for line in check.HOST_PROOF_LINES)
+        check.require_host_pass(self._result(0, proof))
+        for result in (
+            self._result(0),
+            self._result(0, "".join(line + "\n" for line in check.HOST_PROOF_LINES[:-1])),
+            self._result(1, proof),
+            self._result(0, proof, "warning\n"),
+        ):
+            with self.subTest(code=result.returncode, stdout=result.stdout):
+                with self.assertRaisesRegex(check.CheckFailure, "host: proof failed"):
+                    check.require_host_pass(result)
+
+
 class DocsContractControls(unittest.TestCase):
     def test_installed_docs_claims_are_current(self) -> None:
         check.verify_docs_claims(ROOT / "docs")
+        # Controls: a superseded version phrase and a missing accuracy label.
+        stale = "still states the superseded 0.3.0 version"
+        controls = tuple(
+            (name, lambda text, added=added: text + "\n" + added + "\n", stale)
+            for name, added in (
+                ("supported-behavior.md", "ColecoLoco 0.3.0"),
+                ("verification.md", "Unversioned and exact 0.3.0 discovery succeeds"),
+                ("native-api.md", "Exact\n`0.3.0` is the only supported versioned request"),
+                ("native-api.md", "Core `0.3.0` is current"),
+            )) + (
+            ("native-api.md", lambda text: text.replace("not measured", "measured"),
+             "omits the required claim: not measured"),
+        )
+        for name, mutate, reason in controls:
+            with self.subTest(document=name, reason=reason), tempfile.TemporaryDirectory(
+                    prefix="colecoloco-docs-control-") as temp_name:
+                docs = Path(temp_name) / "docs"
+                shutil.copytree(ROOT / "docs", docs)
+                path = docs / name
+                original = path.read_text(encoding="utf-8")
+                path.write_text(mutate(original), encoding="utf-8")
+                self.assertNotEqual(path.read_text(encoding="utf-8"), original)
+                with self.assertRaisesRegex(check.CheckFailure,
+                                            re.escape(name) + " " + re.escape(reason)):
+                    check.verify_docs_claims(docs)
+
+
+class VersionControls(unittest.TestCase):
+    def test_version_sources_agree(self) -> None:
+        check.verify_version_sources(ROOT)
+        version = check.SOFTWARE_VERSION
+        minor = version.split(".")[1]
+        other = check.NEWER_VERSION
+        # One control per source: each alone must be rejected.
+        controls = (
+            ("include/colecoloco.h", f'CV_VERSION_STRING "{version}"',
+             f'CV_VERSION_STRING "{other}"'),
+            ("include/colecoloco.h", f"#define CV_VERSION_MINOR {minor}\n",
+             f"#define CV_VERSION_MINOR {int(minor) + 1}\n"),
+            ("CMakeLists.txt", f"project(ColecoLoco VERSION {version} ",
+             f"project(ColecoLoco VERSION {other} "),
+        )
+        for altered, old, new in controls:
+            with self.subTest(source=altered, altered=new), tempfile.TemporaryDirectory(
+                    prefix="colecoloco-version-control-") as temp_name:
+                root = Path(temp_name)
+                (root / "include").mkdir()
+                for name in ("CMakeLists.txt", "include/colecoloco.h"):
+                    shutil.copy(ROOT / name, root / name)
+                text = (root / altered).read_text(encoding="utf-8")
+                self.assertEqual(text.count(old), 1)
+                (root / altered).write_text(text.replace(old, new), encoding="utf-8")
+                with self.assertRaisesRegex(
+                        check.CheckFailure,
+                        "version: header, CMake project and checker disagree"):
+                    check.verify_version_sources(root)
+
+
+class CoreStackControls(unittest.TestCase):
+    def test_shipped_sources_have_small_stack_frames(self) -> None:
+        compiler = shlex.split(os.environ.get("CC", "")) or [shutil.which("cc")]
+        self.assertIsNotNone(compiler[0], "no C compiler: set CC or provide cc")
+        sources = sorted((ROOT / "src").glob("*.c"))
+        self.assertIn("state.c", [source.name for source in sources])
+        with tempfile.TemporaryDirectory(prefix="colecoloco-stack-frame-") as temp_name:
+            temp = Path(temp_name)
+
+            def compile_source(source: Path) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [*compiler, "-std=c11", "-O2", "-Wframe-larger-than=16384", "-Werror",
+                     f"-I{ROOT / 'include'}", f"-I{ROOT / 'src'}",
+                     f"-I{ROOT / 'third_party/chips'}",
+                     "-c", str(source), "-o", str(temp / f"{source.stem}.o")],
+                    capture_output=True, text=True, timeout=60, check=False)
+
+            for source in sources:
+                result = compile_source(source)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            # Control: a variable index keeps the large frame from being optimized away.
+            control = temp / "frame_control.c"
+            control.write_text(
+                "void cv_frame_control(unsigned int index);\n"
+                "void cv_frame_control(unsigned int index) {\n"
+                "    volatile unsigned char block[65536];\n"
+                "    block[index % 65536u] = 1;\n"
+                "    (void)block[(index + 1u) % 65536u];\n"
+                "}\n", encoding="utf-8")
+            result = compile_source(control)
+            self.assertNotEqual(result.returncode, 0, "frame control was not rejected")
+            self.assertIn("frame-larger-than", result.stdout + result.stderr)
 
 
 def main() -> int:

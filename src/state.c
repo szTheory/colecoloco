@@ -409,7 +409,21 @@ static bool cv_state_validate_cpu(const z80_t *cpu) {
     return true;
 }
 
+/* Both buffers hold color indices that reach published frames, whose public
+   contract is an index into the CV_PALETTE_ENTRY_COUNT palette. */
+static bool cv_state_colors_are_valid(const uint8_t *colors, size_t count) {
+    size_t index;
+    for (index = 0; index < count; ++index) {
+        if (colors[index] >= (uint8_t)CV_PALETTE_ENTRY_COUNT) return false;
+    }
+    return true;
+}
+
 static bool cv_state_validate_vdp(const cv_vdp_state *vdp) {
+    if (!cv_state_colors_are_valid(&vdp->frames[0][0], sizeof(vdp->frames)) ||
+        !cv_state_colors_are_valid(vdp->sprite_color, sizeof(vdp->sprite_color))) {
+        return false;
+    }
     if (vdp->draw_index > UINT8_C(1) || vdp->completed_index > UINT8_C(1)) return false;
     if (vdp->raster_line >= (uint16_t)CV_VDP_LINES_PER_FIELD) return false;
     if (vdp->raster_dot >= (uint16_t)CV_VDP_DOTS_PER_LINE) return false;
@@ -441,7 +455,7 @@ static bool cv_state_validate_psg(const cv_psg_state *psg) {
     if (psg->noise_output > UINT8_C(1)) return false;
     if (psg->divider_phase >= UINT8_C(16)) return false;
     if (psg->ready_busy_edges > UINT8_C(32)) return false;
-    if (psg->sample_phase >= UINT32_C(3579545)) return false;
+    if (psg->sample_phase >= (uint32_t)CV_NTSC_CPU_CLOCK_HZ) return false;
     if (psg->block_sample_count > (uint32_t)CV_AUDIO_MAX_SAMPLES_PER_ADVANCE) return false;
     for (index = (size_t)psg->block_sample_count;
          index < (size_t)CV_AUDIO_MAX_SAMPLES_PER_ADVANCE; ++index) {
@@ -514,7 +528,7 @@ static bool cv_state_buffer_aliases_machine(const cv_machine *machine,
 /* Validation and commit                                                     */
 /* ------------------------------------------------------------------------- */
 
-static cv_status cv_state_validate(const cv_machine *machine, const uint8_t *buffer,
+static cv_status cv_state_validate(cv_machine *machine, const uint8_t *buffer,
                                    size_t length) {
     const uint8_t *end;
     const uint8_t *cursor;
@@ -527,8 +541,8 @@ static cv_status cv_state_validate(const cv_machine *machine, const uint8_t *buf
     z80_t cpu;
     uint8_t ram[CV_RAM_SIZE_BYTES];
     cv_state_bus_fields bus;
-    cv_vdp_state vdp;
-    cv_psg_state psg;
+    cv_vdp_state *vdp = &machine->staging_vdp;
+    cv_psg_state *psg = &machine->staging_psg;
     cv_state_input_fields input;
 
     if (length < (size_t)CV_MACHINE_STATE_HEADER_SIZE) return CV_STATUS_STATE_INVALID;
@@ -618,12 +632,12 @@ static cv_status cv_state_validate(const cv_machine *machine, const uint8_t *buf
     if (!cv_state_decode_ram(&cursor, end, ram)) return CV_STATUS_STATE_INVALID;
     memset(&bus, 0, sizeof(bus));
     if (!cv_state_decode_bus(&cursor, end, &bus)) return CV_STATUS_STATE_INVALID;
-    memset(&vdp, 0, sizeof(vdp));
-    if (!cv_state_decode_vdp(&cursor, end, &vdp) || !cv_state_validate_vdp(&vdp)) {
+    memset(vdp, 0, sizeof(*vdp));
+    if (!cv_state_decode_vdp(&cursor, end, vdp) || !cv_state_validate_vdp(vdp)) {
         return CV_STATUS_STATE_INVALID;
     }
-    memset(&psg, 0, sizeof(psg));
-    if (!cv_state_decode_psg(&cursor, end, &psg) || !cv_state_validate_psg(&psg)) {
+    memset(psg, 0, sizeof(*psg));
+    if (!cv_state_decode_psg(&cursor, end, psg) || !cv_state_validate_psg(psg)) {
         return CV_STATUS_STATE_INVALID;
     }
     memset(&input, 0, sizeof(input));
@@ -641,10 +655,12 @@ static void cv_state_commit(cv_machine *machine, const uint8_t *buffer) {
     z80_t cpu;
     uint8_t ram[CV_RAM_SIZE_BYTES];
     cv_state_bus_fields bus;
-    cv_vdp_state vdp;
-    cv_psg_state psg;
+    cv_vdp_state *vdp = &machine->staging_vdp;
+    cv_psg_state *psg = &machine->staging_psg;
     cv_state_input_fields input;
+#if defined(COLECO_ENABLE_TEST_SEAMS)
     cv_vdp_work saved_work;
+#endif
     uint64_t guest_ticks = 0;
     size_t index;
 
@@ -657,10 +673,10 @@ static void cv_state_commit(cv_machine *machine, const uint8_t *buffer) {
     (void)cv_state_decode_ram(&cursor, end, ram);
     memset(&bus, 0, sizeof(bus));
     (void)cv_state_decode_bus(&cursor, end, &bus);
-    memset(&vdp, 0, sizeof(vdp));
-    (void)cv_state_decode_vdp(&cursor, end, &vdp);
-    memset(&psg, 0, sizeof(psg));
-    (void)cv_state_decode_psg(&cursor, end, &psg);
+    memset(vdp, 0, sizeof(*vdp));
+    (void)cv_state_decode_vdp(&cursor, end, vdp);
+    memset(psg, 0, sizeof(*psg));
+    (void)cv_state_decode_psg(&cursor, end, psg);
     memset(&input, 0, sizeof(input));
     (void)cv_state_decode_input(&cursor, end, &input);
 
@@ -674,14 +690,18 @@ static void cv_state_commit(cv_machine *machine, const uint8_t *buffer) {
     machine->read_serviced = bus.read_serviced;
     machine->read_latch = bus.read_latch;
     machine->bus_signature = bus.bus_signature;
+#if defined(COLECO_ENABLE_TEST_SEAMS)
     saved_work = machine->vdp.work;
-    machine->vdp = vdp;
+    machine->vdp = *vdp;
     machine->vdp.work = saved_work;
-    for (index = (size_t)psg.block_sample_count;
+#else
+    machine->vdp = *vdp;
+#endif
+    for (index = (size_t)psg->block_sample_count;
          index < (size_t)CV_AUDIO_MAX_SAMPLES_PER_ADVANCE; ++index) {
-        psg.audio_samples[index] = INT16_C(0);
+        psg->audio_samples[index] = INT16_C(0);
     }
-    machine->psg = psg;
+    machine->psg = *psg;
     machine->controller_ports[0] = input.controller_ports[0];
     machine->controller_ports[1] = input.controller_ports[1];
     machine->controller_keypad_selected = input.controller_keypad_selected;

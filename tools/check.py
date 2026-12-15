@@ -26,6 +26,10 @@ import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[1]
+SOFTWARE_VERSION = "0.4.0"
+# The request the installed package must refuse as newer: one patch ahead.
+NEWER_VERSION = "{}.{}.{}".format(*SOFTWARE_VERSION.split(".")[:2],
+                                  int(SOFTWARE_VERSION.split(".")[2]) + 1)
 EXPECTED_CPU_SHA256 = "6ca70ffd91b1bdbaf00f7a41e7092b326145fd1c95dcdd7bb01183370de734f3"
 CONSUMER_FILES = ("CMakeLists.txt", "main.c", "video.c", "input.c", "av.c", "boot.c", "game.c")
 BENCHMARK_CONSUMER_FILES = CONSUMER_FILES + ("benchmark.c",)
@@ -93,7 +97,7 @@ INCREMENTAL_SOURCE_FILES = (
     "CMakeLists.txt", "cmake/ColecoLocoConfig.cmake.in", "cmake/build-identity.json.in",
     "docs/gem-grid.md", "fixtures/emit.py", "tests/consumer/av.c", "tests/consumer/boot.c",
     "tests/consumer/game.c", "src/core.c", "src/cpu_bus.c",
-    "src/vdp.c", "src/input.c", "src/psg.c", "src/state.c",
+    "src/vdp.c", "src/input.c", "src/psg.c", "src/state.c", "tools/colecoloco_probe.c",
 )
 CONSUMER_SUCCESS = (
     "installed consumer: passed synthetic reset, literal RAM oracle, exact budget and HALT continuation"
@@ -415,6 +419,54 @@ REQUIRED_EVIDENCE_IDS = (
     "control.cartridge_wrong_extent",
     "control.cartridge_wrong_size",
     "boot.bios_model",
+    "embed.subproject",
+    "control.embed_unguarded",
+    "library.uninstrumented",
+    "control.test_seam_detected",
+    "library.c_only",
+    "control.library_python",
+    "library.names",
+    "control.symbol_collision",
+    "package.licenses",
+    "control.license_missing",
+    "rights.consistent",
+    "control.rights_phrase",
+    "host.installed",
+    "host.relocated",
+    "control.host_consumer",
+)
+HOST_PROOF_LINES = (
+    "HOST_PROOF step-video-audio:passed",
+    "HOST_PROOF packed-input:passed",
+    "HOST_PROOF keypad-or-hazard:observed",
+    "HOST_PROOF save-restore:passed",
+    "HOST_PROOF refused-mode:passed",
+)
+# Each control changes one thing the host does. It names how many proof lines the
+# host prints before it fails and the reason, which is its whole diagnostic.
+HOST_CONTROLS = (
+    ("diagnostic-route", 0, "boot: firmware and cartridge did not both run"),
+    ("short-step", 0, "step: no video frame was ready"),
+    ("long-step", 0, "audio: block does not end at the field boundary"),
+    ("stale-frame", 0, "step: frame is not this step's field"),
+    ("swap-channels", 0, "video: RGB probe mismatch"),
+    ("short-audio-buffer", 0, "audio: block refused at field 32 (status 16)"),
+    ("lost-audio-block", 0, "audio: block does not follow the previous one"),
+    ("no-start", 0, "audio: PCM does not match the period-52 tone"),
+    ("raw-shift", 1, "input: guest bytes mismatch"),
+    ("keep-opposites", 1, "input: core refused controller state"),
+    ("wrap-unused-code", 1, "input: an unused keypad code reached the guest"),
+    ("read-reserved-bits", 1, "input: a reserved bit reached the guest"),
+    ("compose-by-value", 2, "hazard: OR-ed keypad codes did not read as key 5"),
+    ("skip-restore", 3, "restore: replayed video differs"),
+    ("skip-restore-quiet", 3, "restore: replayed audio differs"),
+    ("skip-new-session-restore", 3, "restore: new session video differs"),
+    ("skip-new-session-restore-quiet", 3, "restore: new session audio differs"),
+    ("blank-on-refusal", 4, "refused: presented frame is not the last good frame"),
+    ("stop-on-refusal", 4, "refused: session did not continue"),
+    ("latch-on-refusal", 4, "refused: returned frame was not presented"),
+    ("mute-on-refusal", 4, "refused: audio did not continue"),
+    ("drop-input-on-refusal", 4, "refused: input did not continue"),
 )
 REQUIRED_CTEST_NAMES = (
     "installed.tracer",
@@ -432,7 +484,44 @@ REQUIRED_CTEST_NAMES = (
     "vdp.work_naive",
     "cartridge.contract",
     "bios.contract",
+    "bios.small_stack",
+    "probe.contract",
 )
+# Installed below the data directory; each path mirrors its place in the source tree
+# relative to the notices file, so the relative links resolve.
+LICENSE_DIR = "licenses/colecoloco"
+LICENSE_FILES = {
+    "LICENSE": "LICENSE",
+    "NOTICE": "NOTICE",
+    "THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md",
+    "third_party/NOTICE.z80": "third_party/NOTICE.z80",
+}
+LICENSE_REASON = "license: installed notices incomplete"
+# Wording from before the Apache-2.0 decision. It must not reach a host again.
+RIGHTS_PATHS = (
+    "README.md", "NOTICE", "THIRD-PARTY-NOTICES.md", "docs", "fixtures", "include", "src",
+    "cmake", "tools/colecoloco_probe.c", "tests/consumer", "tests/host_consumer",
+)
+STALE_RIGHTS_PHRASES = (
+    "local-use only", "local-use status", "local use only", "local-use work",
+    "local-use rights", "local-use images", "local-use guests", "local qualification only",
+    "marked for local use", "no project distribution license",
+    "has not selected a project distribution license", "no license to redistribute",
+    "no license for distributing",
+)
+EMBED_SOURCE_DIRS = ("cmake", "include", "src", "third_party", "fixtures", "tests", "tools", "docs")
+EMBED_OPTIONAL_FILES = ("LICENSE", "NOTICE", "THIRD-PARTY-NOTICES.md")
+EMBED_LIBRARY_DIRS = ("cmake", "include", "src", "third_party")
+EMBED_NO_PYTHON = "-DCMAKE_DISABLE_FIND_PACKAGE_Python3=ON"
+EMBED_DIAGNOSTICS_LINE = "set(COLECOLOCO_DIAGNOSTICS OFF)"
+EMBED_PYTHON_REASON = "find_package for module Python3 called with REQUIRED"
+EMBED_NOTICE_LINE = '"${CMAKE_CURRENT_SOURCE_DIR}/NOTICE"'
+EMBED_GUARD_LINE = "set(COLECOLOCO_TOP_LEVEL ${PROJECT_IS_TOP_LEVEL})"
+EMBED_INVENTORY_REASON = "embed: parent test inventory is not parent-only"
+TEST_SEAM_SYMBOLS = ("cv_test_seams_marker", "cv_vdp_work_total")
+LIBRARY_FILE_NAME = "colecoloco.lib" if os.name == "nt" else "libcolecoloco.a"
+TESTING_LIBRARY_FILE_NAME = ("colecoloco_testing.lib" if os.name == "nt"
+                             else "libcolecoloco_testing.a")
 SANITIZER_IDS = ("sanitizer.asan", "sanitizer.ubsan")
 SANITIZER_CTEST_NAMES = (
     "api.contract", "boot.contract", "game.contract", "bus.contract", "vdp.contract", "input.contract",
@@ -500,6 +589,8 @@ def validate_inventory_contract(inventory: dict) -> None:
         raise CheckFailure("package archive controls do not match the closed six-case contract")
     if inventory.get("benchmark_subcases") != list(BENCHMARK_CHECK_NAMES):
         raise CheckFailure("benchmark subcases do not match the closed ten-case contract")
+    if inventory.get("host_control_cases") != [name for name, _, _ in HOST_CONTROLS]:
+        raise CheckFailure("host controls do not match the current exact inventory")
 
 
 def validate_ctest_names(actual: list[str], required: list[str] | tuple[str, ...]) -> None:
@@ -801,6 +892,14 @@ def verify_cpu_source() -> str:
     return source_hash
 
 
+def require_checked_in_shim(generated_include: bytes) -> None:
+    """The library compiles the checked-in shim, so it must be the emitter's output."""
+    if (ROOT / "src/shim.inc").read_bytes() != generated_include:
+        raise CheckFailure(
+            "checked-in src/shim.inc differs from fixtures/emit.py output; regenerate with: "
+            "python3 fixtures/emit.py --out-dir <scratch-dir> --include src/shim.inc")
+
+
 def generate_and_verify_fixtures(build_dir: Path) -> dict:
     expected = load_json(ROOT / "fixtures/manifest.json")
     artifact_names = expected.get("generated")
@@ -818,6 +917,7 @@ def generate_and_verify_fixtures(build_dir: Path) -> dict:
     generated_dir.mkdir(parents=True, exist_ok=True)
     run([sys.executable, str(ROOT / "fixtures/emit.py"), "--out-dir", str(generated_dir),
          "--include", str(include_path)], cwd=ROOT)
+    require_checked_in_shim(include_path.read_bytes())
 
     generated = load_json(generated_dir / "manifest.generated.json")
     emitter = ROOT / "fixtures/emit.py"
@@ -1087,16 +1187,35 @@ DOC_FIXTURE_HASH_ROW_RE = re.compile(
     r"^\|\s*`([^`]+)`\s*\|\s*([^|]+?)\s*\|\s*`([0-9a-f]{64})`\s*\|\s*$")
 
 
+def verify_version_sources(root: Path) -> None:
+    """Require the public header, the CMake project and this checker to agree on one version."""
+    header = _bounded_bytes(root / "include/colecoloco.h", "public header").decode("utf-8")
+    cmake = _bounded_bytes(root / "CMakeLists.txt", "CMakeLists.txt").decode("utf-8")
+    parts = [re.search(rf"^#define CV_VERSION_{name} ([0-9]+)$", header, re.MULTILINE)
+             for name in ("MAJOR", "MINOR", "PATCH")]
+    string = re.search(r'^#define CV_VERSION_STRING "([^"]*)"$', header, re.MULTILINE)
+    project = re.search(r"^project\(ColecoLoco VERSION ([^ )]+) LANGUAGES C\)$",
+                        cmake, re.MULTILINE)
+    if (not all(parts) or string is None or project is None or
+            {".".join(part.group(1) for part in parts), string.group(1),
+             project.group(1)} != {SOFTWARE_VERSION}):
+        raise CheckFailure("version: header, CMake project and checker disagree")
+
+
 def verify_docs_claims(docs_dir: Path) -> None:
     """Reject stale or missing installed documentation claims and drifted fixture hashes."""
     docs = {}
     for name in ("supported-behavior.md", "native-api.md", "verification.md"):
         docs[name] = _bounded_bytes(docs_dir / name, f"docs/{name}").decode("utf-8")
     for name, text in docs.items():
-        if "0.3.0" not in text:
-            raise CheckFailure(f"installed {name} does not state the 0.3.0 version")
-        for superseded in ("0.1.0", "0.2.0"):
-            if superseded in text:
+        if SOFTWARE_VERSION not in text:
+            raise CheckFailure(f"installed {name} does not state the {SOFTWARE_VERSION} version")
+        # Only these sentences may still name 0.3.0; every other mention is stale.
+        remainder = " ".join(text.split())
+        for historical in ("state saved by version 0.3.0", "pinned to exact 0.3.0"):
+            remainder = remainder.replace(historical, "")
+        for superseded in ("0.1.0", "0.2.0", "0.3.0"):
+            if superseded in remainder:
                 raise CheckFailure(
                     f"installed {name} still states the superseded {superseded} version")
     supported = docs["supported-behavior.md"]
@@ -1104,7 +1223,7 @@ def verify_docs_claims(docs_dir: Path) -> None:
                    "CV_CAP_VIDEO_SPRITES", "CV_CAP_VIDEO_COLLISION_STATUS",
                    "CV_CAP_VIDEO_GRAPHICS_II", "CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE",
                    "cartridge_size_bytes", "$FF", "synthetic", "retail",
-                   "81 normal records", "fifteen CTest cases",
+                   "96 normal records", "seventeen CTest cases",
                    "twelve-contract ASan/UBSan runs"):
         if needle not in supported:
             raise CheckFailure(
@@ -1114,19 +1233,35 @@ def verify_docs_claims(docs_dir: Path) -> None:
                       "physical controls, sprites, other VDP modes",
                       "exactly 80 records", "80 IDs", "those 80",
                       "fourteen-test", "these fourteen tests", "Fourteen CTest",
+                      "fifteen-test", "fifteen CTest cases", "Fifteen CTest",
                       "eleven native contracts", "80 normal records",
-                      "fourteen CTest cases", "eleven-contract"):
+                      "fourteen CTest cases", "eleven-contract",
+                      "sixteen-test", "sixteen CTest cases", "Sixteen CTest",
+                      "81 normal records", "exactly 81 records", "81 IDs",
+                      "93 normal records", "exactly 93 records", "93 IDs"):
             if stale in text:
                 raise CheckFailure(
                     f"installed {name} retains a stale claim: {stale}")
     native = docs["native-api.md"]
     for needle in ("CV_CAP_VIDEO_SPRITES", "CV_CAP_VIDEO_COLLISION_STATUS",
                    "CV_CAP_VIDEO_GRAPHICS_II", "CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE",
-                   "cartridge_size_bytes"):
+                   "cartridge_size_bytes", "cv_get_palette_rgb888", "nominal",
+                   "not measured", "CV_NTSC_FIELD_TICKS"):
         if needle not in native:
             raise CheckFailure(f"installed native-api.md omits the required claim: {needle}")
+    combined_docs = "\n".join(docs.values())
+    for needle in ("cv_machine_get_state_size", "cv_machine_save_state",
+                   "cv_machine_load_state", "cv_machine_get_memory_span",
+                   "CV_CAP_SAVE_STATE", "CV_CAP_RAM_WRITE",
+                   "CV_STATUS_STATE_MISMATCH", "CV_STATUS_STATE_INVALID",
+                   "handler = 1"):
+        if needle not in combined_docs:
+            raise CheckFailure(
+                f"installed documentation omits the required state/memory claim: {needle}")
+    if "decimal" not in combined_docs.lower():
+        raise CheckFailure("installed documentation omits the decimal .cht field convention")
     verification = docs["verification.md"]
-    for needle in ("exactly 81 records", "fifteen-test", "twelve native contracts",
+    for needle in ("exactly 96 records", "seventeen-test", "twelve native contracts",
                    "boot.bios_model", "bios.contract", "cartridge.contract",
                    "vdp.graphics_ii", "vdp.sprites", "vdp.fifth_sprite_status", "vdp.collision",
                    "cartridge.admission", "cartridge.extent", "cartridge.refusal",
@@ -1291,7 +1426,7 @@ def verify_installed_diagnostic(data_dir: Path, prefix: Path, build_dir: Path,
         r'^set\(CMAKE_SYSTEM_PROCESSOR "([^"]+)"\)$', system_text, re.MULTILINE)
     if configured_os is None or configured_arch is None:
         raise CheckFailure("configured target-system identity file is incomplete")
-    if (identity.get("project") != "ColecoLoco" or identity.get("version") != "0.3.0" or
+    if (identity.get("project") != "ColecoLoco" or identity.get("version") != SOFTWARE_VERSION or
             identity.get("configuration") != "Release" or
             identity.get("configuration") != cache.get("CMAKE_BUILD_TYPE") or
             identity.get("compiler_id") != configured_id.group(1) or
@@ -1383,6 +1518,23 @@ def installed_package_integrity_controls(prefix: Path, data_dir: Path, work: Pat
     return results
 
 
+def omit_fixture_dependency(cmake_text: str, relative: str) -> str:
+    """Remove one source file from the fixture custom command's DEPENDS list."""
+    segments = list(re.finditer(r"^[ \t]*DEPENDS[ \t]*\n(.*?)^[ \t]*VERBATIM\b",
+                                cmake_text, re.MULTILINE | re.DOTALL))
+    if len(segments) != 1:
+        raise CheckFailure("incremental negative control could not isolate the fixture DEPENDS list")
+    segment = segments[0]
+    lines = segment.group(1).splitlines(keepends=True)
+    dependency = f'"${{CMAKE_CURRENT_SOURCE_DIR}}/{relative}"'
+    matches = [index for index, line in enumerate(lines) if line.strip() == dependency]
+    if len(matches) != 1:
+        raise CheckFailure(
+            f"incremental negative control could not remove the dependency line for {relative}")
+    del lines[matches[0]]
+    return cmake_text[:segment.start(1)] + "".join(lines) + cmake_text[segment.end(1):]
+
+
 def copied_source_incremental_probe(build_dir: Path, work: Path) -> dict:
     """Prove the copied AV source is a real input to the fixture-generation target."""
     work = guard_build_output(build_dir, work, "incremental source probe")
@@ -1404,17 +1556,16 @@ def copied_source_incremental_probe(build_dir: Path, work: Path) -> dict:
         if omit_av_dependency:
             cmake_file = source / "CMakeLists.txt"
             text = cmake_file.read_text(encoding="utf-8")
-            dependency = '        "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer/av.c"\n'
-            if text.count(dependency) != 1:
-                raise CheckFailure("incremental negative control could not remove the AV dependency line")
-            cmake_file.write_text(text.replace(dependency, "", 1), encoding="utf-8")
+            cmake_file.write_text(omit_fixture_dependency(text, "tests/consumer/av.c"),
+                                  encoding="utf-8")
         return source, source / "tests/consumer/av.c"
 
     def configure_and_generate(name: str, *, omit_av_dependency: bool = False) -> tuple[Path, Path]:
         source, av_source = make_source(name, omit_av_dependency=omit_av_dependency)
         output = guard_build_output(build_dir, work / f"{name}-build", "incremental fixture build")
         run(["cmake", "-S", str(source), "-B", str(output),
-             "-DBUILD_TESTING=OFF", "-DCMAKE_BUILD_TYPE=Release"], cwd=work, timeout=60)
+             "-DBUILD_TESTING=OFF", "-DCOLECOLOCO_BUILD_DIAGNOSTICS=ON",
+             "-DCMAKE_BUILD_TYPE=Release"], cwd=work, timeout=60)
         run(["cmake", "--build", str(output), "--target", "colecoloco_fixtures"],
             cwd=work, timeout=60)
         return output, av_source
@@ -1492,14 +1643,416 @@ def copied_source_incremental_probe(build_dir: Path, work: Path) -> dict:
     }
 
 
+def _copy_embedding_source(destination: Path,
+                           directories: tuple[str, ...] = EMBED_SOURCE_DIRS) -> Path:
+    """Copy the source a parent project would consume to a scratch directory."""
+    destination.mkdir(parents=True)
+    ignore = shutil.ignore_patterns("__pycache__", ".DS_Store")
+    for name in directories:
+        shutil.copytree(ROOT / name, destination / name, ignore=ignore)
+    shutil.copyfile(ROOT / "CMakeLists.txt", destination / "CMakeLists.txt")
+    for name in EMBED_OPTIONAL_FILES:
+        if (ROOT / name).is_file():
+            shutil.copyfile(ROOT / name, destination / name)
+    return destination
+
+
+def _tree_digests(root: Path) -> dict[str, str]:
+    return {path.relative_to(root).as_posix(): sha256(path.read_bytes())
+            for path in sorted(root.rglob("*")) if path.is_file()}
+
+
+def _configure_embedding_parent(source: Path, build: Path, *options: str) -> None:
+    run(["cmake", "-S", str(source / "tests/embed"), "-B", str(build),
+         f"-DCOLECOLOCO_SOURCE_DIR={source}", "-DCMAKE_BUILD_TYPE=Release", *options],
+        cwd=build.parent, timeout=60)
+
+
+def _embedding_parent_tests(build: Path) -> list[str]:
+    listing = run(["ctest", "--test-dir", str(build), "--show-only=json-v1"], cwd=build)
+    try:
+        return [entry["name"] for entry in json.loads(listing.stdout)["tests"]]
+    except (json.JSONDecodeError, KeyError, TypeError) as error:
+        raise CheckFailure(f"embed: parent CTest inventory is unusable: {error}") from error
+
+
+def _require_parent_only_tests(names: list[str]) -> None:
+    if names != ["parent.smoke"]:
+        raise CheckFailure(f"{EMBED_INVENTORY_REASON}: {', '.join(names) or '<none>'}")
+
+
+def _defined_symbols(build: Path, archive_root: Path, name: str) -> set[str]:
+    """Return the external symbols one built static library defines."""
+    archives = sorted(path for path in archive_root.rglob(name) if path.is_file())
+    if len(archives) != 1:
+        raise CheckFailure(f"library: expected exactly one {name}, found {len(archives)}")
+    nm = read_cmake_cache(build).get("CMAKE_NM")
+    if not nm:
+        raise CheckFailure("library: build cache does not identify nm")
+    listing = run([nm, "-g", str(archives[0])], cwd=build)
+    symbols = set()
+    for line in listing.stdout.splitlines():
+        fields = line.split()
+        if len(fields) != 3 or fields[1] == "U":
+            continue
+        symbol = fields[2]
+        if sys.platform == "darwin" and symbol.startswith("_"):
+            symbol = symbol[1:]
+        symbols.add(symbol)
+    return symbols
+
+
+def _require_uninstrumented(symbols: set[str]) -> None:
+    if "cv_machine_create" not in symbols:
+        raise CheckFailure("library: symbol listing does not contain cv_machine_create")
+    found = sorted(symbols.intersection(TEST_SEAM_SYMBOLS))
+    if found:
+        raise CheckFailure(
+            f"library: installed library contains test instrumentation: {', '.join(found)}")
+
+
+def _require_project_names(build: Path, prefix: Path) -> None:
+    """The installed library file and every symbol it defines must be project-specific."""
+    archives = sorted(path for path in prefix.rglob("*")
+                      if path.is_file() and path.suffix in (".a", ".lib"))
+    if len(archives) != 1:
+        raise CheckFailure(f"library: expected one installed library, found {len(archives)}")
+    violations = []
+    if archives[0].name != LIBRARY_FILE_NAME:
+        violations.append(
+            f"library: installed library file is {archives[0].name}, not {LIBRARY_FILE_NAME}")
+    foreign = sorted(symbol for symbol in _defined_symbols(build, prefix, archives[0].name)
+                     if not symbol.startswith("cv_"))
+    if foreign:
+        violations.append(
+            f"library: external symbols without the cv_ prefix: {', '.join(foreign)}")
+    if violations:
+        raise CheckFailure("\n".join(violations))
+
+
+def _require_installed_notices(prefix: Path) -> None:
+    """An install must carry the license and notices, byte for byte."""
+    installed = prefix / "share" / LICENSE_DIR
+    wrong = sorted(name for name, source in LICENSE_FILES.items()
+                   if not (installed / name).is_file()
+                   or (installed / name).read_bytes() != (ROOT / source).read_bytes())
+    if wrong:
+        raise CheckFailure(f"{LICENSE_REASON}: {', '.join(wrong)}")
+
+
+def _missing_license_control(work: Path) -> dict:
+    """Must fail: without NOTICE in the install rule the notices check refuses."""
+    source = _copy_embedding_source(work / "license-source", EMBED_LIBRARY_DIRS)
+    cmake_file = source / "CMakeLists.txt"
+    lines = cmake_file.read_text(encoding="utf-8").split("\n")
+    kept = [line for line in lines if line.strip() != EMBED_NOTICE_LINE]
+    if len(lines) - len(kept) != 1:
+        raise CheckFailure("license: control needs exactly one NOTICE install line")
+    cmake_file.write_text("\n".join(kept), encoding="utf-8")
+    build = work / "license-build"
+    prefix = work / "license-prefix"
+    run(["cmake", "-S", str(source), "-B", str(build), "-DBUILD_TESTING=OFF",
+         "-DCMAKE_BUILD_TYPE=Release", EMBED_NO_PYTHON], cwd=work, timeout=60)
+    run(["cmake", "--build", str(build)], cwd=work, timeout=120)
+    run(["cmake", "--install", str(build), "--prefix", str(prefix)], cwd=work, timeout=60)
+    try:
+        _require_installed_notices(prefix)
+    except CheckFailure as error:
+        if str(error) != f"{LICENSE_REASON}: NOTICE":
+            raise CheckFailure(f"license: control failed for an unrelated reason: {error}") from error
+    else:
+        raise CheckFailure("license: missing-notice control was not detected")
+    return {"id": "control.license_missing", "status": "passed"}
+
+
+def verify_rights_text(root: Path) -> None:
+    """Reject local-use and unselected-license wording in product files."""
+    hits = []
+    for entry in RIGHTS_PATHS:
+        top = root / entry
+        if not top.exists():
+            raise CheckFailure(f"rights: scanned path is missing: {entry}")
+        for path in sorted(top.rglob("*")) if top.is_dir() else (top,):
+            if not path.is_file() or "__pycache__" in path.parts:
+                continue
+            content = path.read_bytes()
+            if b"\0" in content:
+                continue
+            name = path.relative_to(root).as_posix()
+            try:
+                decoded = content.decode("utf-8")
+            except UnicodeDecodeError:
+                hits.append(f"rights: scanned text is not UTF-8: {name}")
+                continue
+            text = " ".join(decoded.lower().split())
+            hits.extend(f"rights: stale term in {name}: {phrase}"
+                        for phrase in STALE_RIGHTS_PHRASES if phrase in text)
+    if hits:
+        raise CheckFailure("\n".join(hits))
+
+
+def _rights_phrase_control(work: Path) -> dict:
+    """Must fail: a phrase wrapped across two lines, and a file that cannot be read."""
+    scratch = work / "rights-source"
+    for entry in RIGHTS_PATHS:
+        source, destination = ROOT / entry, scratch / entry
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if source.is_dir():
+            shutil.copytree(source, destination, ignore=shutil.ignore_patterns("__pycache__"))
+        else:
+            shutil.copyfile(source, destination)
+    for name, addition, reason in (
+        ("README.md", b"\nThese files are Local-use\nonly.\n",
+         "rights: stale term in README.md: local-use only"),
+        # A Latin-1 copyright sign must not drop the file from the scan.
+        ("NOTICE", b"\n\xa9 local-use only\n", "rights: scanned text is not UTF-8: NOTICE"),
+    ):
+        target = scratch / name
+        original = target.read_bytes()
+        target.write_bytes(original + addition)
+        try:
+            verify_rights_text(scratch)
+        except CheckFailure as error:
+            if str(error) != reason:
+                raise CheckFailure(
+                    f"rights: control failed for an unrelated reason: {error}") from error
+        else:
+            raise CheckFailure(f"rights: control was not detected: {reason}")
+        target.write_bytes(original)
+    return {"id": "control.rights_phrase", "status": "passed"}
+
+
+def _symbol_collision_control(work: Path) -> dict:
+    """Must fail: without the renaming header the second Z80 object collides."""
+    source = _copy_embedding_source(work / "collision-source")
+    header = source / "src/cv_z80.h"
+    lines = header.read_text(encoding="utf-8").split("\n")
+    kept = [line for line in lines if not line.startswith("#define z80_")]
+    if len(lines) - len(kept) != 5:
+        raise CheckFailure("library: control needs exactly five Z80 renaming macros")
+    header.write_text("\n".join(kept), encoding="utf-8")
+    build = work / "collision-build"
+    _configure_embedding_parent(source, build, EMBED_NO_PYTHON)
+    linked = capture_process(["cmake", "--build", str(build)], cwd=work, timeout=180)
+    output = linked.stdout + linked.stderr
+    if linked.returncode == 0:
+        raise CheckFailure("library: symbol collision control was not detected")
+    if "z80_" not in output or not ("duplicate symbol" in output or
+                                    "multiple definition" in output):
+        raise CheckFailure(f"library: control failed for an unrelated reason: {output}")
+    return {"id": "control.symbol_collision", "status": "passed"}
+
+
+def _library_only_checks(work: Path, consumer_source: Path) -> list[dict]:
+    """Prove a fixture-free copy builds, installs and is consumed without Python."""
+    source = _copy_embedding_source(work / "c-only-source", EMBED_LIBRARY_DIRS)
+    build = work / "c-only-build"
+    prefix = work / "c-only-prefix"
+    run(["cmake", "-S", str(source), "-B", str(build), "-DBUILD_TESTING=OFF",
+         "-DCMAKE_BUILD_TYPE=Release", EMBED_NO_PYTHON], cwd=work, timeout=60)
+    run(["cmake", "--build", str(build)], cwd=work, timeout=120)
+    run(["cmake", "--install", str(build), "--prefix", str(prefix)], cwd=work, timeout=60)
+    if (build / "generated/fixtures").exists():
+        raise CheckFailure("library: library-only build generated fixtures")
+    _require_project_names(build, prefix)
+    _require_installed_notices(prefix)
+    consumer = work / "c-only-consumer"
+    run(["cmake", "-S", str(consumer_source), "-B", str(consumer), "-DCMAKE_BUILD_TYPE=Release",
+         f"-DCMAKE_PREFIX_PATH={prefix}",
+         f"-DCOLECOLOCO_CHIPS_DIR={source / 'third_party/chips'}", EMBED_NO_PYTHON],
+        cwd=work, timeout=60)
+    run(["cmake", "--build", str(consumer)], cwd=work, timeout=120)
+    run(["ctest", "--test-dir", str(consumer), "--output-on-failure", "--no-tests=error"],
+        cwd=consumer, timeout=60)
+
+    # Must-fail control: with diagnostics forced on, the same configure needs Python.
+    forced = _copy_embedding_source(work / "python-source", EMBED_LIBRARY_DIRS)
+    cmake_file = forced / "CMakeLists.txt"
+    lines = cmake_file.read_text(encoding="utf-8").split("\n")
+    if lines.count(EMBED_DIAGNOSTICS_LINE) != 1:
+        raise CheckFailure("library: control needs exactly one diagnostics default assignment")
+    lines[lines.index(EMBED_DIAGNOSTICS_LINE)] = "set(COLECOLOCO_DIAGNOSTICS ON)"
+    cmake_file.write_text("\n".join(lines), encoding="utf-8")
+    refused = capture_process(
+        ["cmake", "-S", str(forced), "-B", str(work / "python-build"), "-DBUILD_TESTING=OFF",
+         "-DCMAKE_BUILD_TYPE=Release", EMBED_NO_PYTHON], cwd=work, timeout=60)
+    # CMake wraps long messages, so compare with whitespace collapsed.
+    output = " ".join((refused.stdout + refused.stderr).split())
+    if refused.returncode == 0:
+        raise CheckFailure("library: forced-diagnostics control was not detected")
+    if EMBED_PYTHON_REASON not in output:
+        raise CheckFailure(f"library: control failed for an unrelated reason: {output}")
+
+    return [{"id": "library.c_only", "status": "passed"},
+            {"id": "control.library_python", "status": "passed"},
+            {"id": "library.names", "status": "passed"}]
+
+
+def embedding_checks(work: Path) -> list[dict]:
+    """Prove a parent project that adds this source gets only the library."""
+    work = work.resolve()
+    if work == ROOT or ROOT in work.parents:
+        raise CheckFailure("embed: scratch directory must be outside the repository")
+
+    source = _copy_embedding_source(work / "source")
+    before = _tree_digests(source)
+    build = work / "parent-build"
+    prefix = work / "parent-prefix"
+    _configure_embedding_parent(source, build, EMBED_NO_PYTHON)
+    run(["cmake", "--build", str(build)], cwd=work, timeout=180)
+    names = _embedding_parent_tests(build)
+    tested = capture_process(["ctest", "--test-dir", str(build), "--output-on-failure"],
+                             cwd=build, timeout=300)
+    run(["cmake", "--install", str(build), "--prefix", str(prefix)], cwd=work, timeout=60)
+
+    violations = []
+    try:
+        _require_parent_only_tests(names)
+    except CheckFailure as error:
+        violations.append(str(error))
+    if tested.returncode != 0:
+        failed = [line.strip() for line in tested.stdout.splitlines() if " - " in line]
+        violations.append(f"embed: parent tests failed: {'; '.join(failed)}")
+    prefixes = (build / "prefix.txt").read_text(encoding="utf-8").splitlines()
+    if len(prefixes) != 2 or prefixes[0] != prefixes[1]:
+        violations.append(f"embed: parent install prefix changed: {' -> '.join(prefixes)}")
+    installed = sorted(path.relative_to(prefix).as_posix()
+                       for path in prefix.rglob("*") if not path.is_dir())
+    if installed != ["bin/parent_app"]:
+        violations.append(f"embed: unexpected installed files: {', '.join(installed)}")
+    after = _tree_digests(source)
+    if after != before:
+        changed = sorted(name for name in before.keys() | after.keys()
+                         if before.get(name) != after.get(name))
+        violations.append(f"embed: source tree changed: {', '.join(changed)}")
+    if violations:
+        raise CheckFailure("\n".join(violations))
+
+    # Must-fail control: the same inventory assertion, with the guard forced open.
+    unguarded = _copy_embedding_source(work / "unguarded-source")
+    cmake_file = unguarded / "CMakeLists.txt"
+    lines = cmake_file.read_text(encoding="utf-8").split("\n")
+    if lines.count(EMBED_GUARD_LINE) != 1:
+        raise CheckFailure("embed: control needs exactly one top-level guard assignment")
+    lines[lines.index(EMBED_GUARD_LINE)] = "set(COLECOLOCO_TOP_LEVEL ON)"
+    cmake_file.write_text("\n".join(lines), encoding="utf-8")
+    control_build = work / "unguarded-build"
+    _configure_embedding_parent(unguarded, control_build)
+    control_names = _embedding_parent_tests(control_build)
+    try:
+        _require_parent_only_tests(control_names)
+    except CheckFailure as error:
+        if not str(error).startswith(EMBED_INVENTORY_REASON):
+            raise CheckFailure(f"embed: control failed for an unrelated reason: {error}") from error
+    else:
+        raise CheckFailure("embed: unguarded control was not detected")
+
+    # The library an installing consumer or an embedding parent links has no seams.
+    library_build = work / "library-build"
+    library_prefix = work / "library-prefix"
+    run(["cmake", "-S", str(source), "-B", str(library_build),
+         "-DBUILD_TESTING=ON", "-DCMAKE_BUILD_TYPE=Release"], cwd=work, timeout=60)
+    run(["cmake", "--build", str(library_build), "--target", "colecoloco_core", "colecoloco_fixtures"],
+        cwd=work, timeout=120)
+    run(["cmake", "--install", str(library_build), "--prefix", str(library_prefix)],
+        cwd=work, timeout=60)
+    _require_uninstrumented(_defined_symbols(library_build, library_prefix, LIBRARY_FILE_NAME))
+    _require_uninstrumented(_defined_symbols(build, build, LIBRARY_FILE_NAME))
+
+    # Positive control: the same lookup finds both symbols in the test library.
+    run(["cmake", "--build", str(library_build), "--target", "colecoloco_core_testing"],
+        cwd=work, timeout=120)
+    testing = _defined_symbols(library_build, library_build, TESTING_LIBRARY_FILE_NAME)
+    if not testing.issuperset(TEST_SEAM_SYMBOLS):
+        raise CheckFailure("library: test library lacks the seam symbols the absence check looks for")
+
+    library_records = _library_only_checks(work, source / "tests/embed")
+    library_records.append(_symbol_collision_control(work))
+    library_records.append({"id": "package.licenses", "status": "passed"})
+    library_records.append(_missing_license_control(work))
+    verify_rights_text(ROOT)
+    library_records.append({"id": "rights.consistent", "status": "passed"})
+    library_records.append(_rights_phrase_control(work))
+
+    return [{"id": "embed.subproject", "status": "passed"},
+            {"id": "control.embed_unguarded", "status": "passed"},
+            {"id": "library.uninstrumented", "status": "passed"},
+            {"id": "control.test_seam_detected", "status": "passed"},
+            *library_records]
+
+
+def require_host_pass(result: subprocess.CompletedProcess[str]) -> None:
+    if (result.returncode != 0 or result.stdout.splitlines() != list(HOST_PROOF_LINES)
+            or result.stderr):
+        raise CheckFailure(f"host: proof failed (exit {result.returncode}): "
+                           f"{(result.stdout + result.stderr).strip()}")
+
+
+def require_host_control(name: str, stage: int, reason: str,
+                         result: subprocess.CompletedProcess[str]) -> None:
+    """A control passes only when the host refuses at its own stage for its own reason."""
+    if result.returncode == 0:
+        raise CheckFailure(f"host: control was not detected: {name}")
+    if result.returncode != 1 or result.stderr != f"host consumer: {reason}\n":
+        raise CheckFailure(f"host: control failed for an unrelated reason: {name} "
+                           f"(exit {result.returncode}): {result.stderr.strip()}")
+    if result.stdout.splitlines() != list(HOST_PROOF_LINES[:stage]):
+        raise CheckFailure(f"host: control failed at the wrong stage: {name}: "
+                           f"{result.stdout.strip()}")
+
+
+def _build_host_consumer(prefix: Path, build: Path) -> Path:
+    """Build the host consumer against one installed prefix and nothing else."""
+    run(["cmake", "-S", str(ROOT / "tests/host_consumer"), "-B", str(build),
+         "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_PREFIX_PATH={prefix}",
+         "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=FALSE",
+         "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=FALSE",
+         "-DCMAKE_FIND_USE_CMAKE_ENVIRONMENT_PATH=FALSE"], cwd=build.parent, timeout=60)
+    found = read_cmake_cache(build).get("ColecoLoco_DIR", "")
+    if not found or not Path(found).resolve().is_relative_to(prefix):
+        raise CheckFailure("host: consumer did not use the package under the prefix")
+    run(["cmake", "--build", str(build)], cwd=build.parent, timeout=60)
+    return build / ("colecoloco_host.exe" if os.name == "nt" else "colecoloco_host")
+
+
+def host_consumer_checks(work: Path) -> list[dict]:
+    """Prove the thinnest host path through an installed, then relocated, package."""
+    work = work.resolve()
+    if work == ROOT or ROOT in work.parents:
+        raise CheckFailure("host: scratch directory must be outside the repository")
+    build = work / "library-build"
+    prefix = work / "prefix"
+    run(["cmake", "-S", str(ROOT), "-B", str(build), "-DBUILD_TESTING=OFF",
+         "-DCOLECOLOCO_BUILD_DIAGNOSTICS=ON", "-DCMAKE_BUILD_TYPE=Release"],
+        cwd=work, timeout=60)
+    run(["cmake", "--build", str(build)], cwd=work, timeout=120)
+    run(["cmake", "--install", str(build), "--prefix", str(prefix)], cwd=work, timeout=60)
+    shutil.rmtree(build)
+
+    fixtures = Path("share/colecoloco/diagnostic")
+    host = _build_host_consumer(prefix, work / "consumer-build")
+    require_host_pass(capture_process([str(host), str(prefix / fixtures)], cwd=work))
+    for name, stage, reason in HOST_CONTROLS:
+        require_host_control(name, stage, reason, capture_process(
+            [str(host), str(prefix / fixtures), name], cwd=work))
+
+    moved = work / "moved-prefix"
+    shutil.move(prefix, moved)
+    host = _build_host_consumer(moved, work / "relocated-consumer-build")
+    require_host_pass(capture_process([str(host), str(moved / fixtures)], cwd=work))
+    return [{"id": "host.installed", "status": "passed"},
+            {"id": "host.relocated", "status": "passed"},
+            {"id": "control.host_consumer", "status": "passed"}]
+
+
 def version_compatibility_controls(prefix: Path, work: Path) -> list[dict]:
     work.mkdir(parents=True, exist_ok=True)
     package_configs = sorted(prefix.rglob("ColecoLocoConfig.cmake"))
     if len(package_configs) != 1:
         raise CheckFailure("version control cannot resolve one installed package config")
     records = []
-    cases = ((None, True, "unversioned"), ("0.3.0 EXACT", True, "exact"),
-             ("0.2.0", False, "older"), ("0.3.1", False, "newer"))
+    cases = ((None, True, "unversioned"), (f"{SOFTWARE_VERSION} EXACT", True, "exact"),
+             ("0.3.0", False, "older"), (NEWER_VERSION, False, "newer"))
     for request, should_pass, label in cases:
         source = work / f"version-{label}-source"
         build = work / f"version-{label}-build"
@@ -1525,7 +2078,7 @@ def version_compatibility_controls(prefix: Path, work: Path) -> list[dict]:
                 raise CheckFailure(f"installed package refused {label} version control: {combined.strip()}")
         elif (result.returncode == 0 or
               "Could not find a configuration file for package \"ColecoLoco\"" not in combined or
-              request not in combined or "0.3.0" not in combined):
+              request not in combined or SOFTWARE_VERSION not in combined):
             raise CheckFailure(f"installed package did not specifically reject {label} version request")
         records.append({"request": request or "unversioned", "status": "passed"})
     return records
@@ -2310,9 +2863,15 @@ def package_tree_map(prefix: Path) -> dict[str, dict[str, object]]:
     return dict(sorted(result.items()))
 
 
+def _expected_license_files(data_relative: Path) -> set[str]:
+    """License paths share the data directory that holds colecoloco/diagnostic."""
+    license_dir = data_relative.parents[1] / LICENSE_DIR
+    return {(license_dir / name).as_posix() for name in LICENSE_FILES}
+
+
 def expected_package_tree_map(prefix: Path, include_dir: Path, lib_dir: Path,
                               data_relative: Path, diagnostic_payload: dict) -> dict[str, dict[str, object]]:
-    """Close the archive to the public API, one static library, package config and diagnostic data."""
+    """Close the archive to the public API, one static library, package config, licenses and data."""
     observed = package_tree_map(prefix)
     files = {name for name, record in observed.items() if record["type"] == "file"}
     data_files = {
@@ -2328,15 +2887,11 @@ def expected_package_tree_map(prefix: Path, include_dir: Path, lib_dir: Path,
         f"{cmake_base}/ColecoLocoTargets-release.cmake",
     }
     header = (include_dir / "colecoloco.h").as_posix()
-    library_candidates = {
-        name for name in files
-        if name.startswith(lib_dir.as_posix() + "/") and
-        not name.startswith(cmake_base + "/") and
-        Path(name).suffix in (".a", ".lib")
-    }
-    if len(library_candidates) != 1:
-        raise CheckFailure("installed package does not contain exactly one static library")
-    expected_files = data_files | cmake_files | {header} | library_candidates
+    library = (lib_dir / LIBRARY_FILE_NAME).as_posix()
+    if library not in files:
+        raise CheckFailure(f"installed package does not contain the static library {library}")
+    license_files = _expected_license_files(data_relative)
+    expected_files = data_files | cmake_files | license_files | {header, library}
     if files != expected_files:
         raise CheckFailure(
             "installed package closed inventory mismatch: "
@@ -2717,7 +3272,7 @@ def _validate_archive_roundtrip(roundtrip: object, software_version: str) -> Non
     }
     if software_version == "0.1.0":
         expected_keys = base_keys
-    elif software_version in ("0.2.0", "0.3.0"):
+    elif software_version in ("0.2.0", "0.3.0", "0.4.0"):
         expected_keys = base_keys | {"cartridge_result", "video_modes_result"}
     else:
         raise CheckFailure(f"archive round-trip software version is not admitted: {software_version!r}")
@@ -2733,7 +3288,7 @@ def _validate_archive_roundtrip(roundtrip: object, software_version: str) -> Non
     _validate_exact_json_value(
         roundtrip["controls"], {name: "passed" for name in PACKAGE_ARCHIVE_CONTROL_NAMES},
         "archive refusal controls")
-    if software_version in ("0.2.0", "0.3.0"):
+    if software_version in ("0.2.0", "0.3.0", "0.4.0"):
         _validate_exact_json_value(roundtrip["cartridge_result"],
                                    _expected_archive_cartridge_result(),
                                    "archive cartridge proof")
@@ -2808,7 +3363,7 @@ def _validate_archive_payload_shape(payload: dict, expected_payload: dict,
             raise CheckFailure("previous package qualification payload has an unexpected path type")
 
 
-ALLOWED_PRIOR_VERSIONS = ("0.1.0", "0.2.0", "0.3.0")
+ALLOWED_PRIOR_VERSIONS = ("0.1.0", "0.2.0", "0.3.0", "0.4.0")
 
 
 def _expected_archive_name(target: dict, digest: str, version: str) -> str:
@@ -2984,7 +3539,7 @@ def package_archive_roundtrip(build_dir: Path, relocated_prefix: Path,
     if (not isinstance(target_os, str) or not safe_target.fullmatch(target_os) or
             not isinstance(target_arch, str) or not safe_target.fullmatch(target_arch)):
         raise CheckFailure("observed target identity cannot safely name the local qualification artifact")
-    base_name = f"colecoloco-0.3.0-{target_os}-{target_arch}-{archive_digest[:16]}"
+    base_name = f"colecoloco-{SOFTWARE_VERSION}-{target_os}-{target_arch}-{archive_digest[:16]}"
     archive_name = base_name + ".tar"
     archive_relative = f"qualification/{archive_name}"
     report_relative = "qualification/package.json"
@@ -3029,13 +3584,13 @@ def package_archive_roundtrip(build_dir: Path, relocated_prefix: Path,
             "controls": controls,
             "duration_seconds": time.perf_counter() - roundtrip_started,
         }
-        _validate_archive_roundtrip(roundtrip, "0.3.0")
+        _validate_archive_roundtrip(roundtrip, SOFTWARE_VERSION)
     finally:
         shutil.rmtree(stage)
 
     report = {
         "schema": 2,
-        "software_version": "0.3.0",
+        "software_version": SOFTWARE_VERSION,
         "archive": archive_name,
         "archive_sha256": archive_digest,
         "archive_bytes": len(archive_bytes),
@@ -3061,7 +3616,7 @@ def package_archive_roundtrip(build_dir: Path, relocated_prefix: Path,
     return {
         "status": "passed", "archive": archive_relative, "report": report_relative,
         "archive_sha256": archive_digest, "archive_bytes": len(archive_bytes),
-        "software_version": "0.3.0", "observed_target": observed_target,
+        "software_version": SOFTWARE_VERSION, "observed_target": observed_target,
         "payload": expected,
         "boot_result": roundtrip["boot_result"],
         "game_result": roundtrip["game_result"],
@@ -3084,7 +3639,7 @@ def verify_package_archive_artifact(build_dir: Path, archive_record: dict,
     }
     if (type(archive_record) is not dict or set(archive_record) != record_keys or
             archive_record.get("status") != "passed" or
-            archive_record.get("software_version") != "0.3.0"):
+            archive_record.get("software_version") != SOFTWARE_VERSION):
         raise CheckFailure("installed package archive round-trip evidence is malformed")
     archive_ref = archive_record.get("archive")
     report_ref = archive_record.get("report")
@@ -3093,7 +3648,7 @@ def verify_package_archive_artifact(build_dir: Path, archive_record: dict,
     archive_size = archive_record.get("archive_bytes")
     if (type(digest) is not str or not re.fullmatch(r"[0-9a-f]{64}", digest) or
             type(archive_size) is not int or archive_size <= 0 or
-            archive_ref != f"qualification/{_expected_archive_name(expected_target, digest, '0.3.0')}" or
+            archive_ref != f"qualification/{_expected_archive_name(expected_target, digest, SOFTWARE_VERSION)}" or
             report_ref != "qualification/package.json"):
         raise CheckFailure("installed package archive paths are not bounded relative qualification paths")
     payload = _validate_archive_payload_map(archive_record.get("payload"))
@@ -3113,10 +3668,8 @@ def verify_package_archive_artifact(build_dir: Path, archive_record: dict,
         f"{cmake_base}/ColecoLocoTargets.cmake",
         f"{cmake_base}/ColecoLocoTargets-release.cmake",
     }
-    libraries = {name for name in archive_files
-                 if name.startswith(lib_dir.as_posix() + "/") and
-                 not name.startswith(cmake_base + "/") and Path(name).suffix in (".a", ".lib")}
-    expected_files = data_files | cmake_files | {(include_dir / "colecoloco.h").as_posix()} | libraries
+    expected_files = data_files | cmake_files | _expected_license_files(data_relative) | {
+        (include_dir / "colecoloco.h").as_posix(), (lib_dir / LIBRARY_FILE_NAME).as_posix()}
     expected_directories = {
         parent.as_posix()
         for relative in expected_files
@@ -3124,7 +3677,7 @@ def verify_package_archive_artifact(build_dir: Path, archive_record: dict,
         if parent.as_posix() != "."
     }
     actual_directories = {name for name, item in payload.items() if item["type"] == "directory"}
-    if (len(libraries) != 1 or archive_files != expected_files or
+    if (archive_files != expected_files or
             actual_directories != expected_directories or
             len(payload) != len(archive_files) + len(actual_directories)):
         raise CheckFailure("retained archive payload inventory is not the closed installed package")
@@ -3147,7 +3700,7 @@ def verify_package_archive_artifact(build_dir: Path, archive_record: dict,
     report = _load_bounded_json(report_path, "package qualification report")
     expected_report = {
         "schema": 2,
-        "software_version": "0.3.0",
+        "software_version": SOFTWARE_VERSION,
         "archive": Path(archive_ref).name,
         "archive_sha256": digest,
         "archive_bytes": archive_size,
@@ -3556,7 +4109,7 @@ def validate_sanitizer_instrumentation(build_dir: Path, sanitizer: str) -> dict:
         command_text = command if isinstance(command, str) else (
             " ".join(str(argument) for argument in arguments)
             if isinstance(arguments, list) else "")
-        observed[source] = flag in command_text
+        observed[source] = observed.get(source, True) and flag in command_text
     missing_compile = [label for source, label in required_sources.items()
                        if observed.get(source) is not True]
     if missing_compile:
@@ -3653,6 +4206,7 @@ def canonical_check(build_dir: Path) -> dict:
     started = time.perf_counter()
 
     input_started = time.perf_counter()
+    verify_version_sources(ROOT)
     cpu_hash = verify_cpu_source()
     generated = generate_and_verify_fixtures(build_dir)
     verify_vdp_oracle_manifest()
@@ -3670,6 +4224,14 @@ def canonical_check(build_dir: Path) -> dict:
     ctest_result = run(["ctest", "--test-dir", str(build_dir), "--verbose", "--output-on-failure",
                         "--output-junit", str(ctest_report)], cwd=ROOT, timeout=120)
     ctest_seconds = time.perf_counter() - ctest_started
+    embed_started = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix="colecoloco-embed-") as temp_name:
+        embed_records = embedding_checks(Path(temp_name))
+    embed_seconds = time.perf_counter() - embed_started
+    host_started = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix="colecoloco-host-") as temp_name:
+        host_records = host_consumer_checks(Path(temp_name))
+    host_seconds = time.perf_counter() - host_started
     if "No tests were found" in (ctest_result.stdout + ctest_result.stderr):
         raise CheckFailure("CTest reported an empty test run")
     if not evidence_path.is_file():
@@ -3776,7 +4338,8 @@ def canonical_check(build_dir: Path) -> dict:
         if (not isinstance(actual, dict) or actual.get("type") != "file" or
                 actual.get("size") != record.get("size") or actual.get("sha256") != record.get("sha256")):
             raise CheckFailure(f"installed package evidence lost independent image identity for {name}")
-    expected_version_requests = ["unversioned", "0.3.0 EXACT", "0.2.0", "0.3.1"]
+    expected_version_requests = [
+        "unversioned", f"{SOFTWARE_VERSION} EXACT", "0.3.0", NEWER_VERSION]
     version_cases = package_data.get("version_cases")
     if (not isinstance(version_cases, list) or
             [case.get("request") for case in version_cases if isinstance(case, dict)] != expected_version_requests or
@@ -4016,7 +4579,8 @@ def canonical_check(build_dir: Path) -> dict:
     ctest_output = ctest_result.stdout + ctest_result.stderr
     observed_records = parse_evidence_records(ctest_output)
     records = (fixed_records + video_records + input_records + audio_records +
-               cartridge_records + video_modes_records + observed_records)
+               cartridge_records + video_modes_records + observed_records + embed_records +
+               host_records)
     validate_evidence_records(records, REQUIRED_EVIDENCE_IDS)
     record_by_id = {record["id"]: record for record in records}
     records = [record_by_id[evidence_id] for evidence_id in REQUIRED_EVIDENCE_IDS]
@@ -4052,6 +4616,8 @@ def canonical_check(build_dir: Path) -> dict:
             "source_and_fixture": round(input_seconds, 3),
             "normal_configure_build": round(build_seconds, 3),
             "normal_ctest": round(ctest_seconds, 3),
+            "embedding": round(embed_seconds, 3),
+            "host": round(host_seconds, 3),
             "sanitizers": round(sanitizer_seconds, 3),
         },
         "duration_seconds": round(time.perf_counter() - started, 3),
@@ -4070,6 +4636,10 @@ def main() -> int:
                         help="run the non-recursive install and relocated C consumer probe")
     parser.add_argument("--self-test-runner", action="store_true",
                         help="run focused result-parser and fault-injection tests without CTest")
+    parser.add_argument("--embed", action="store_true",
+                        help="run only the parent-project embedding checks")
+    parser.add_argument("--host", action="store_true",
+                        help="run only the installed-package host consumer checks")
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build")
     parser.add_argument("--install-prefix", type=Path)
     parser.add_argument("--fixture", type=Path)
@@ -4085,6 +4655,14 @@ def main() -> int:
                          cwd=ROOT, timeout=120)
             print(result.stdout, end="")
             print(result.stderr, end="")
+        elif args.embed:
+            with tempfile.TemporaryDirectory(prefix="colecoloco-embed-") as temp_name:
+                for record in embedding_checks(Path(temp_name)):
+                    print(f"EVIDENCE {record['id']}:{record['status']}")
+        elif args.host:
+            with tempfile.TemporaryDirectory(prefix="colecoloco-host-") as temp_name:
+                for record in host_consumer_checks(Path(temp_name)):
+                    print(f"EVIDENCE {record['id']}:{record['status']}")
         elif args.installed_tracer:
             if args.fixture is None:
                 raise CheckFailure("installed tracer needs --fixture")

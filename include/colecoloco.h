@@ -8,6 +8,12 @@
 extern "C" {
 #endif
 
+/* Library version; the installed package accepts exactly this version. */
+#define CV_VERSION_MAJOR 0
+#define CV_VERSION_MINOR 4
+#define CV_VERSION_PATCH 0
+#define CV_VERSION_STRING "0.4.0"
+
 typedef struct cv_machine cv_machine;
 
 typedef struct cv_byte_span {
@@ -189,6 +195,26 @@ enum {
     CV_AUDIO_MAX_SAMPLES_PER_ADVANCE = 13410
 };
 
+/* Base NTSC values. The CPU clock is a model value, not a measurement. The
+   sample maximum is per advance of one field, which yields 801 or 802 samples;
+   CV_AUDIO_MAX_SAMPLES_PER_ADVANCE remains the bound for any accepted advance. */
+enum {
+    CV_NTSC_CPU_CLOCK_HZ = 3579545,
+    CV_NTSC_FIELD_TICKS = 59736,
+    CV_NTSC_MAX_FIELD_AUDIO_SAMPLES = 802
+};
+
+/* Schema written by cv_machine_save_state. */
+#define CV_STATE_SCHEMA_VERSION 1
+/* Rises when guest-visible output for the same content and inputs changes. */
+#define CV_BEHAVIOR_REVISION 1
+
+/* The nominal palette has one R, G, B triple per color index. */
+enum {
+    CV_PALETTE_ENTRY_COUNT = 16,
+    CV_PALETTE_RGB888_BYTES = 48
+};
+
 typedef struct cv_video_frame_info {
     uint32_t width;
     uint32_t height;
@@ -272,6 +298,16 @@ cv_status cv_machine_copy_video_frame(const cv_machine *machine, uint8_t *pixels
 cv_status cv_machine_copy_audio_block(const cv_machine *machine, int16_t *samples,
                                      size_t sample_capacity,
                                      cv_audio_block_info *out_info);
+/* Copies the nominal palette of a profile: CV_PALETTE_RGB888_BYTES bytes in
+   R, G, B order, entry 0 first, indexed like the frame pixels. No machine is
+   needed. The values are nominal: they are derived from the VDP data manual and
+   are not measured on any console or display. Entry 0 is transparent and given
+   as black; the core resolves color 0 to the backdrop and a color 0 backdrop to
+   black, so frames the core draws do not contain index 0. A loaded state can
+   carry it, and the table then shows black; every frame index is below
+   CV_PALETTE_ENTRY_COUNT. A refusal writes nothing; a NULL buffer is checked
+   first, then the profile, then the capacity. */
+cv_status cv_get_palette_rgb888(cv_profile_id profile, uint8_t *rgb, size_t capacity);
 /* Exact machine-envelope size; a pure function of the state schema. */
 cv_status cv_machine_get_state_size(const cv_machine *machine, size_t *out_size);
 /* Writes exactly the reported size into caller-owned storage on success. Saving is
@@ -279,7 +315,8 @@ cv_status cv_machine_get_state_size(const cv_machine *machine, size_t *out_size)
 cv_status cv_machine_save_state(const cv_machine *machine, uint8_t *buffer,
                                 size_t capacity, size_t *out_len);
 /* Validates the whole envelope and identity before committing. Refusal leaves the
-   machine byte-identical; success clears stale output availability. */
+   guest state and saved bytes unchanged; success clears stale output
+   availability. */
 cv_status cv_machine_load_state(cv_machine *machine, const uint8_t *buffer,
                                 size_t length);
 

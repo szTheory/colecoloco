@@ -28,6 +28,21 @@ The six independent consumer targets are `colecoloco_consumer`,
 selection, one configure/build, extracted source copies and data discovered
 from the extracted prefix; no build-tree fixture fallback is enabled.
 
+The canonical check also runs the embedding checks. They work on scratch copies
+of the source outside the repository, build a parent project that uses
+`add_subdirectory` and a library-only install, and are not CTest cases. Run them
+alone with:
+
+```sh
+python3 tools/check.py --embed
+```
+
+Every install, with or without diagnostics, places `LICENSE`, `NOTICE`,
+`THIRD-PARTY-NOTICES.md` and `third_party/NOTICE.z80` under
+`share/licenses/colecoloco` (the CMake data directory). A parent project that
+adds the source installs none of them; it carries those terms into its own
+package.
+
 The focused harness checks and component loop are:
 
 ```sh
@@ -38,7 +53,7 @@ ctest --test-dir build --output-on-failure
 
 The harness command checks fixed inventories, parser/refusal behavior,
 symlink-safe fixture output, sanitizer reports/instrumentation and causal
-runner/RAM/video/input/audio/boot/game controls. CTest executes the exact fifteen-test
+runner/RAM/video/input/audio/boot/game controls. CTest executes the exact seventeen-test
 native inventory, including installed and relocated public consumers. The
 canonical check remains required for fixture provenance, package evidence and
 sanitizer runs.
@@ -63,20 +78,22 @@ recording or measurement from a physical console.
 
 **Over-claim boundary.** No result extends into a retail-compatibility claim, a
 netplay or runahead determinism claim, a mappers/SGM/ADAM/PAL claim, or a claim
-that a full LibFuturo adapter exists. The LibFuturo fit report is doc-only and
-selects no adapter.
+that a full LibFuturo adapter exists. The LibFuturo onboarding document in the
+source tree (`docs/libfuturo-onboarding.md`) makes proposals and selects no
+adapter.
 
 ## Exact evidence inventory
 
 The normal evidence inventory is fixed independently from observed output. It
-contains exactly 81 records for the qualified diagnostic package; each ID must
+contains exactly 96 records for the qualified diagnostic package; each ID must
 occur once with status `passed`.
 Missing, duplicate, unexpected, skipped or unsupported records fail the
-canonical check. CTest discovery contains exactly these fifteen tests, in
+canonical check. CTest discovery contains exactly these seventeen tests, in
 registration order: `installed.tracer`, `api.contract`, `boot.contract`,
 `game.contract`, `bus.contract`, `harness.contract`, `vdp.contract`,
 `input.contract`, `psg.contract`, `replay.contract`, `state.contract`,
-`vdp.work`, `vdp.work_naive`, `cartridge.contract`, `bios.contract`.
+`vdp.work`, `vdp.work_naive`, `cartridge.contract`, `bios.contract`,
+`bios.small_stack`, `probe.contract`.
 
 | ID | Evidence source |
 | --- | --- |
@@ -84,7 +101,7 @@ registration order: `installed.tracer`, `api.contract`, `boot.contract`,
 | `package.relocated` | Same consumer after moving the install prefix |
 | `package.data_installed` | Six diagnostic consumers use admitted data from the installed prefix |
 | `package.data_relocated` | The six consumers repeat after the prefix moves and package data is rediscovered |
-| `package.version_exact` | Unversioned and exact 0.3.0 discovery succeeds; an older and a newer versioned request are refused |
+| `package.version_exact` | Unversioned and exact 0.4.0 discovery succeeds; an older and a newer versioned request are refused |
 | `package.provenance` | Installed source records, notices, build identity and data match checked expectations |
 | `control.package_integrity` | Each of 12 named package corruptions, including a boot image digest and boot consumer source, is refused before guest execution |
 | `package.archive_roundtrip` | The exact qualified prefix archive passes bounded preflight and byte/hash checks, six extracted refusal controls, and actual boot/game/A/V proof |
@@ -138,12 +155,12 @@ registration order: `installed.tracer`, `api.contract`, `boot.contract`,
 | `control.wrong_input` | A changed P1 joystick byte fails with a port/mode/expected/actual diagnostic |
 | `control.missing_input` | A valid structured result without the proof marker is rejected |
 | `psg.contract` | Literal tone/noise/gain/PCM vectors, register latches and READY edge behavior |
-| `replay.contract` | Five same-machine timelines, CPU/VDP/NMI WAIT boundary and complete indexed PCM oracle |
+| `replay.contract` | Five same-machine timelines, CPU/VDP/NMI WAIT boundary, complete indexed PCM oracle and the two-part named-tick future-output oracle |
 | `audio.installed` | Installed package passes public audio lifecycle and five-run replay proof |
 | `audio.relocated` | Relocated package independently passes public audio lifecycle and replay |
 | `control.wrong_audio` | One wrong literal PCM sample fails at its named sample/tick expectation |
 | `control.missing_audio` | Valid structured results without the audio/replay proof are rejected |
-| `state.contract` | VDP state-visitor round-trip, refusal, poison, coverage, reset-completeness, precision and field-wise adjacency |
+| `state.contract` | Machine-envelope identity/CRC, two-pass transactional refusal, full hostile-import matrix, canonical PSG sample block and coverage/poison/reset/precision/adjacency |
 | `vdp.work` | Frozen sprite-stress normal, display-off and terminator work counters and totals |
 | `vdp.work_naive` | Must-fail per-pixel control: frozen naive counters, exact SAT-scan attribution and the frozen margin |
 | `vdp.graphics_ii` | Graphics II block-boundary rows, table bases, masks and name extent match the frozen oracle |
@@ -161,13 +178,64 @@ registration order: `installed.tracer`, `api.contract`, `boot.contract`,
 | `control.cartridge_wrong_extent` | Mutated above-extent expectation fails at the named cartridge extent comparison |
 | `control.cartridge_wrong_size` | Mutated 16 KiB profile size expectation fails at the named cartridge size comparison |
 | `boot.bios_model` | Synthetic BIOS-like startup model regression with four causal must-fail controls; model test, not stock-BIOS evidence |
+| `embed.subproject` | A parent that adds the source sees only its own test, installs only its own file, keeps its prefix and leaves the source tree unchanged |
+| `control.embed_unguarded` | With the top-level guard forced open, the parent test inventory is rejected as not parent-only |
+| `library.uninstrumented` | The installed and parent-built libraries define no test-seam symbols |
+| `control.test_seam_detected` | The same symbol lookup finds both seam symbols in the separate test library |
+| `library.c_only` | A fixture-free copy configures, builds, installs and is consumed with Python discovery disabled |
+| `control.library_python` | With diagnostics forced on, the same configure is refused because Python discovery is disabled |
+| `library.names` | The installed file is the project-named static library and every external symbol it defines starts with `cv_` |
+| `control.symbol_collision` | Without the renaming macros, a second Z80 object in the parent fails to link with duplicate symbols |
+| `package.licenses` | The library-only install holds the license and three notice files, byte-identical to the source files |
+| `control.license_missing` | An install rule without `NOTICE` is rejected as an incomplete set of notices |
+| `rights.consistent` | The scanned product files are UTF-8 (binary files aside) and contain none of the listed local-use or unselected-license phrases |
+| `control.rights_phrase` | A listed phrase appended to a README copy, wrapped across two lines, is rejected by file and phrase; a copy with a non-UTF-8 byte is refused by name |
+| `host.installed` | A host built only from the installed package loads firmware and cartridge and gets one frame, its RGB and one audio block per field |
+| `host.relocated` | A second build of that host against the moved package repeats the proof |
+| `control.host_consumer` | Twenty-two named changes to the host's own behavior each make it fail for that change's exact reason |
 
-The exact 81 IDs are also maintained in `tests/inventory.json`; result text is
-not substituted for an executed assertion. Fifteen CTest cases remain a separate
+The exact 96 IDs are also maintained in `tests/inventory.json`; result text is
+not substituted for an executed assertion. Seventeen CTest cases remain a separate
 exact inventory. ASan and UBSan are separate runs of twelve native contracts
 (`api`, `boot`, `game`, `bus`, `vdp`, `input`, `psg`, `replay`, `state`,
 `vdp.work`, `cartridge.contract` and `bios.contract`); the installed
 benchmark is not built or repeated in sanitizer lanes.
+
+The host consumer in `tests/host_consumer` installs a fixture-bearing package,
+builds against it with only the public `cv_` API, and repeats the build and run
+after moving the prefix. It runs outside CTest, as part of the canonical check,
+and alone with `python3 tools/check.py --host`. Each claim below has at least one
+named change to the host that must make it fail.
+
+| Claim | What the host does |
+| --- | --- |
+| One step is one field | Loads firmware and cartridge and gets one checked frame, its RGB from the public palette and one audio block per field |
+| One input word drives both controllers | Unpacks directions, fire buttons and keypad codes for two ports and compares the bytes the guest reads; opposite directions, reserved bits and keypad codes 13 to 15 act as neutral |
+| OR-ed keypad codes are a hazard | Shows that the codes for keys 1 and 3, OR-ed together, read as key 5 |
+| A restored state replays | Saves, then reproduces the next four frames and audio blocks byte for byte, in the same session and in a new one |
+| A refused video mode does not end the session | Keeps stepping with audio and input, repeats the last good frame and presents a new one when the mode returns |
+
+The limits of that proof:
+
+- It uses only the project's original fixtures.
+- The layout of the input word is a proposal made by this consumer. The library
+  does not define it.
+- Repeating the last good frame is the consumer's choice. A host may instead
+  flag that there is no valid video. The repeated frame is not part of the saved
+  state.
+- The library cannot tell an OR-ed keypad code from the key it spells. A player
+  must compose a key by value, with one source winning, before building the word.
+- Part of the refused-mode proof boots by the synthetic route and replaces the
+  guest's interrupt handler by writing system RAM.
+- Restore was tried at field boundaries, in one process.
+- Input and sound during a refused mode are checked only on the part whose guest
+  reads both controllers and plays a tone. Its sound is checked for level and
+  both polarities, not for phase. The guest that is in Text mode from the start
+  does neither.
+- The new frame after the mode returns is recognized by one pixel, three fields
+  later. The proof does not say which field first shows it.
+- The check does not build or run the host consumer under sanitizers.
+- Nothing here claims conformance with, or adoption by, any host SDK.
 
 ## State serializer boundary
 
@@ -177,23 +245,21 @@ The production serializer is `src/state.c`:
 machine. The fixed-width envelope binds content by FNV-1a profile/route/
 cartridge/firmware identity and CRC-32 integrity, serializes the CPU, RAM, bus,
 VDP, PSG and input blocks with a canonical PSG sample block, and loads in two
-passes (validate, then commit), so every refusal leaves the live machine
-byte-identical.
+passes (validate, then commit), so every refusal leaves the guest state and
+saved bytes unchanged. `state.contract` exercises the complete hostile-import
+matrix
+(truncated, oversized, bad magic, schema/identity mismatch, per-field and range
+errors, boolean and input-mask errors, bad CRC, aliased buffers and short/exact
+save boundaries), the CRC-corrected guest-data bit-flip policy, and the
+coverage, poison, reset, precision and adjacency suites.
 
-The public `state.contract` test exercises the VDP state visitor
-(`CV_VDP_STATE_FIELDS(X)` in `src/internal.h` and `tests/state_support.c`):
-round-trip into a fresh machine, the refusal matrix, poison overwrite,
-coverage, reset-completeness, precision and field-wise adjacency. The separate
-libretro adapter state test proves the end-to-end `retro_serialize`/
-`retro_unserialize` path over a real machine, including rewind determinism and
-refusal without mutation. The full machine-envelope versions of the
-identity/CRC, two-pass transactional refusal, hostile-import matrix, canonical
-PSG sample block, and coverage/poison/reset/precision/adjacency suites are
-proven by the full qualification harness (not included in this public
-repository); the public `state.contract` test exercises the VDP-state-visitor
-versions.
+The public repository's libretro adapter state test
+(`libretro/test_adapter_state.c`), which is not one of the CTest cases, checks
+the `retro_serialize`/`retro_unserialize` path over a real machine, including
+rewind determinism and refusal without mutation.
 
-The VDP state visitor remains a test-only seam. It is compiled only into
+The VDP state visitor (`CV_VDP_STATE_FIELDS(X)` in `src/internal.h` and
+`tests/state_support.c`) remains a test-only seam. It is compiled only into
 test targets, has no declaration in `include/colecoloco.h`, and is not part of
 the installed package; it is not a second production serializer. The exact
 evidence, CTest and sanitizer inventories include `state.contract` and
@@ -201,8 +267,7 @@ evidence, CTest and sanitizer inventories include `state.contract` and
 
 ## Future-output oracle
 
-The full qualification harness proves save-state determinism with a two-part
-future-output oracle (not included in this public repository). Part A runs one
+`replay.contract` proves save-state determinism in two parts. Part A runs one
 machine uninterrupted from reset and validates its full timeline against the
 existing independent literals: the first 13 PCM samples at their sample ticks
 and the epoch frame/RAM/pixel oracle at ticks 119472, 238944, 358416 and
@@ -220,10 +285,6 @@ CRC, corrupt identity, corrupt the CRC and invalidate a later field; each must
 fail for its named reason, so the oracle is causally live. These literals are
 asserted only at their own reset-relative ticks; no mid-run tick is compared to
 a reset-relative literal.
-
-The public `replay.contract` test does not include this save/load oracle. It
-proves five same-machine timelines (fresh, repeat, split and two interleaved
-handles) against the independent epoch and indexed-PCM oracles.
 
 ## Deterministic renderer work gate
 
@@ -327,13 +388,14 @@ A later build may produce different library bytes and therefore a different
 archive digest; the report is an identity for that qualification, not a
 bit-reproducible-build claim or permission to redistribute the archive.
 
-For the qualification re-run on 2026-12-11 (the 2026-11-10 environment
+For the qualification re-run on 2026-12-14 (the 2026-11-10 environment
 observation was re-confirmed), the locally observed source/build
 environment was CMake 4.4.3, AppleClang 21.0.0.21000101, Unix Makefiles,
 Release, Darwin arm64 and Python 3.14.4. These are observations, not source
-minimums or qualification of another platform. Source generation/build floors
-are CMake 3.21, a C11 compiler and Python 3.10; an installed library consumer
-needs CMake and C only.
+minimums or qualification of another platform. The source floors for the library
+alone (`BUILD_TESTING=OFF`) are CMake 3.21 and a C11 compiler. Tests, fixtures
+and diagnostics also need Python 3.10. An installed library consumer needs CMake
+and C only.
 
 The canonical `tools/check.py` runner requires POSIX process-group supervision
 to enforce bounded output and clean up timed-out subprocesses. This qualification
@@ -376,7 +438,7 @@ boot/play for the declared original fixtures, not broader hardware accuracy,
 stock firmware or retail-title compatibility, hosted CI, physical hardware,
 or redistribution rights.
 
-`sanitizer.asan` and `sanitizer.ubsan` are reported separately from those 81
+`sanitizer.asan` and `sanitizer.ubsan` are reported separately from those 96
 normal records. When supported, each instrumented build checks sanitizer flags
 in the compile database for `src/core.c`, `src/psg.c`, `tests/test_api.c`,
 `tests/consumer/boot.c`, `tests/consumer/game.c`, `tests/test_cartridge.c`,
@@ -570,6 +632,19 @@ carries `00 AA`, so the positive firmware writes `$E1` and never enters;
 `bios-like-no-nmi-firmware.bin` plus `bios-like-no-nmi-cart.bin` set the
 firmware, entry and completion markers but leave VDP IE off, so the NMI counter
 stays zero.
+
+`bios.contract` also runs the save/load round trip against the shipped library;
+the internal state contracts link the test-seam build. It saves `av.bin`
+mid-field, compares the bytes with a pinned digest, loads them into a fresh
+machine, and requires equal RAM, frame and audio after one more field. Its
+controls require an altered byte to miss the digest and a machine that never
+loaded the state to differ in all three outputs.
+
+`bios.small_stack` loads states, one of them refused, on a thread with a 64 KiB
+stack against the shipped library. CTest reports it as skipped, not passed, on
+the two hosts that cannot create that thread: Windows, and a library whose
+smallest thread stack is larger. It cannot skip on macOS. It is not part of the
+sanitizer runs, which inflate stack frames.
 
 `av.bin` is the coordinated original guest. Its first CPU PSG writes are
 `$3F,$84,$03,$90`, independently scheduled at guest ticks `38,87,136,185`.

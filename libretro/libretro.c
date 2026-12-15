@@ -18,7 +18,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define FIELD_TICKS UINT64_C(59736)
 #define FRAME_WIDTH CV_VIDEO_WIDTH
 #define FRAME_HEIGHT CV_VIDEO_HEIGHT
 #define FRAME_PITCH (FRAME_WIDTH * (unsigned)sizeof(uint16_t))
@@ -39,7 +38,7 @@ static uint16_t rgb565[FRAME_WIDTH * FRAME_HEIGHT];
 static uint16_t black[FRAME_WIDTH * FRAME_HEIGHT];
 static int16_t mono[AUDIO_MAX];
 static int16_t stereo[AUDIO_MAX * 2];
-static uint16_t palette565[16];
+static uint16_t palette565[CV_PALETTE_ENTRY_COUNT];
 static int logged_first_field;
 static int logged_first_pixel;
 static uint64_t logged_refusals;
@@ -128,16 +127,6 @@ static struct retro_core_option_v2_definition core_options[] = {
     {0}
 };
 
-/* Documented host-side approximation of the TMS9918A palette. The core emits
- * final four-bit indices; this table is a presentation choice, not a
- * hardware-calibrated colour measurement. Index 0 is unused by the core. */
-static const uint8_t palette8[16][3] = {
-    {0, 0, 0},       {0, 0, 0},       {33, 200, 66},   {94, 220, 120},
-    {84, 85, 237},   {125, 118, 252}, {212, 82, 77},   {66, 235, 245},
-    {252, 85, 84},   {255, 121, 120}, {212, 193, 84},  {230, 206, 128},
-    {33, 176, 59},   {201, 91, 186},  {204, 204, 204}, {255, 255, 255}
-};
-
 static void log_msg(enum retro_log_level level, const char *fmt, ...) {
     char buffer[1024];
     va_list args;
@@ -156,10 +145,15 @@ static uint16_t to_rgb565(uint8_t r, uint8_t g, uint8_t b) {
                       ((uint16_t)b >> 3));
 }
 
+/* The colors are the core's nominal palette, derived from the VDP data manual
+ * and not measured on any console or display. */
 static void init_palette(void) {
+    uint8_t rgb[CV_PALETTE_RGB888_BYTES];
     int i;
-    for (i = 0; i < 16; i++)
-        palette565[i] = to_rgb565(palette8[i][0], palette8[i][1], palette8[i][2]);
+    if (cv_get_palette_rgb888(CV_PROFILE_BASE_NTSC, rgb, sizeof(rgb)) != CV_STATUS_OK)
+        return;
+    for (i = 0; i < CV_PALETTE_ENTRY_COUNT; i++)
+        palette565[i] = to_rgb565(rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]);
 }
 
 /* Fixed labels for the core's published enum values. The adapter never decodes
@@ -749,7 +743,7 @@ unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 void retro_get_system_info(struct retro_system_info *info) {
     memset(info, 0, sizeof(*info));
     info->library_name = "ColecoLoco";
-    info->library_version = "0.3.0-preview.1";
+    info->library_version = "0.4.0-preview.1";
     info->valid_extensions = "bin|rom|col|cv";
     info->need_fullpath = true;
     info->block_extract = false;
@@ -939,7 +933,7 @@ void retro_run(void) {
     if (input_poll_cb)
         input_poll_cb();
     update_inputs();
-    status = cv_machine_advance(machine, FIELD_TICKS, &result);
+    status = cv_machine_advance(machine, CV_NTSC_FIELD_TICKS, &result);
     if (status != CV_STATUS_OK) {
         log_msg(RETRO_LOG_ERROR, "ColecoLoco: advance failed (%d)\n", (int)status);
         if (video_cb)

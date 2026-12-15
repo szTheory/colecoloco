@@ -19,10 +19,16 @@ static uint16_t cv_vdp_increment_address(uint16_t address) {
     return (uint16_t)((address + 1u) & UINT16_C(0x3FFF));
 }
 
+#if defined(COLECO_ENABLE_TEST_SEAMS)
+#define CV_VDP_COUNT(vdp, counter, amount) ((vdp)->work.counter += (uint64_t)(amount))
+
 uint64_t cv_vdp_work_total(const cv_vdp_work *work) {
     return work->sat_scans + work->sprite_pattern_bytes + work->occupancy_tests +
            work->background_samples + work->composite_slots;
 }
+#else
+#define CV_VDP_COUNT(vdp, counter, amount) ((void)0)
+#endif
 
 static uint8_t cv_vdp_backdrop(const cv_vdp_state *vdp) {
     uint8_t color = (uint8_t)(vdp->registers[7] & UINT8_C(0x0F));
@@ -113,7 +119,7 @@ static void cv_vdp_draw_sprite_line(cv_vdp_state *vdp, int line, int top,
         bytes[count++] = vdp->vram[cv_vdp_wrap_address(
             (uint16_t)(base + pattern + 16u + (uint16_t)row))];
     }
-    vdp->work.sprite_pattern_bytes += (uint64_t)count;
+    CV_VDP_COUNT(vdp, sprite_pattern_bytes, count);
 
     for (side = 0; side < count; ++side) {
         int bit;
@@ -125,7 +131,7 @@ static void cv_vdp_draw_sprite_line(cv_vdp_state *vdp, int line, int top,
                 size_t index;
                 if (x < 0 || x >= CV_VIDEO_WIDTH) continue;
                 index = (size_t)x + CV_VDP_SPRITE_LEFT_MARGIN;
-                ++vdp->work.occupancy_tests;
+                CV_VDP_COUNT(vdp, occupancy_tests, 1);
                 if (vdp->sprite_occ[index] != 0) vdp->status |= CV_VDP_STATUS_C;
                 vdp->sprite_occ[index] = 1;
                 if (color != 0 && vdp->sprite_color[index] == 0) {
@@ -174,7 +180,7 @@ static void cv_vdp_begin_line(cv_machine *machine, uint16_t line) {
             const uint16_t sat_address = cv_vdp_wrap_address(
                 (uint16_t)(sat_base + (uint16_t)entry * 4u));
             const uint8_t y = vdp->vram[sat_address];
-            ++vdp->work.sat_scans;
+            CV_VDP_COUNT(vdp, sat_scans, 1);
             if (y == UINT8_C(0xD0)) break;
             {
                 const int top = cv_vdp_sprite_top(y);
@@ -291,19 +297,19 @@ static void cv_vdp_sample_pixel(cv_machine *machine) {
         for (entry = 0; entry < 32; ++entry) {
             const uint16_t sat_address = cv_vdp_wrap_address(
                 (uint16_t)(sat_base + (uint16_t)entry * 4u));
-            ++vdp->work.sat_scans;
+            CV_VDP_COUNT(vdp, sat_scans, 1);
             if (vdp->vram[sat_address] == UINT8_C(0xD0)) break;
         }
     }
 #endif
 
     if (display_enabled) {
-        ++vdp->work.composite_slots;
+        CV_VDP_COUNT(vdp, composite_slots, 1);
         if (vdp->mode_latched == CV_VDP_MODE_GRAPHICS_I) {
-            ++vdp->work.background_samples;
+            CV_VDP_COUNT(vdp, background_samples, 1);
             color = cv_vdp_sample_graphics_i(vdp, x, y);
         } else if (vdp->mode_latched == CV_VDP_MODE_GRAPHICS_II) {
-            ++vdp->work.background_samples;
+            CV_VDP_COUNT(vdp, background_samples, 1);
             color = cv_vdp_sample_graphics_ii(vdp, x, y);
         }
     }
@@ -368,7 +374,9 @@ void cv_vdp_reset(cv_machine *machine, bool clear_vram) {
     vdp->field_refused = false;
     vdp->field_refused_mode = CV_VDP_MODE_GRAPHICS_I;
     vdp->field_refused_reason = CV_VIDEO_REFUSAL_NONE;
+#if defined(COLECO_ENABLE_TEST_SEAMS)
     memset(&vdp->work, 0, sizeof(vdp->work));
+#endif
 }
 
 bool cv_vdp_nmi_pending(const cv_machine *machine) {
@@ -496,5 +504,28 @@ cv_status cv_machine_copy_video_frame(const cv_machine *machine, uint8_t *pixels
     out_info->frame_number = vdp->completed_frame_number;
     out_info->completed_at_tick = vdp->completed_at_tick;
     memcpy(pixels, vdp->frames[vdp->completed_index], CV_VIDEO_PIXEL_BYTES);
+    return CV_STATUS_OK;
+}
+
+/* Nominal RGB888, entry 0 first, computed from the data manual Y, R-Y and B-Y
+   values. tests/test_bios.c repeats the derivation and compares every byte. */
+static const uint8_t cv_vdp_palette_rgb888[CV_PALETTE_RGB888_BYTES] = {
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x21, 0xC8, 0x42, 0x5E, 0xDC, 0x78,
+    0x54, 0x55, 0xED, 0x7D, 0x76, 0xFC, 0xD4, 0x52, 0x4D, 0x42, 0xEC, 0xF5,
+    0xFC, 0x55, 0x54, 0xFF, 0x79, 0x78, 0xD4, 0xC1, 0x54, 0xE6, 0xCE, 0x80,
+    0x21, 0xB0, 0x3B, 0xC9, 0x5B, 0xBA, 0xCC, 0xCC, 0xCC, 0xFF, 0xFF, 0xFF
+};
+
+cv_status cv_get_palette_rgb888(cv_profile_id profile, uint8_t *rgb, size_t capacity) {
+    if (rgb == NULL) {
+        return CV_STATUS_INVALID_ARGUMENT;
+    }
+    if (profile != CV_PROFILE_BASE_NTSC) {
+        return CV_STATUS_UNSUPPORTED_PROFILE;
+    }
+    if (capacity < (size_t)CV_PALETTE_RGB888_BYTES) {
+        return CV_STATUS_BUFFER_TOO_SMALL;
+    }
+    memcpy(rgb, cv_vdp_palette_rgb888, sizeof(cv_vdp_palette_rgb888));
     return CV_STATUS_OK;
 }

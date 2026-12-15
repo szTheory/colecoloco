@@ -853,6 +853,818 @@ cleanup:
     return result;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Save-state future-output oracle and runtime must-fail controls            */
+/* ------------------------------------------------------------------------- */
+
+enum {
+    ORACLE_FUTURE_CHUNK = 1000,
+    ORACLE_PROBE_BASE = 2000,
+    ORACLE_BUS_PROBE_BASE = 0,
+    ORACLE_PROBE_LIMIT = 100000,
+    ORACLE_BEFORE_FIRST_FIELD_TICK = 30000,
+    ORACLE_FIRST_COMPLETED_FIELD_TICK = 59736,
+    ORACLE_SECOND_EPOCH_TICK = 150000
+};
+
+enum {
+    ORACLE_BLOCK_CPU = 0,
+    ORACLE_BLOCK_RAM,
+    ORACLE_BLOCK_BUS,
+    ORACLE_BLOCK_VDP,
+    ORACLE_BLOCK_PSG,
+    ORACLE_BLOCK_INPUT
+};
+
+enum {
+    ORACLE_CPU_STEP_FIELD = 0,
+    ORACLE_CPU_IFF1_FIELD = 23
+};
+
+enum {
+    ORACLE_BUS_PINS_FIELD = 0
+};
+
+enum {
+    ORACLE_VDP_COMPLETED_FRAME_FIELD = 16
+};
+
+enum {
+    ORACLE_PSG_SAMPLE_INDEX_FIELD = 12,
+    ORACLE_PSG_BLOCK_SAMPLE_COUNT_FIELD = 14
+};
+
+enum {
+    ORACLE_INPUT_P0_KEYPAD_FIELD = 2
+};
+
+#define ORACLE_COUNT_ONE(type, name, count) + 1
+enum {
+    ORACLE_CPU_FIELD_COUNT = 0 CV_MACHINE_CPU_FIELDS(ORACLE_COUNT_ONE),
+    ORACLE_BUS_FIELD_COUNT = 0 CV_MACHINE_BUS_FIELDS(ORACLE_COUNT_ONE),
+    ORACLE_VDP_FIELD_COUNT = 0 CV_MACHINE_VDP_FIELDS(ORACLE_COUNT_ONE),
+    ORACLE_PSG_FIELD_COUNT = 0 CV_MACHINE_PSG_FIELDS(ORACLE_COUNT_ONE),
+    ORACLE_INPUT_FIELD_COUNT = 0 CV_MACHINE_INPUT_FIELDS(ORACLE_COUNT_ONE)
+};
+#undef ORACLE_COUNT_ONE
+
+typedef struct oracle_observation {
+    int video_ready;
+    uint8_t pixels[CV_VIDEO_PIXEL_BYTES];
+    cv_video_frame_info video;
+    int audio_ready;
+    int16_t samples[CV_AUDIO_MAX_SAMPLES_PER_ADVANCE];
+    cv_audio_block_info audio;
+    uint8_t ram[CV_RAM_SIZE_BYTES];
+    uint64_t guest_ticks;
+} oracle_observation;
+
+typedef int (*oracle_tick_predicate)(const cv_machine *machine);
+
+static uint32_t oracle_read_u32(const uint8_t *bytes) {
+    return ((uint32_t)bytes[0]) |
+           ((uint32_t)bytes[1] << 8) |
+           ((uint32_t)bytes[2] << 16) |
+           ((uint32_t)bytes[3] << 24);
+}
+
+static uint64_t oracle_read_u64(const uint8_t *bytes) {
+    uint64_t value = 0;
+    unsigned int index;
+    for (index = 0; index < 8; ++index) {
+        value |= (uint64_t)bytes[index] << (index * 8u);
+    }
+    return value;
+}
+
+static void oracle_write_u16(uint8_t *bytes, uint16_t value) {
+    bytes[0] = (uint8_t)(value & UINT16_C(0x00FF));
+    bytes[1] = (uint8_t)((value >> 8) & UINT16_C(0x00FF));
+}
+
+static void oracle_write_u32(uint8_t *bytes, uint32_t value) {
+    bytes[0] = (uint8_t)(value & UINT32_C(0x000000FF));
+    bytes[1] = (uint8_t)((value >> 8) & UINT32_C(0x000000FF));
+    bytes[2] = (uint8_t)((value >> 16) & UINT32_C(0x000000FF));
+    bytes[3] = (uint8_t)((value >> 24) & UINT32_C(0x000000FF));
+}
+
+static void oracle_write_u64(uint8_t *bytes, uint64_t value) {
+    unsigned int index;
+    for (index = 0; index < 8; ++index) {
+        bytes[index] = (uint8_t)((value >> (index * 8u)) & UINT64_C(0xFF));
+    }
+}
+
+static size_t oracle_skip_fields(const uint8_t *buffer, size_t cursor, size_t field_count) {
+    size_t index;
+    for (index = 0; index < field_count; ++index) {
+        cursor += 4 + (size_t)oracle_read_u32(buffer + cursor);
+    }
+    return cursor;
+}
+
+static size_t oracle_block_offset(const uint8_t *buffer, int block) {
+    size_t cursor = (size_t)CV_MACHINE_STATE_HEADER_SIZE +
+                    (size_t)CV_MACHINE_STATE_IDENTITY_SIZE;
+    if (block > ORACLE_BLOCK_CPU) {
+        cursor = oracle_skip_fields(buffer, cursor, (size_t)ORACLE_CPU_FIELD_COUNT);
+    }
+    if (block > ORACLE_BLOCK_RAM) {
+        cursor = oracle_skip_fields(buffer, cursor, 1);
+    }
+    if (block > ORACLE_BLOCK_BUS) {
+        cursor = oracle_skip_fields(buffer, cursor, (size_t)ORACLE_BUS_FIELD_COUNT);
+    }
+    if (block > ORACLE_BLOCK_VDP) {
+        cursor = oracle_skip_fields(buffer, cursor, (size_t)ORACLE_VDP_FIELD_COUNT);
+    }
+    if (block > ORACLE_BLOCK_PSG) {
+        cursor = oracle_skip_fields(buffer, cursor, (size_t)ORACLE_PSG_FIELD_COUNT);
+    }
+    return cursor;
+}
+
+static size_t oracle_field_value_offset(const uint8_t *buffer, int block,
+                                        size_t field_index) {
+    size_t cursor = oracle_block_offset(buffer, block);
+    size_t index;
+    for (index = 0; index < field_index; ++index) {
+        cursor += 4 + (size_t)oracle_read_u32(buffer + cursor);
+    }
+    return cursor + 4;
+}
+
+static uint32_t oracle_crc32_update(uint32_t crc, const uint8_t *data, size_t size) {
+    size_t index;
+    unsigned int bit;
+    for (index = 0; index < size; ++index) {
+        crc ^= (uint32_t)data[index];
+        for (bit = 0; bit < 8; ++bit) {
+            crc = (crc >> 1) ^
+                  (UINT32_C(0xEDB88320) & (uint32_t)(0u - (crc & UINT32_C(1))));
+        }
+    }
+    return crc;
+}
+
+static void recompute_state_crc(uint8_t *buffer, size_t length) {
+    uint32_t crc = UINT32_C(0xFFFFFFFF);
+    crc = oracle_crc32_update(crc, buffer, (size_t)CV_MACHINE_STATE_CRC_OFFSET);
+    crc = oracle_crc32_update(crc, buffer + CV_MACHINE_STATE_HEADER_SIZE,
+                              length - (size_t)CV_MACHINE_STATE_HEADER_SIZE);
+    oracle_write_u32(buffer + CV_MACHINE_STATE_CRC_OFFSET, crc ^ UINT32_C(0xFFFFFFFF));
+}
+
+static int advance_to(cv_machine *machine, uint64_t target) {
+    while (machine->guest_ticks < target) {
+        const uint64_t epoch = machine->guest_ticks / (uint64_t)REPLAY_EXPECTED_TICKS;
+        const uint64_t boundary = (epoch + 1) * (uint64_t)REPLAY_EXPECTED_TICKS;
+        const uint64_t stop = target < boundary ? target : boundary;
+        if (stop > machine->guest_ticks &&
+            !advance_exact(machine, stop - machine->guest_ticks)) {
+            return 0;
+        }
+        if (machine->guest_ticks == boundary && machine->guest_ticks < target) {
+            const size_t next_epoch =
+                (size_t)(machine->guest_ticks / (uint64_t)REPLAY_EXPECTED_TICKS);
+            const cv_controller_inputs inputs = inputs_for_epoch(next_epoch);
+            if (cv_machine_set_controller_inputs(machine, &inputs) != CV_STATUS_OK) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+static int oracle_pred_instruction_boundary(const cv_machine *machine) {
+    return machine->cpu.step == 0;
+}
+
+/* The final micro-step of many instructions is a bare _fetch() and is
+   behaviorally equivalent to step 0, so target the M1 T2 micro-step, which is
+   a genuine mid-instruction state for every opcode fetch. The value is
+   Z80_M1_T2 in the pinned third_party/chips/z80.h decoder. */
+enum { ORACLE_MID_INSTRUCTION_STEP = 1706 };
+
+static int oracle_pred_mid_instruction(const cv_machine *machine) {
+    return machine->cpu.step == (uint16_t)ORACLE_MID_INSTRUCTION_STEP;
+}
+
+static int oracle_pred_bus_active(const cv_machine *machine) {
+    return machine->bus_cycle_active;
+}
+
+static int oracle_pred_mid_field(const cv_machine *machine) {
+    return machine->vdp.raster_line != 0 && machine->vdp.raster_dot != 0;
+}
+
+static int find_named_tick(const uint8_t *fixture, uint64_t base,
+                           oracle_tick_predicate predicate, uint64_t *out_tick) {
+    cv_machine *machine = NULL;
+    int found = 0;
+
+    if (!create_av_machine(fixture, &machine)) {
+        return fail("could not create a named-tick probe machine");
+    }
+    if (!advance_to(machine, base)) {
+        fail("could not advance the named-tick probe machine");
+        goto cleanup;
+    }
+    while (machine->guest_ticks < (uint64_t)ORACLE_PROBE_LIMIT) {
+        if (predicate(machine)) {
+            *out_tick = machine->guest_ticks;
+            found = 1;
+            break;
+        }
+        if (!advance_exact(machine, 1)) {
+            fail("could not step the named-tick probe machine");
+            break;
+        }
+    }
+    if (!found) fail("could not find the requested named tick");
+
+cleanup:
+    cv_machine_destroy(machine);
+    return found;
+}
+
+static void capture_observation(cv_machine *machine, oracle_observation *observation) {
+    observation->video_ready =
+        cv_machine_copy_video_frame(machine, observation->pixels, CV_VIDEO_PIXEL_BYTES,
+                                    &observation->video) == CV_STATUS_OK;
+    observation->audio_ready =
+        cv_machine_copy_audio_block(machine, observation->samples,
+                                    CV_AUDIO_MAX_SAMPLES_PER_ADVANCE,
+                                    &observation->audio) == CV_STATUS_OK;
+    memcpy(observation->ram, machine->ram, (size_t)CV_RAM_SIZE_BYTES);
+    observation->guest_ticks = machine->guest_ticks;
+}
+
+static int observations_equal(const oracle_observation *left,
+                              const oracle_observation *right) {
+    if (left->audio_ready != right->audio_ready) return 0;
+    if (left->audio_ready) {
+        if (!audio_info_equal(&left->audio, &right->audio)) return 0;
+        if (left->audio.sample_count != right->audio.sample_count) return 0;
+        if (left->audio.sample_count != 0 &&
+            memcmp(left->samples, right->samples,
+                   (size_t)left->audio.sample_count * sizeof(int16_t)) != 0) {
+            return 0;
+        }
+    }
+    /* The stale pre-save epoch is intentionally absent from the loaded machine,
+       so a video comparison is meaningful only once both sides are ready. */
+    if (left->video_ready && right->video_ready) {
+        if (left->video.frame_number != right->video.frame_number ||
+            left->video.completed_at_tick != right->video.completed_at_tick ||
+            left->video.width != right->video.width ||
+            left->video.height != right->video.height ||
+            left->video.row_bytes != right->video.row_bytes ||
+            left->video.pixel_bytes != right->video.pixel_bytes ||
+            left->video.format != right->video.format ||
+            memcmp(left->pixels, right->pixels, CV_VIDEO_PIXEL_BYTES) != 0) {
+            return 0;
+        }
+    }
+    if (memcmp(left->ram, right->ram, (size_t)CV_RAM_SIZE_BYTES) != 0) return 0;
+    return left->guest_ticks == right->guest_ticks;
+}
+
+static int run_oracle_case(const uint8_t *fixture, uint64_t tick, uint64_t anchor,
+                           size_t epoch, int reset_before_load, const char *label) {
+    cv_machine *a = NULL;
+    cv_machine *b = NULL;
+    uint8_t *state = NULL;
+    size_t state_size = 0;
+    size_t written = 0;
+    uint64_t now;
+    int result = 0;
+    oracle_observation observation_a;
+    oracle_observation observation_b;
+
+    if (!create_av_machine(fixture, &a)) {
+        fprintf(stderr, "%s: could not create machine A\n", label);
+        return fail("could not create the oracle source machine");
+    }
+    if (!advance_to(a, tick)) {
+        fprintf(stderr, "%s: could not advance A to tick %llu\n",
+                label, (unsigned long long)tick);
+        goto cleanup;
+    }
+    if (cv_machine_get_state_size(a, &state_size) != CV_STATUS_OK || state_size == 0) {
+        fprintf(stderr, "%s: the state size was not reported\n", label);
+        goto cleanup;
+    }
+    state = (uint8_t *)malloc(state_size);
+    if (state == NULL) {
+        fprintf(stderr, "%s: could not allocate the state buffer\n", label);
+        goto cleanup;
+    }
+    if (cv_machine_save_state(a, state, state_size, &written) != CV_STATUS_OK ||
+        written != state_size) {
+        fprintf(stderr, "%s: save did not write the reported size\n", label);
+        goto cleanup;
+    }
+
+    if (!create_av_machine(fixture, &b)) {
+        fprintf(stderr, "%s: could not create machine B\n", label);
+        goto cleanup;
+    }
+    if (reset_before_load) {
+        if (!advance_exact(b, 5000) || cv_machine_reset(b) != CV_STATUS_OK) {
+            fprintf(stderr, "%s: could not reset machine B before load\n", label);
+            goto cleanup;
+        }
+    }
+    if (cv_machine_load_state(b, state, written) != CV_STATUS_OK) {
+        fprintf(stderr, "%s: load refused a state from an identical machine\n", label);
+        goto cleanup;
+    }
+    {
+        uint8_t pixels[CV_VIDEO_PIXEL_BYTES];
+        int16_t samples[CV_AUDIO_MAX_SAMPLES_PER_ADVANCE];
+        cv_video_frame_info video;
+        cv_audio_block_info audio;
+        if (cv_machine_copy_video_frame(b, pixels, CV_VIDEO_PIXEL_BYTES, &video) !=
+                CV_STATUS_VIDEO_NOT_READY ||
+            cv_machine_copy_audio_block(b, samples, CV_AUDIO_MAX_SAMPLES_PER_ADVANCE,
+                                        &audio) != CV_STATUS_AUDIO_NOT_READY) {
+            fprintf(stderr, "%s: post-load output was not NOT_READY\n", label);
+            goto cleanup;
+        }
+    }
+
+    now = tick;
+    while (now < anchor) {
+        uint64_t step = anchor - now;
+        if (step > (uint64_t)ORACLE_FUTURE_CHUNK) step = (uint64_t)ORACLE_FUTURE_CHUNK;
+        if (!advance_exact(a, step) || !advance_exact(b, step)) {
+            fprintf(stderr, "%s: a future advance was refused\n", label);
+            goto cleanup;
+        }
+        now += step;
+        capture_observation(a, &observation_a);
+        capture_observation(b, &observation_b);
+        if (!observations_equal(&observation_a, &observation_b)) {
+            fprintf(stderr, "%s: the loaded future diverged at tick %llu\n",
+                    label, (unsigned long long)now);
+            goto cleanup;
+        }
+    }
+
+    {
+        replay_capture capture_a;
+        replay_capture capture_b;
+        memset(&capture_a, 0, sizeof(capture_a));
+        memset(&capture_b, 0, sizeof(capture_b));
+        if (!check_epoch_semantics(a, &capture_a, epoch) ||
+            !check_epoch_semantics(b, &capture_b, epoch)) {
+            fprintf(stderr, "%s: the future endpoint did not match the independent oracle\n",
+                    label);
+            goto cleanup;
+        }
+        if (capture_a.final_video.frame_number != capture_b.final_video.frame_number ||
+            capture_a.final_video.completed_at_tick != capture_b.final_video.completed_at_tick ||
+            memcmp(capture_a.pixels, capture_b.pixels, CV_VIDEO_PIXEL_BYTES) != 0) {
+            fprintf(stderr, "%s: A and B anchor frames differed\n", label);
+            goto cleanup;
+        }
+    }
+    result = 1;
+
+cleanup:
+    free(state);
+    cv_machine_destroy(a);
+    cv_machine_destroy(b);
+    return result;
+}
+
+static int test_future_output_oracle(const char *fixture_path) {
+    static const uint32_t baseline_end[] = {REPLAY_EXPECTED_TICKS};
+    uint8_t *fixture = NULL;
+    replay_capture *baseline = NULL;
+    uint64_t tick = 0;
+    size_t index;
+    int result = 0;
+
+    if (!read_fixture(fixture_path, &fixture)) return 0;
+
+    /* Part A: an uninterrupted machine's full reset-relative timeline against
+       the independent PCM and epoch-frame literals. */
+    baseline = (replay_capture *)calloc(1, sizeof(*baseline));
+    if (baseline == NULL) {
+        free(fixture);
+        return fail("could not allocate the independent timeline capture");
+    }
+    if (!run_epoch_schedule(fixture, baseline, baseline_end, 1) ||
+        !verify_full_replay_capture(baseline, "oracle")) {
+        fail("the reset-relative independent timeline did not match its literals");
+        goto cleanup;
+    }
+    for (index = 0; index < 13; ++index) {
+        if (baseline->samples[index] != sample_values[index]) {
+            fprintf(stderr, "oracle literal sample at tick %llu expected %d actual %d\n",
+                    (unsigned long long)sample_ticks[index],
+                    (int)sample_values[index], (int)baseline->samples[index]);
+            fail("the reset-relative PCM prefix differed from its independent literal");
+            goto cleanup;
+        }
+    }
+
+    /* Part B: named-tick B-versus-A futures anchored at the next independent
+       epoch boundary (or the sample-tick literal for early ticks). */
+    if (!find_named_tick(fixture, ORACLE_PROBE_BASE, oracle_pred_instruction_boundary,
+                         &tick) ||
+        !run_oracle_case(fixture, tick, REPLAY_EXPECTED_TICKS, 0, 0,
+                         "instruction boundary")) {
+        goto cleanup;
+    }
+    if (!find_named_tick(fixture, ORACLE_PROBE_BASE, oracle_pred_mid_instruction, &tick) ||
+        !run_oracle_case(fixture, tick, REPLAY_EXPECTED_TICKS, 0, 0,
+                         "mid-instruction")) {
+        goto cleanup;
+    }
+    if (!find_named_tick(fixture, ORACLE_BUS_PROBE_BASE, oracle_pred_bus_active, &tick) ||
+        !run_oracle_case(fixture, tick, REPLAY_EXPECTED_TICKS, 0, 0,
+                         "mid-bus-cycle")) {
+        goto cleanup;
+    }
+    if (!find_named_tick(fixture, ORACLE_PROBE_BASE, oracle_pred_mid_field, &tick) ||
+        !run_oracle_case(fixture, tick, REPLAY_EXPECTED_TICKS, 0, 0, "mid-field")) {
+        goto cleanup;
+    }
+    if (!run_oracle_case(fixture, ORACLE_FIRST_COMPLETED_FIELD_TICK,
+                         REPLAY_EXPECTED_TICKS, 0, 0, "published output epoch")) {
+        goto cleanup;
+    }
+    if (!run_oracle_case(fixture, ORACLE_BEFORE_FIRST_FIELD_TICK,
+                         REPLAY_EXPECTED_TICKS, 0, 0,
+                         "before first completed field")) {
+        goto cleanup;
+    }
+    if (!find_named_tick(fixture, ORACLE_PROBE_BASE, oracle_pred_instruction_boundary,
+                         &tick) ||
+        !run_oracle_case(fixture, tick, REPLAY_EXPECTED_TICKS, 0, 1, "after reset")) {
+        goto cleanup;
+    }
+    if (!run_oracle_case(fixture, ORACLE_SECOND_EPOCH_TICK,
+                         (uint64_t)2 * REPLAY_EXPECTED_TICKS, 1, 0,
+                         "second-epoch mid-field")) {
+        goto cleanup;
+    }
+    result = 1;
+
+cleanup:
+    free(baseline);
+    free(fixture);
+    return result;
+}
+
+static int test_rewind_loop(const uint8_t *fixture) {
+    cv_machine *a = NULL;
+    cv_machine *b = NULL;
+    uint8_t *state = NULL;
+    size_t state_size = 0;
+    size_t written = 0;
+    uint64_t tick = 0;
+    uint64_t anchor = (uint64_t)REPLAY_EXPECTED_TICKS;
+    oracle_observation reference;
+    oracle_observation restored;
+    int cycle;
+    int result = 0;
+
+    if (!find_named_tick(fixture, ORACLE_PROBE_BASE, oracle_pred_mid_field, &tick)) {
+        return 0;
+    }
+    if (!create_av_machine(fixture, &a) || !advance_to(a, tick)) {
+        fail("could not prepare the rewind reference machine");
+        goto cleanup;
+    }
+    if (cv_machine_get_state_size(a, &state_size) != CV_STATUS_OK || state_size == 0) {
+        fail("the rewind state size was not reported");
+        goto cleanup;
+    }
+    state = (uint8_t *)malloc(state_size);
+    if (state == NULL) {
+        fail("could not allocate the rewind state buffer");
+        goto cleanup;
+    }
+    if (cv_machine_save_state(a, state, state_size, &written) != CV_STATUS_OK ||
+        written != state_size) {
+        fail("the rewind reference save did not write the reported size");
+        goto cleanup;
+    }
+    if (!advance_exact(a, anchor - tick)) {
+        fail("the rewind reference could not reach the anchor");
+        goto cleanup;
+    }
+    capture_observation(a, &reference);
+
+    if (!create_av_machine(fixture, &b)) {
+        fail("could not create the rewind destination machine");
+        goto cleanup;
+    }
+    for (cycle = 0; cycle < 3; ++cycle) {
+        if (cv_machine_load_state(b, state, written) != CV_STATUS_OK) {
+            fail("the rewind loop refused a valid state");
+            goto cleanup;
+        }
+        if (!advance_exact(b, anchor - tick)) {
+            fail("the rewind destination could not reach the anchor");
+            goto cleanup;
+        }
+        capture_observation(b, &restored);
+        if (!observations_equal(&reference, &restored)) {
+            fprintf(stderr, "rewind cycle %d diverged at tick %llu\n", cycle,
+                    (unsigned long long)anchor);
+            fail("a repeated save/load cycle did not reproduce the same future");
+            goto cleanup;
+        }
+    }
+    result = 1;
+
+cleanup:
+    free(state);
+    cv_machine_destroy(a);
+    cv_machine_destroy(b);
+    return result;
+}
+
+static int export_state_to(const cv_machine *machine, uint8_t *buffer, size_t size) {
+    size_t written = 0;
+    return cv_machine_save_state(machine, buffer, size, &written) == CV_STATUS_OK &&
+           written == size;
+}
+
+static int require_future_divergence(cv_machine *reference, cv_machine *mutated,
+                                     uint64_t start, uint64_t end, const char *label) {
+    uint64_t now = start;
+    oracle_observation observation_a;
+    oracle_observation observation_b;
+
+    while (now < end) {
+        uint64_t step = end - now;
+        if (step > (uint64_t)ORACLE_FUTURE_CHUNK) step = (uint64_t)ORACLE_FUTURE_CHUNK;
+        if (!advance_exact(reference, step) || !advance_exact(mutated, step)) {
+            fprintf(stderr, "control %s: a future advance was refused\n", label);
+            return 0;
+        }
+        now += step;
+        capture_observation(reference, &observation_a);
+        capture_observation(mutated, &observation_b);
+        if (!observations_equal(&observation_a, &observation_b)) return 1;
+    }
+    fprintf(stderr, "control %s: the mutated future never diverged\n", label);
+    return 0;
+}
+
+static int test_future_output_controls(const char *fixture_path) {
+    uint8_t *fixture = NULL;
+    cv_machine *reference = NULL;
+    cv_machine *mutated = NULL;
+    cv_machine *live = NULL;
+    uint8_t *valid = NULL;
+    uint8_t *candidate = NULL;
+    size_t size = 0;
+    size_t written = 0;
+    uint64_t tick = 0;
+    size_t cpu_step_off;
+    size_t cpu_iff1_off;
+    size_t bus_pins_off;
+    size_t vdp_frame_off;
+    size_t psg_sample_index_off;
+    size_t input_keypad_off;
+    const size_t identity = (size_t)CV_MACHINE_STATE_IDENTITY_OFFSET;
+    int result = 0;
+
+    if (!read_fixture(fixture_path, &fixture)) return 0;
+    if (!create_av_machine(fixture, &reference) ||
+        cv_machine_get_state_size(reference, &size) != CV_STATUS_OK || size == 0) {
+        fail("could not size the future-output control state");
+        goto cleanup;
+    }
+    cv_machine_destroy(reference);
+    reference = NULL;
+    valid = (uint8_t *)malloc(size);
+    candidate = (uint8_t *)malloc(size);
+    if (valid == NULL || candidate == NULL) {
+        fail("could not allocate the future-output control buffers");
+        goto cleanup;
+    }
+    if (!create_av_machine(fixture, &live)) {
+        fail("could not create the live control machine");
+        goto cleanup;
+    }
+
+    /* CPU continuation: zero step/iff1 mid-instruction. */
+    if (!find_named_tick(fixture, ORACLE_PROBE_BASE, oracle_pred_mid_instruction, &tick) ||
+        !create_av_machine(fixture, &reference) || !advance_to(reference, tick) ||
+        cv_machine_save_state(reference, valid, size, &written) != CV_STATUS_OK ||
+        written != size) {
+        fail("could not prepare the CPU continuation control");
+        goto cleanup;
+    }
+    cpu_step_off = oracle_field_value_offset(valid, ORACLE_BLOCK_CPU, ORACLE_CPU_STEP_FIELD);
+    cpu_iff1_off = oracle_field_value_offset(valid, ORACLE_BLOCK_CPU, ORACLE_CPU_IFF1_FIELD);
+    memcpy(candidate, valid, size);
+    oracle_write_u16(candidate + cpu_step_off, UINT16_C(0));
+    candidate[cpu_iff1_off] = UINT8_C(0);
+    recompute_state_crc(candidate, size);
+    if (!create_av_machine(fixture, &mutated) ||
+        cv_machine_load_state(mutated, candidate, size) != CV_STATUS_OK) {
+        fail("the CPU continuation control state was refused");
+        goto cleanup;
+    }
+    if (!require_future_divergence(reference, mutated, tick,
+                                   (uint64_t)REPLAY_EXPECTED_TICKS, "cpu.step")) {
+        goto cleanup;
+    }
+    cv_machine_destroy(mutated);
+    mutated = NULL;
+    cv_machine_destroy(reference);
+    reference = NULL;
+
+    /* Bus continuation: drop the serialized bus/CPU pin state at a mid-bus
+       tick. `bus_cycle_active` is a one-tick latch in this cycle-stepped
+       model (z80_tick masks control pins on a hold), so it is not observable;
+       `pins` carries the read data and address into the next tick and is the
+       load-bearing continuation field. */
+    if (!find_named_tick(fixture, ORACLE_BUS_PROBE_BASE, oracle_pred_bus_active, &tick) ||
+        !create_av_machine(fixture, &reference) || !advance_to(reference, tick) ||
+        cv_machine_save_state(reference, valid, size, &written) != CV_STATUS_OK ||
+        written != size) {
+        fail("could not prepare the bus continuation control");
+        goto cleanup;
+    }
+    bus_pins_off = oracle_field_value_offset(valid, ORACLE_BLOCK_BUS,
+                                               ORACLE_BUS_PINS_FIELD);
+    memcpy(candidate, valid, size);
+    oracle_write_u64(candidate + bus_pins_off, UINT64_C(0));
+    recompute_state_crc(candidate, size);
+    if (!create_av_machine(fixture, &mutated) ||
+        cv_machine_load_state(mutated, candidate, size) != CV_STATUS_OK) {
+        fail("the bus continuation control state was refused");
+        goto cleanup;
+    }
+    if (!require_future_divergence(reference, mutated, tick,
+                                   (uint64_t)REPLAY_EXPECTED_TICKS, "bus.pins")) {
+        goto cleanup;
+    }
+    cv_machine_destroy(mutated);
+    mutated = NULL;
+    cv_machine_destroy(reference);
+    reference = NULL;
+
+    /* Output epoch: perturb completed_frame_number and require the next
+       published frame number to diverge. */
+    tick = (uint64_t)ORACLE_FIRST_COMPLETED_FIELD_TICK;
+    if (!create_av_machine(fixture, &reference) || !advance_to(reference, tick) ||
+        cv_machine_save_state(reference, valid, size, &written) != CV_STATUS_OK ||
+        written != size) {
+        fail("could not prepare the frame-number control");
+        goto cleanup;
+    }
+    vdp_frame_off = oracle_field_value_offset(valid, ORACLE_BLOCK_VDP,
+                                              ORACLE_VDP_COMPLETED_FRAME_FIELD);
+    memcpy(candidate, valid, size);
+    oracle_write_u64(candidate + vdp_frame_off,
+                     oracle_read_u64(valid + vdp_frame_off) + UINT64_C(1));
+    recompute_state_crc(candidate, size);
+    if (!create_av_machine(fixture, &mutated) ||
+        cv_machine_load_state(mutated, candidate, size) != CV_STATUS_OK) {
+        fail("the frame-number control state was refused");
+        goto cleanup;
+    }
+    if (!advance_exact(reference, (uint64_t)REPLAY_EXPECTED_TICKS - tick) ||
+        !advance_exact(mutated, (uint64_t)REPLAY_EXPECTED_TICKS - tick)) {
+        fail("the frame-number control could not reach the next field");
+        goto cleanup;
+    }
+    {
+        uint8_t pixels_a[CV_VIDEO_PIXEL_BYTES];
+        uint8_t pixels_b[CV_VIDEO_PIXEL_BYTES];
+        cv_video_frame_info info_a;
+        cv_video_frame_info info_b;
+        if (cv_machine_copy_video_frame(reference, pixels_a, CV_VIDEO_PIXEL_BYTES, &info_a) !=
+                CV_STATUS_OK ||
+            cv_machine_copy_video_frame(mutated, pixels_b, CV_VIDEO_PIXEL_BYTES, &info_b) !=
+                CV_STATUS_OK) {
+            fail("the frame-number control did not publish a next frame");
+            goto cleanup;
+        }
+        if (info_a.frame_number == info_b.frame_number) {
+            fprintf(stderr,
+                    "control vdp.completed_frame_number: next frame numbers did not diverge\n");
+            goto cleanup;
+        }
+    }
+    cv_machine_destroy(mutated);
+    mutated = NULL;
+    cv_machine_destroy(reference);
+    reference = NULL;
+
+    /* Output epoch: perturb sample_index and require the next audio block's
+       first_sample_index to diverge. */
+    tick = (uint64_t)ORACLE_PROBE_BASE;
+    if (!create_av_machine(fixture, &reference) || !advance_to(reference, tick) ||
+        cv_machine_save_state(reference, valid, size, &written) != CV_STATUS_OK ||
+        written != size) {
+        fail("could not prepare the sample-index control");
+        goto cleanup;
+    }
+    psg_sample_index_off = oracle_field_value_offset(valid, ORACLE_BLOCK_PSG,
+                                                     ORACLE_PSG_SAMPLE_INDEX_FIELD);
+    memcpy(candidate, valid, size);
+    oracle_write_u64(candidate + psg_sample_index_off,
+                     oracle_read_u64(valid + psg_sample_index_off) + UINT64_C(1));
+    recompute_state_crc(candidate, size);
+    if (!create_av_machine(fixture, &mutated) ||
+        cv_machine_load_state(mutated, candidate, size) != CV_STATUS_OK) {
+        fail("the sample-index control state was refused");
+        goto cleanup;
+    }
+    if (!advance_exact(reference, 2000) || !advance_exact(mutated, 2000)) {
+        fail("the sample-index control could not advance");
+        goto cleanup;
+    }
+    {
+        int16_t samples_a[CV_AUDIO_MAX_SAMPLES_PER_ADVANCE];
+        int16_t samples_b[CV_AUDIO_MAX_SAMPLES_PER_ADVANCE];
+        cv_audio_block_info info_a;
+        cv_audio_block_info info_b;
+        if (cv_machine_copy_audio_block(reference, samples_a, CV_AUDIO_MAX_SAMPLES_PER_ADVANCE,
+                                        &info_a) != CV_STATUS_OK ||
+            cv_machine_copy_audio_block(mutated, samples_b, CV_AUDIO_MAX_SAMPLES_PER_ADVANCE,
+                                        &info_b) != CV_STATUS_OK) {
+            fail("the sample-index control did not publish a next block");
+            goto cleanup;
+        }
+        if (info_a.first_sample_index == info_b.first_sample_index) {
+            fprintf(stderr,
+                    "control psg.sample_index: next first_sample_index did not diverge\n");
+            goto cleanup;
+        }
+    }
+    cv_machine_destroy(mutated);
+    mutated = NULL;
+    cv_machine_destroy(reference);
+    reference = NULL;
+
+    /* Identity corruption must be refused as a mismatch before CRC. */
+    if (!create_av_machine(fixture, &reference) || !advance_to(reference, ORACLE_PROBE_BASE) ||
+        cv_machine_save_state(reference, valid, size, &written) != CV_STATUS_OK ||
+        written != size) {
+        fail("could not prepare the identity control");
+        goto cleanup;
+    }
+    memcpy(candidate, valid, size);
+    oracle_write_u64(candidate + identity + 16,
+                     oracle_read_u64(valid + identity + 16) ^ UINT64_C(1));
+    if (cv_machine_load_state(live, candidate, size) != CV_STATUS_STATE_MISMATCH) {
+        fail("control identity: a corrupted identity was not refused as a mismatch");
+        goto cleanup;
+    }
+
+    /* A payload byte without a CRC update must be refused as invalid. */
+    memcpy(candidate, valid, size);
+    candidate[oracle_field_value_offset(valid, ORACLE_BLOCK_RAM, 0)] ^= UINT8_C(0xFF);
+    if (cv_machine_load_state(live, candidate, size) != CV_STATUS_STATE_INVALID) {
+        fail("control crc: a payload mutation without a CRC update was not refused");
+        goto cleanup;
+    }
+
+    /* A later invalid field must leave the live machine byte-identical. */
+    if (!export_state_to(live, valid, size)) {
+        fail("could not export the live machine before the invalid-field control");
+        goto cleanup;
+    }
+    input_keypad_off = oracle_field_value_offset(valid, ORACLE_BLOCK_INPUT,
+                                                 ORACLE_INPUT_P0_KEYPAD_FIELD);
+    memcpy(candidate, valid, size);
+    oracle_write_u16(candidate + input_keypad_off,
+                     (uint16_t)(CV_KEYPAD_0 | CV_KEYPAD_1));
+    recompute_state_crc(candidate, size);
+    if (cv_machine_load_state(live, candidate, size) != CV_STATUS_STATE_INVALID) {
+        fail("control later_field: an invalid later field was not refused");
+        goto cleanup;
+    }
+    if (!export_state_to(live, candidate, size) || memcmp(candidate, valid, size) != 0) {
+        fail("control later_field: the refusal mutated the live machine");
+        goto cleanup;
+    }
+    result = 1;
+
+cleanup:
+    free(valid);
+    free(candidate);
+    cv_machine_destroy(reference);
+    cv_machine_destroy(mutated);
+    cv_machine_destroy(live);
+    free(fixture);
+    return result;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return fail("expected the generated coordinated av.bin path");
     if (!test_whole_vs_sample_and_field_splits(argv[1])) return 1;
@@ -867,6 +1679,20 @@ int main(int argc, char **argv) {
         free(fixture);
     }
     if (!test_real_cpu_wait_crosses_vdp_nmi_boundary()) return 1;
+    if (!test_future_output_oracle(argv[1])) return 1;
+    {
+        uint8_t *fixture = NULL;
+        if (!read_fixture(argv[1], &fixture)) return 1;
+        if (!test_rewind_loop(fixture)) {
+            free(fixture);
+            return 1;
+        }
+        if (!test_future_output_controls(argv[1])) {
+            free(fixture);
+            return 1;
+        }
+        free(fixture);
+    }
     puts("EVIDENCE replay.contract:passed");
     return 0;
 }

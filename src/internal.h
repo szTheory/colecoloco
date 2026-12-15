@@ -2,7 +2,7 @@
 #define COLECOLOCO_INTERNAL_H
 
 #include "colecoloco.h"
-#include "z80.h"
+#include "cv_z80.h"
 
 #include <stdbool.h>
 
@@ -24,7 +24,7 @@ _Static_assert(sizeof(CV_VDP_STATE_MAGIC) - 1 == CV_VDP_STATE_MAGIC_SIZE,
    and CRC-32. The payload is the identity block plus six state blocks. */
 enum {
     CV_MACHINE_STATE_MAGIC_SIZE = 8,
-    CV_MACHINE_STATE_SCHEMA_VERSION = 1,
+    CV_MACHINE_STATE_SCHEMA_VERSION = CV_STATE_SCHEMA_VERSION,
     CV_MACHINE_STATE_BLOCK_COUNT = 6,
     CV_MACHINE_STATE_HEADER_SIZE = 8 + 4 + 4 + 4 + 4 + 8 + 4,
     CV_MACHINE_STATE_CRC_OFFSET = 8 + 4 + 4 + 4 + 4 + 8,
@@ -56,6 +56,16 @@ enum {
     CV_VDP_SPRITE_LEFT_MARGIN = 32
 };
 
+/* The public field length and sample maximum follow from the raster and clock. */
+_Static_assert(CV_VDP_LINES_PER_FIELD * CV_VDP_DOTS_PER_LINE * 2 ==
+                   CV_NTSC_FIELD_TICKS * 3,
+               "a field is three master ticks per CPU tick and two per dot");
+_Static_assert(((long long)CV_NTSC_FIELD_TICKS * CV_AUDIO_SAMPLE_RATE_HZ +
+                CV_NTSC_CPU_CLOCK_HZ - 1) /
+                       CV_NTSC_CPU_CLOCK_HZ ==
+                   CV_NTSC_MAX_FIELD_AUDIO_SAMPLES,
+               "the field sample maximum is the field length in samples, rounded up");
+
 enum {
     CV_VDP_STATUS_F = 0x80,
     CV_VDP_STATUS_5S = 0x40,
@@ -85,6 +95,7 @@ _Static_assert((int)CV_VIDEO_MODE_TEXT == (int)CV_VDP_MODE_TEXT,
 _Static_assert((int)CV_VIDEO_MODE_ILLEGAL == (int)CV_VDP_MODE_ILLEGAL,
                "public and internal Illegal mode values must agree");
 
+#if defined(COLECO_ENABLE_TEST_SEAMS)
 /* Deterministic renderer work accounting. This is test instrumentation, not
    guest state, so it is deliberately excluded from CV_VDP_STATE_FIELDS. */
 typedef struct cv_vdp_work {
@@ -94,6 +105,7 @@ typedef struct cv_vdp_work {
     uint64_t background_samples;
     uint64_t composite_slots;
 } cv_vdp_work;
+#endif
 
 typedef struct cv_vdp_state {
     uint8_t vram[CV_VDP_VRAM_SIZE];
@@ -133,8 +145,10 @@ typedef struct cv_vdp_state {
     bool field_refused;
     cv_vdp_mode field_refused_mode;
     cv_video_refusal field_refused_reason;
+#if defined(COLECO_ENABLE_TEST_SEAMS)
     /* Test instrumentation, deliberately excluded from CV_VDP_STATE_FIELDS. */
     cv_vdp_work work;
+#endif
 } cv_vdp_state;
 
 /* The single state schema. One list drives export, import, comparison and the
@@ -298,6 +312,9 @@ typedef struct cv_test_wait_event {
     uint8_t psg_busy_edges;
     bool non_psg_wait;
 } cv_test_wait_event;
+
+/* Defined only in the test build of the library. */
+extern const unsigned char cv_test_seams_marker;
 #endif
 
 struct cv_machine {
@@ -326,6 +343,10 @@ struct cv_machine {
     bool read_serviced;
     uint8_t read_latch;
     uint64_t bus_signature;
+    /* Load scratch, too large for a host thread's stack. Not guest state, never
+       serialized, and read only inside cv_machine_load_state. */
+    cv_vdp_state staging_vdp;
+    cv_psg_state staging_psg;
 #if defined(COLECO_ENABLE_TEST_SEAMS)
     uint64_t test_input_pins;
     bool test_force_wait;
@@ -393,9 +414,9 @@ static inline void cv_test_set_guest_ticks(cv_machine *machine, uint64_t ticks) 
 static inline void cv_test_set_naive_sprite_scan(cv_machine *machine, bool enabled) {
     machine->test_naive_sprite_scan = enabled;
 }
-#endif
 
 uint64_t cv_vdp_work_total(const cv_vdp_work *work);
+#endif
 
 /* FNV-1a 64-bit identity digest over admitted firmware/cartridge bytes. */
 uint64_t cv_state_fnv1a64(const uint8_t *data, size_t size);

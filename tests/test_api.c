@@ -459,7 +459,19 @@ static int test_identities_and_independent_fresh_ram(const char *fixture) {
     cv_machine *right = NULL;
     cv_profile_info info;
     cv_capability_mask capabilities = 0;
+    cv_mutable_byte_span span;
+    cv_mutable_byte_span again;
     cv_advance_result progress;
+    uint8_t *state = NULL;
+    size_t state_size = 0;
+    size_t state_written = 0;
+    uint8_t byte = 0;
+    const cv_capability_mask prior_capabilities =
+        CV_CAP_FLAT_CARTRIDGE | CV_CAP_RAM_PEEK | CV_CAP_VIDEO_INDEXED_FRAME |
+        CV_CAP_STANDARD_CONTROLLER_INPUT | CV_CAP_AUDIO_PCM_S16_MONO |
+        CV_CAP_VIDEO_SPRITES | CV_CAP_VIDEO_COLLISION_STATUS |
+        CV_CAP_VIDEO_GRAPHICS_II | CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE |
+        CV_CAP_SAVE_STATE;
     const uint32_t expected_devices = CV_DEVICE_Z80A | CV_DEVICE_BASE_RAM | CV_DEVICE_VDP |
                                       CV_DEVICE_PSG | CV_DEVICE_CONTROLLER_PORT_1 |
                                       CV_DEVICE_CONTROLLER_PORT_2;
@@ -467,6 +479,12 @@ static int test_identities_and_independent_fresh_ram(const char *fixture) {
     REQUIRE(cv_machine_create(&config, &left) == CV_STATUS_OK, "left machine create failed");
     REQUIRE(cv_machine_create(&config, &right) == CV_STATUS_OK, "right machine create failed");
     REQUIRE(zero_ram(left) && zero_ram(right), "fresh instances must each start with zero RAM");
+    REQUIRE(cv_machine_get_memory_span(left, CV_MEMORY_SYSTEM_RAM, &span) == CV_STATUS_OK &&
+                span.data != NULL && span.size == CV_RAM_SIZE_BYTES,
+            "the system-RAM span must be the exact 1 KiB machine RAM");
+    REQUIRE(cv_machine_get_memory_span(left, CV_MEMORY_SYSTEM_RAM, &again) == CV_STATUS_OK &&
+                again.data == span.data && again.size == span.size,
+            "consecutive span queries must report the same borrowed pointer");
     memset(&info, 0xA5, sizeof(info));
     REQUIRE(cv_machine_get_profile_info(left, &info) == CV_STATUS_OK,
             "profile query failed");
@@ -483,19 +501,52 @@ static int test_identities_and_independent_fresh_ram(const char *fixture) {
                 info.cartridge_size_bytes == 0,
             "profile query must identify only the selected model and its physical inventory");
     REQUIRE(cv_machine_get_capabilities(left, &capabilities) == CV_STATUS_OK &&
-                (capabilities & (CV_CAP_FLAT_CARTRIDGE | CV_CAP_RAM_PEEK |
-                                 CV_CAP_VIDEO_INDEXED_FRAME |
-                                 CV_CAP_STANDARD_CONTROLLER_INPUT |
-                                 CV_CAP_AUDIO_PCM_S16_MONO | CV_CAP_VIDEO_SPRITES |
-                                 CV_CAP_VIDEO_COLLISION_STATUS | CV_CAP_VIDEO_GRAPHICS_II |
-                                 CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE)) ==
-                    (CV_CAP_FLAT_CARTRIDGE | CV_CAP_RAM_PEEK | CV_CAP_VIDEO_INDEXED_FRAME |
-                     CV_CAP_STANDARD_CONTROLLER_INPUT | CV_CAP_AUDIO_PCM_S16_MONO |
-                     CV_CAP_VIDEO_SPRITES | CV_CAP_VIDEO_COLLISION_STATUS |
-                     CV_CAP_VIDEO_GRAPHICS_II | CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE),
-            "capabilities must include the known cartridge, RAM, frame, input, audio and appended video contracts");
+                (capabilities & prior_capabilities) == prior_capabilities &&
+                (capabilities & CV_CAP_RAM_WRITE) == CV_CAP_RAM_WRITE,
+            "capabilities must include the known contracts and the RAM-write span");
+    REQUIRE((capabilities & ~CV_CAP_RAM_WRITE) == prior_capabilities,
+            "advertising RAM write must not change the prior capability bits");
     REQUIRE(load_fixture(left, fixture) && run_to_marker(left),
             "left guest failed to run independently");
+    REQUIRE(cv_machine_get_memory_span(left, CV_MEMORY_SYSTEM_RAM, &again) == CV_STATUS_OK &&
+                again.data == span.data,
+            "advance, load and run must not move the borrowed RAM span");
+    span.data[0] = UINT8_C(0x5A);
+    span.data[CV_RAM_SIZE_BYTES - 1] = UINT8_C(0xA5);
+    REQUIRE(cv_machine_peek_ram(left, UINT16_C(0x6000), &byte) == CV_STATUS_OK &&
+                byte == UINT8_C(0x5A) &&
+                cv_machine_peek_ram(left, UINT16_C(0x63FF), &byte) == CV_STATUS_OK &&
+                byte == UINT8_C(0xA5),
+            "a span write must be visible through the guest RAM window");
+    REQUIRE(cv_machine_get_state_size(left, &state_size) == CV_STATUS_OK && state_size > 0,
+            "state size query failed");
+    state = (uint8_t *)malloc(state_size);
+    REQUIRE(state != NULL, "could not allocate a state buffer");
+    REQUIRE(cv_machine_save_state(left, state, state_size, &state_written) == CV_STATUS_OK &&
+                state_written == state_size,
+            "state save failed");
+    span.data[0] = UINT8_C(0x11);
+    span.data[CV_RAM_SIZE_BYTES - 1] = UINT8_C(0x22);
+    REQUIRE(cv_machine_load_state(left, state, state_size) == CV_STATUS_OK,
+            "state load failed");
+    REQUIRE(cv_machine_get_memory_span(left, CV_MEMORY_SYSTEM_RAM, &again) == CV_STATUS_OK &&
+                again.data == span.data,
+            "a state load must not move the borrowed RAM span");
+    REQUIRE(cv_machine_peek_ram(left, UINT16_C(0x6000), &byte) == CV_STATUS_OK &&
+                byte == UINT8_C(0x5A) &&
+                cv_machine_peek_ram(left, UINT16_C(0x63FF), &byte) == CV_STATUS_OK &&
+                byte == UINT8_C(0xA5),
+            "a state save must capture a span write");
+    free(state);
+    state = NULL;
+    REQUIRE(cv_machine_reset(left) == CV_STATUS_OK, "reset failed");
+    REQUIRE(cv_machine_get_memory_span(left, CV_MEMORY_SYSTEM_RAM, &again) == CV_STATUS_OK &&
+                again.data == span.data,
+            "reset must not move the borrowed RAM span");
+    REQUIRE(load_fixture(left, fixture), "cartridge replacement failed");
+    REQUIRE(cv_machine_get_memory_span(left, CV_MEMORY_SYSTEM_RAM, &again) == CV_STATUS_OK &&
+                again.data == span.data,
+            "cartridge replacement must not move the borrowed RAM span");
     REQUIRE(zero_ram(right), "guest execution on one machine changed another machine's RAM");
     cv_machine_destroy(left);
     cv_machine_destroy(right);
@@ -783,6 +834,25 @@ static int test_refusal_transactionality(const char *fixture) {
               "refused capability query changed its caller output");
     API_CHECK(cv_machine_get_capabilities(machine, NULL) == CV_STATUS_INVALID_ARGUMENT,
               "capability query with no output pointer must be refused");
+    {
+        uint8_t sentinel = UINT8_C(0x5A);
+        cv_mutable_byte_span span;
+        cv_mutable_byte_span span_before;
+        span.data = &sentinel;
+        span.size = 7;
+        span_before = span;
+        API_CHECK(cv_machine_get_memory_span(NULL, CV_MEMORY_SYSTEM_RAM, &span) ==
+                      CV_STATUS_INVALID_ARGUMENT &&
+                      memcmp(&span, &span_before, sizeof(span)) == 0,
+                  "RAM span query on a NULL machine changed its output");
+        API_CHECK(cv_machine_get_memory_span(machine, CV_MEMORY_SYSTEM_RAM, NULL) ==
+                      CV_STATUS_INVALID_ARGUMENT,
+                  "RAM span query with no output pointer must be refused");
+        API_CHECK(cv_machine_get_memory_span(machine, (cv_memory_region)7, &span) ==
+                      CV_STATUS_INVALID_ARGUMENT &&
+                      memcmp(&span, &span_before, sizeof(span)) == 0,
+                  "an unknown memory region changed its output");
+    }
     API_CHECK(cv_machine_peek_ram(NULL, UINT16_C(0x6000), &byte) ==
                   CV_STATUS_INVALID_ARGUMENT && byte == UINT8_C(0x5A),
               "RAM peek on a NULL machine changed its output sentinel");
