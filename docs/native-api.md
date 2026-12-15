@@ -30,7 +30,15 @@ With no install rules, the target belongs to no export set. A parent that links
 it into its own static library and then calls `install(EXPORT ...)` on that
 library gets a CMake generate error. Link it as
 `$<BUILD_INTERFACE:ColecoLoco::core>`, in which case whoever links the installed
-library must also link ColecoLoco, or use the installed package instead.
+library must also link ColecoLoco, or use the installed package instead. A
+parent that wants ColecoLoco installed with its own library can instead add the
+target to its export set:
+
+```cmake
+include(GNUInstallDirs)
+install(TARGETS colecoloco_core EXPORT yourTargets
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+```
 
 The default top-level build has `BUILD_TESTING` on, so it also builds the
 diagnostics and needs Python. To install diagnostics without the tests, add

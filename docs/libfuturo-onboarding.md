@@ -21,6 +21,9 @@ proposed.
 
 Source tag to pin: `v0.4.0-preview.1`
 
+To pin by commit instead, that tag is
+`b7c601de21dd815507ff8e8dab6af582aa48dd97`.
+
 ## Get the library
 
 A library build needs a C11 compiler and CMake 3.21 or newer, and nothing else.
@@ -30,6 +33,16 @@ Add the source to your build, which gives only the library target:
 ```cmake
 add_subdirectory(colecoloco)
 target_link_libraries(your_target PRIVATE ColecoLoco::core)
+```
+
+If `your_target` is a static library that you export with `install(EXPORT ...)`,
+CMake stops with an error saying the ColecoLoco target is not in an export set.
+Add it to your export set, so that it is installed with yours:
+
+```cmake
+include(GNUInstallDirs)
+install(TARGETS colecoloco_core EXPORT yourTargets
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 ```
 
 Or install it and find the package:
@@ -109,6 +122,10 @@ To build and install them with the library, add
 install under `share/colecoloco/diagnostic`, and the package sets
 `ColecoLoco_DIAGNOSTIC_DIR` to that directory.
 
+The option works only when ColecoLoco is the top-level project. In a parent
+build it produces nothing and reports no error, so build the fetched source on
+its own to get the fixtures.
+
 ## Suggested input layout
 
 This is the layout of the host consumer in `tests/host_consumer/host.c`. It is a
@@ -162,7 +179,8 @@ It asserts the following and no more.
   pressed on field 5, it equals the expected tone sample for sample.
 - **Input.** The layout above reaches the guest on both ports: each direction
   and fire bit, keypad codes 1 to 12, and `0x00C26211` giving guest bytes
-  `3E 73 7D 36`. Opposite directions, unused codes and reserved bits act as
+  `3E 73 7D 36` (player 1 joystick, player 2 joystick, player 1 keypad,
+  player 2 keypad). Opposite directions, unused codes and reserved bits act as
   neutral, which is the consumer's own unpacking rule. The OR hazard is
   observed.
 - **Save and restore.** After restoring a saved state, four further fields
