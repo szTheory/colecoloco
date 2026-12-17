@@ -1,13 +1,41 @@
 name: check
 
+# macOS qualification: weekly when main has changed, by hand, and as a release
+# gate. Pull requests run on Linux only (linux-libretro.yml); a Linux pass is
+# not evidence for macOS.
 on:
   workflow_dispatch:
+  workflow_call:
+  schedule:
+    - cron: '17 6 * * 1'
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
+  changed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.last.outputs.run }}
+    steps:
+      - name: Compare with the last successful run
+        id: last
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            count=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/check.yml/runs?status=success&head_sha=$GITHUB_SHA" -q .total_count)
+            if [ "$count" != 0 ]; then run=false; fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   check:
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
     runs-on: macos-26
     timeout-minutes: 20
     steps:

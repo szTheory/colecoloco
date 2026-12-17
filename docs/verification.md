@@ -452,22 +452,28 @@ The canonical `tools/check.py` runner requires POSIX process-group supervision
 to enforce bounded output and clean up timed-out subprocesses. This qualification
 harness restriction is separate from the portable C11 core and CMake build floors.
 
-## Prepared manual workflow
+## Hosted workflows
 
-`.github/workflows/check.yml` has only the `workflow_dispatch` trigger and one
-`macos-26` arm64 job with a 20-minute limit and `contents: read`. It checks out using
-the verified immutable `actions/checkout` v7.0.1 commit pin with credential
-persistence disabled, then runs exactly `python3 tools/check.py`. The workflow
-does not install project dependencies or add cache, upload, matrix or release
-steps. The pin and local lint are mitigations for the external action/hosted
-runner boundary; a hosted run of the check workflow passed on the commit of the
-previous public preview, in about 4 minutes 33 seconds (start to last update as
-reported by the host); none is recorded for this version before publication. The
-checked-in workflow passes local `actionlint` 1.7.12. Run `actionlint` locally when changing the
-workflow, and verify any action version update against its public release and
-commit before changing the immutable pin.
+Pull requests and pushes to `main` run `.github/workflows/linux-libretro.yml`,
+on Linux only: the canonical `tools/check.py`, then the libretro build, adapter
+smoke test, package and a load of the packaged core. The one job named
+`ci-required` fails unless every other job succeeded. A Linux pass is not
+evidence for macOS.
 
-References: [GitHub's `workflow_dispatch` event](https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#workflow_dispatch),
+`.github/workflows/check.yml` runs `python3 tools/check.py` on one `macos-26`
+arm64 job. It runs weekly when `main` has no successful run yet, by hand, and as
+a release gate. `.github/workflows/release.yml` publishes only after both gates
+succeed for the tagged commit, and publishes the artifact that was tested. A
+manual run of it rehearses the gates and publishes nothing. No Windows build is
+made or claimed.
+
+Each action is pinned to a commit. A hosted run of the check workflow passed on
+the commit of the previous public preview; none is recorded for this version
+before publication. Run `actionlint` locally when changing a workflow, and
+verify any action version update against its public release and commit before
+changing a pin.
+
+References: [GitHub's reusable workflows](https://docs.github.com/en/actions/using-workflows/reusing-workflows),
 [workflow token permissions](https://docs.github.com/en/actions/security-for-github-actions/security-guides/automatic-token-authentication),
 and [actions/checkout v7.0.1](https://github.com/actions/checkout/releases/tag/v7.0.1).
 
