@@ -22,11 +22,11 @@ int main(void) {
         return 1;
     }
     if (CV_NTSC_CPU_CLOCK_HZ != 3579545 || CV_NTSC_FIELD_TICKS != 59736 ||
-        CV_NTSC_MAX_FIELD_AUDIO_SAMPLES != 802 || CV_STATE_SCHEMA_VERSION != 1) {
+        CV_NTSC_MAX_FIELD_AUDIO_SAMPLES != 802 || CV_STATE_SCHEMA_VERSION != 3) {
         fprintf(stderr, "embedding parent: a public constant changed\n");
         return 1;
     }
-    if (strcmp(CV_VERSION_STRING, "0.7.0") != 0) {
+    if (strcmp(CV_VERSION_STRING, "0.8.0") != 0) {
         fprintf(stderr, "embedding parent: header version is %s\n", CV_VERSION_STRING);
         return 1;
     }

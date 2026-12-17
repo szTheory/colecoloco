@@ -2,7 +2,7 @@
 """Run the opt-in native compatibility checks on original fixtures."""
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import io
 import json
@@ -293,7 +293,23 @@ def check_state(old_repo, work):
     run(binary, *fixtures, capture, "resume", checkpoint, timeout=10)
     actual = read_capture(capture_bytes(capture), version, revision,
                           first_field=CHECKPOINT_FIELD + 1, require_activity=False)
-    difference = first_difference(expected[CHECKPOINT_FIELD:], actual, CHECKPOINT_FIELD + 1)
+    # The producer is the oracle for video and field metadata. Its PCM is not one:
+    # it point-samples, and behavior revision 5 averages each sample interval. PCM
+    # must instead match an uninterrupted run of the current core.
+    uninterrupted = work / "uninterrupted.capture"
+    run(binary, *fixtures, uninterrupted, "save", work / "current.state", timeout=10)
+    reference_fields = read_capture(capture_bytes(uninterrupted), version, revision)
+    producer_tail = expected[CHECKPOINT_FIELD:]
+    difference = first_difference(
+        producer_tail,
+        [replace(field, pcm=old_field.pcm) for field, old_field in zip(actual, producer_tail)],
+        CHECKPOINT_FIELD + 1)
+    if difference is None:
+        difference = first_difference(reference_fields[CHECKPOINT_FIELD:], actual,
+                                      CHECKPOINT_FIELD + 1)
+    producer_pcm = ("match" if all(field.pcm == old_field.pcm
+                                   for field, old_field in zip(actual, producer_tail))
+                    else "different")
 
     discarded = work / "control.capture"
     expect_resume_failure(binary, fixtures, discarded, work / "absent.state",
@@ -320,7 +336,9 @@ def check_state(old_repo, work):
                      "installed_archive_sha256": current_digest},
         "checkpoint": {"name": "gem-grid-playing-field-8", "field": CHECKPOINT_FIELD,
                        "tick": CHECKPOINT_FIELD * FIELD_TICKS, "sha256": checkpoint_digest},
-        "expected": "uninterrupted producer fields 9–10 and literal Gem Grid start guest RAM",
+        "expected": ("video and metadata of uninterrupted producer fields 9–10, PCM of "
+                     "uninterrupted current-core fields 9–10, literal Gem Grid start guest RAM"),
+        "producer_pcm": producer_pcm,
         "observed": {"fields": len(actual),
                      "samples": sum(field.metadata[METADATA.index("sample_count")] for field in actual),
                      "import": "accepted"},

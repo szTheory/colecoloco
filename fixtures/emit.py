@@ -1461,7 +1461,7 @@ def av_test_evidence(av_fixture: bytes) -> dict[str, object]:
     """Return checked provenance for the installed consumer's probes and replay."""
     consumer_path = Path(__file__).resolve().parents[1] / "tests/consumer/av.c"
     consumer_digest = digest(consumer_path.read_bytes())
-    acceptance_ticks = [38, 87, 136, 185, 234]
+    acceptance_ticks = [40, 91, 142, 193, 244]
     specs = (
         (
             "reset_silence", [], 16600,
@@ -1471,27 +1471,27 @@ def av_test_evidence(av_fixture: bytes) -> dict[str, object]:
         ),
         (
             "continuation_tone", [0x3F, 0x84, 0x03, 0x02, 0x90], 16600,
-            {"formula": "For sample k at t=ceil(k*3579545/48000), output 0 before t=234; then -4096 while floor(t/576) is even and +4096 while odd. The 0x02 continuation precedes the 0x90 volume latch, producing period 36 without resetting the /16 divider phase.",
+            {"formula": "Level at tick t: 0 before t=244; then -4096 while floor(t/576) is even and +4096 while odd. Sample k averages the level over the ticks after ceil((k-1)*3579545/48000) through ceil(k*3579545/48000), truncated toward zero. The 0x02 continuation precedes the 0x90 volume latch, producing period 36 without resetting the /16 divider phase.",
              "anchor_ticks": [75, 150, 224, 299, 373, 448, 523, 597, 672],
-             "anchor_samples": [0, 0, 0, -4096, -4096, -4096, -4096, 4096, 4096]},
+             "anchor_samples": [0, 0, 0, -3058, -4096, -4096, -4096, -1660, 4096]},
         ),
         (
             "periodic_noise", [0xE0, 0xF0], 16600,
-            {"formula": "At sample tick t, remain zero before accepted volume write 87; then output +4096 when the newest 512-clock LFSR output bit is 1, otherwise -4096. Count shifts from accepted control write 38 using floor((t-38+1)/512).",
+            {"formula": "Level at tick t: zero before accepted volume write 91; then +4096 when the newest 512-clock LFSR output bit is 1, otherwise -4096. Count shifts from accepted control write 40 using floor((t-40+1)/512). Each sample averages the level over its interval, truncated toward zero.",
              "shift_period_clocks": 512,
              "first_32_output_bits": "00000000000000100000000000000100"},
         ),
         (
             "white_noise", [0xE4, 0xF0], 16600,
-            {"formula": "At sample tick t, remain zero before accepted volume write 87; then output +4096 when the newest 512-clock LFSR output bit is 1, otherwise -4096. Count shifts from accepted control write 38 using floor((t-38+1)/512).",
+            {"formula": "Level at tick t: zero before accepted volume write 91; then +4096 when the newest 512-clock LFSR output bit is 1, otherwise -4096. Count shifts from accepted control write 40 using floor((t-40+1)/512). Each sample averages the level over its interval, truncated toward zero.",
              "shift_period_clocks": 512,
              "first_32_output_bits": "00000000000000100000000000001100"},
         ),
         (
             "tone_mute", [0x3F, 0x84, 0x03, 0x90, 0x9F], 2000,
-            {"formula": "For sample tick t, output -4096 only when 185<=t<234; output zero otherwise. The tone's first period-52 toggle is at 832, after the mute write.",
+            {"formula": "Level at tick t: -4096 when 193<=t<244, zero otherwise. Each sample averages the level over its interval, truncated toward zero. The tone's first period-52 toggle is at 832, after the mute write.",
              "anchor_ticks": [75, 150, 224, 299, 373],
-             "anchor_samples": [0, 0, -4096, 0, 0]},
+             "anchor_samples": [0, 0, -1771, -1037, 0]},
         ),
     )
     probes: dict[str, object] = {
@@ -1504,9 +1504,9 @@ def av_test_evidence(av_fixture: bytes) -> dict[str, object]:
             "accepted_guest_ticks": acceptance_ticks[:4],
             "expected_sample_ticks": [75, 150, 224, 299, 373, 448, 523, 597,
                                       672, 746, 821, 895, 970],
-            "expected_samples": [0, 0, -4096, -4096, -4096, -4096, -4096,
-                                 -4096, -4096, -4096, -4096, 4096, 4096],
-            "formula": "For sample tick t, output zero before 185; afterward output -4096 while floor(t/832) is even and +4096 while odd.",
+            "expected_samples": [0, 0, -1771, -4096, -4096, -4096, -4096,
+                                 -4096, -4096, -4096, -4096, 2988, 4096],
+            "formula": "Level at tick t: zero before 193; afterward -4096 while floor(t/832) is even and +4096 while odd. Each sample averages the level over its interval, truncated toward zero.",
         }
     }
     for name, writes, ticks, expected_pcm in specs:
@@ -1577,12 +1577,12 @@ def av_test_evidence(av_fixture: bytes) -> dict[str, object]:
             "sample_count": 6408,
             "tick_end": 477888,
             "accepted_boot_writes": ["3f", "84", "03", "90"],
-            "accepted_guest_ticks": [38, 87, 136, 185],
+            "accepted_guest_ticks": [40, 91, 142, 193],
             "period": 52,
             "divider": 16,
             "first_toggle_tick": 832,
             "amplitude": [-4096, 4096],
-            "formula": "For sample event tick t, output zero before 185; afterward output -4096 while floor(t/832) is even and +4096 while odd.",
+            "formula": "Level at tick t: zero before 193; afterward -4096 while floor(t/832) is even and +4096 while odd. Sample k averages the level over the ticks after ceil((k-1)*3579545/48000) through ceil(k*3579545/48000), truncated toward zero.",
             "expectation_use": "Compare each indexed sample in every run; hashes or cross-run agreement supplement, but do not replace, this literal formula.",
         },
         "rights": "Replay code and vectors are original project-authored Apache-2.0 work; no external assets or protected firmware/game bytes.",
@@ -1622,15 +1622,15 @@ def av_oracle() -> dict[str, object]:
         "audio": {
             "port_low_byte": "e0",
             "boot_writes_in_order": ["3f", "84", "03", "90"],
-            "accepted_guest_ticks": [38, 87, 136, 185],
-            "schedule_basis": "Reset JP is 11 T-states including the established one-M1 wait; LD SP,nn and LD A,n are 11 and 8; OUT (n),A reaches its first I/O write request after 8 T-states. The acceptance T is busy edge 1, leaving 31 held samples before the next instruction progresses. Thus the four source-derived write acceptances are 38, 87, 136 and 185, frozen before runtime trace comparison.",
+            "accepted_guest_ticks": [40, 91, 142, 193],
+            "schedule_basis": "Reset JP is 11 T-states including the established one-M1 wait; LD SP,nn and LD A,n are 11 and 8; OUT (n),A raises its I/O write request on its 10th T-state (a 5 T-state opcode fetch with its wait, a 3 T-state operand read, then the second I/O clock). The acceptance T is busy edge 1, leaving 31 held samples, then 2 remaining I/O T-states, before the next instruction. Thus the four write acceptances are 40, 91, 142 and 193. An earlier schedule of 38, 87, 136 and 185 did not agree with the bus trace; these figures were checked against it.",
             "tone0_period": 52,
             "tone0_attenuation": 0,
             "first_period52_toggle_tick": 832,
             "sample_rate_hz": 48000,
             "sample_ticks": [75, 150, 224, 299, 373, 448, 523, 597, 672, 746, 821, 895, 970],
-            "samples_at_sample_ticks": [0, 0, -4096, -4096, -4096, -4096, -4096, -4096, -4096, -4096, -4096, 4096, 4096],
-            "expectation_basis": "Volume is disabled at sample ticks 75 and 150, enabled at 185, and tone output first toggles at 832. Expected integers follow the declared model mixer and are not analog or physical-board measurements.",
+            "samples_at_sample_ticks": [0, 0, -1771, -4096, -4096, -4096, -4096, -4096, -4096, -4096, -4096, 2988, 4096],
+            "expectation_basis": "Each sample averages the mix over its ticks. Volume is disabled at sample ticks 75 and 150, enabled at 193, and tone output first toggles at 832. Expected integers follow the declared model mixer and are not analog or physical-board measurements.",
         },
         "nmi": {
             "status_port": "a1",

@@ -27,6 +27,11 @@ static int have_frame;
 
 static int joypad[2][16];
 static int keyboard[512];
+/* What the adapter can read: the values latched by its last poll. */
+static int latched_joypad[2][16];
+static int latched_keyboard[512];
+static int polled;
+static unsigned early_reads;
 
 static const char *option_modifier;
 static const char *option_layout;
@@ -38,6 +43,72 @@ static const struct retro_input_descriptor *descriptors;
 static unsigned descriptor_count;
 
 static int failures;
+
+/* A frontend keeps one label per port and button, and a later entry replaces an
+ * earlier one, so each pair has exactly one entry with this whole label. */
+static const struct {
+    unsigned id;
+    const char *label;
+} expected_labels[] = {
+    {RETRO_DEVICE_ID_JOYPAD_UP, "D-pad Up / Keypad 8 (hold L3)"},
+    {RETRO_DEVICE_ID_JOYPAD_DOWN, "D-pad Down / Keypad 9 (hold L3)"},
+    {RETRO_DEVICE_ID_JOYPAD_LEFT, "D-pad Left / Keypad * (hold L3)"},
+    {RETRO_DEVICE_ID_JOYPAD_RIGHT, "D-pad Right / Keypad # (hold L3)"},
+    {RETRO_DEVICE_ID_JOYPAD_B, "Left Fire / Keypad 1 (hold L3)"},
+    {RETRO_DEVICE_ID_JOYPAD_A, "Right Fire / Keypad 0 (hold L3)"},
+    {RETRO_DEVICE_ID_JOYPAD_X, "Keypad 2 (hold L3)"},
+    {RETRO_DEVICE_ID_JOYPAD_Y, "Keypad 3 (hold L3)"},
+    {RETRO_DEVICE_ID_JOYPAD_L, "Purple Fire / Keypad 4 (hold L3)"},
+    {RETRO_DEVICE_ID_JOYPAD_R, "Blue Fire / Keypad 5 (hold L3)"},
+    {RETRO_DEVICE_ID_JOYPAD_L2, "Keypad 6 (hold L3)"},
+    {RETRO_DEVICE_ID_JOYPAD_R2, "Keypad 7 (hold L3)"},
+};
+
+static void check_descriptors(void) {
+    const unsigned labels = sizeof(expected_labels) / sizeof(expected_labels[0]);
+    unsigned i;
+    unsigned j;
+    unsigned port;
+
+    if (!descriptors) {
+        fprintf(stderr, "FAIL: no input descriptors were registered\n");
+        failures++;
+        return;
+    }
+    for (i = 0; i < descriptor_count; i++) {
+        for (j = 0; j < i; j++) {
+            if (descriptors[i].port == descriptors[j].port &&
+                descriptors[i].device == descriptors[j].device &&
+                descriptors[i].index == descriptors[j].index &&
+                descriptors[i].id == descriptors[j].id) {
+                fprintf(stderr, "FAIL: descriptor port=%u id=%u repeats\n",
+                        descriptors[i].port, descriptors[i].id);
+                failures++;
+            }
+        }
+    }
+    for (port = 0; port < 2; port++) {
+        for (j = 0; j < labels; j++) {
+            for (i = 0; i < descriptor_count; i++) {
+                if (descriptors[i].port == port &&
+                    descriptors[i].device == RETRO_DEVICE_JOYPAD &&
+                    descriptors[i].id == expected_labels[j].id &&
+                    strcmp(descriptors[i].description, expected_labels[j].label) == 0)
+                    break;
+            }
+            if (i == descriptor_count) {
+                fprintf(stderr, "FAIL: port %u has no descriptor \"%s\"\n",
+                        port, expected_labels[j].label);
+                failures++;
+            }
+        }
+    }
+    if (descriptor_count != 2u * labels) {
+        fprintf(stderr, "FAIL: %u descriptors, expected %u\n",
+                descriptor_count, 2u * labels);
+        failures++;
+    }
+}
 
 static uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
     return (uint16_t)(((uint16_t)(r & 0xF8u) << 8) |
@@ -158,13 +229,19 @@ static size_t audio_batch_cb(const int16_t *data, size_t frames) {
     return frames;
 }
 
-static void input_poll_cb(void) {}
+static void input_poll_cb(void) {
+    memcpy(latched_joypad, joypad, sizeof(latched_joypad));
+    memcpy(latched_keyboard, keyboard, sizeof(latched_keyboard));
+    polled = 1;
+}
 
 static int16_t input_state_cb(unsigned port, unsigned device, unsigned index, unsigned id) {
+    if (!polled)
+        early_reads++;
     if (device == RETRO_DEVICE_JOYPAD && index == 0 && port < 2 && id < 16)
-        return joypad[port][id] ? 1 : 0;
+        return latched_joypad[port][id] ? 1 : 0;
     if (device == RETRO_DEVICE_KEYBOARD && id < 512)
-        return keyboard[id] ? 1 : 0;
+        return latched_keyboard[id] ? 1 : 0;
     return 0;
 }
 
@@ -192,8 +269,10 @@ static void set_options(const char *modifier, const char *layout, const char *su
 
 static void run_fields(void) {
     unsigned i;
-    for (i = 0; i < EXPECTED_FIELDS; i++)
+    for (i = 0; i < EXPECTED_FIELDS; i++) {
         retro_run();
+        polled = 0;
+    }
 }
 
 static int decode_unexpected;
@@ -243,10 +322,6 @@ static void check_scan(const char *name, uint8_t p1_joy, uint8_t p1_keypad,
 int main(int argc, char **argv) {
     struct retro_system_info system_info;
     struct retro_game_info game;
-    unsigned i;
-    unsigned port0 = 0;
-    unsigned port1 = 0;
-    unsigned keypad_descriptors = 0;
 
     if (argc != 3) {
         fprintf(stderr, "usage: %s <system-dir> <adapter-input-cartridge>\n", argv[0]);
@@ -269,26 +344,7 @@ int main(int argc, char **argv) {
                 options_registered);
         failures++;
     }
-    if (!descriptors) {
-        fprintf(stderr, "FAIL: no input descriptors were registered\n");
-        failures++;
-    } else {
-        for (i = 0; i < descriptor_count; i++) {
-            if (descriptors[i].port == 0)
-                port0++;
-            else if (descriptors[i].port == 1)
-                port1++;
-            if (descriptors[i].description &&
-                strstr(descriptors[i].description, "Keypad") != NULL)
-                keypad_descriptors++;
-        }
-        if (port0 != 18 || port1 != 18 || keypad_descriptors != 24) {
-            fprintf(stderr,
-                    "FAIL: descriptors port0=%u port1=%u keypad=%u, expected 18/18/24\n",
-                    port0, port1, keypad_descriptors);
-            failures++;
-        }
-    }
+    check_descriptors();
 
     retro_get_system_info(&system_info);
     printf("library=%s version=%s options=%u descriptors=%u\n",
@@ -412,6 +468,129 @@ int main(int argc, char **argv) {
     run_fields();
     check_scan("keyboard equals alias", 0x7F, 0x76, 0x7F);
 
+    /* L and R are the two extra fire buttons; under the keypad modifier they
+     * stay keypad 4 and 5 whatever the suppress option says. */
+    clear_input();
+    set_options(NULL, NULL, NULL);
+    press(0, RETRO_DEVICE_ID_JOYPAD_L);
+    run_fields();
+    check_scan("port 0 L", 0x7F, 0x78, 0x7F);
+
+    clear_input();
+    set_options(NULL, NULL, NULL);
+    press(0, RETRO_DEVICE_ID_JOYPAD_R);
+    run_fields();
+    check_scan("port 0 R", 0x7F, 0x74, 0x7F);
+
+    clear_input();
+    set_options(NULL, NULL, NULL);
+    press(0, RETRO_DEVICE_ID_JOYPAD_L);
+    press(0, RETRO_DEVICE_ID_JOYPAD_R);
+    run_fields();
+    check_scan("port 0 L+R", 0x7F, 0x70, 0x7F);
+
+    clear_input();
+    set_options(NULL, NULL, NULL);
+    press(1, RETRO_DEVICE_ID_JOYPAD_L);
+    run_fields();
+    check_scan("port 1 L", 0x7F, 0x7F, 0x78);
+
+    clear_input();
+    set_options(NULL, NULL, NULL);
+    press(1, RETRO_DEVICE_ID_JOYPAD_R);
+    run_fields();
+    check_scan("port 1 R", 0x7F, 0x7F, 0x74);
+
+    clear_input();
+    set_options(NULL, NULL, "On");
+    press(0, RETRO_DEVICE_ID_JOYPAD_L3);
+    press(0, RETRO_DEVICE_ID_JOYPAD_L);
+    run_fields();
+    check_scan("suppress On L3+L", 0x7F, 0x72, 0x7F);
+
+    clear_input();
+    set_options(NULL, NULL, "Off");
+    press(0, RETRO_DEVICE_ID_JOYPAD_L3);
+    press(0, RETRO_DEVICE_ID_JOYPAD_L);
+    run_fields();
+    check_scan("suppress Off L3+L", 0x7F, 0x72, 0x7F);
+
+    clear_input();
+    set_options(NULL, NULL, "Off");
+    press(0, RETRO_DEVICE_ID_JOYPAD_L3);
+    press(0, RETRO_DEVICE_ID_JOYPAD_R);
+    run_fields();
+    check_scan("suppress Off L3+R", 0x7F, 0x73, 0x7F);
+
+    /* Fire, keyboard keypad and modifier combinations with L and R. */
+    clear_input();
+    set_options(NULL, NULL, NULL);
+    press(0, RETRO_DEVICE_ID_JOYPAD_B);
+    press(0, RETRO_DEVICE_ID_JOYPAD_L);
+    run_fields();
+    check_scan("B+L", 0x3F, 0x78, 0x7F);
+
+    clear_input();
+    set_options(NULL, NULL, NULL);
+    press(0, RETRO_DEVICE_ID_JOYPAD_A);
+    press(0, RETRO_DEVICE_ID_JOYPAD_L);
+    run_fields();
+    check_scan("A+L", 0x7F, 0x38, 0x7F);
+
+    clear_input();
+    set_options(NULL, NULL, NULL);
+    press(0, RETRO_DEVICE_ID_JOYPAD_A);
+    press(0, RETRO_DEVICE_ID_JOYPAD_R);
+    run_fields();
+    check_scan("A+R", 0x7F, 0x34, 0x7F);
+
+    clear_input();
+    set_options(NULL, NULL, NULL);
+    press(0, RETRO_DEVICE_ID_JOYPAD_R);
+    press_key(RETROK_0);
+    run_fields();
+    check_scan("keyboard 0 with pad R", 0x7F, 0x70, 0x7F);
+
+    clear_input();
+    set_options(NULL, NULL, NULL);
+    press(0, RETRO_DEVICE_ID_JOYPAD_L);
+    press_key(RETROK_2);
+    run_fields();
+    check_scan("keyboard 2 with pad L", 0x7F, 0x70, 0x7F);
+
+    clear_input();
+    set_options(NULL, NULL, NULL);
+    press(1, RETRO_DEVICE_ID_JOYPAD_L3);
+    press(1, RETRO_DEVICE_ID_JOYPAD_L);
+    run_fields();
+    check_scan("port 1 L3+L", 0x7F, 0x7F, 0x72);
+
+    clear_input();
+    set_options("Disabled", NULL, NULL);
+    press(0, RETRO_DEVICE_ID_JOYPAD_L);
+    run_fields();
+    check_scan("modifier Disabled L", 0x7F, 0x78, 0x7F);
+
+    clear_input();
+    set_options("Disabled", NULL, NULL);
+    press(0, RETRO_DEVICE_ID_JOYPAD_R);
+    run_fields();
+    check_scan("modifier Disabled R", 0x7F, 0x74, 0x7F);
+
+    clear_input();
+    set_options("R3", NULL, NULL);
+    press(0, RETRO_DEVICE_ID_JOYPAD_R3);
+    press(0, RETRO_DEVICE_ID_JOYPAD_L);
+    run_fields();
+    check_scan("modifier R3+L", 0x7F, 0x72, 0x7F);
+
+    clear_input();
+    set_options("R3", NULL, NULL);
+    press(0, RETRO_DEVICE_ID_JOYPAD_L3);
+    press(0, RETRO_DEVICE_ID_JOYPAD_L);
+    run_fields();
+    check_scan("modifier R3 L3+L", 0x7F, 0x78, 0x7F);
+
     /* The adapter logs the active options once per load, the first input per
      * port once, and the first gamepad keypad chord once. */
     if (log_count("input options modifier=") != 1) {
@@ -440,6 +619,10 @@ int main(int argc, char **argv) {
 
     if (!have_frame) {
         fprintf(stderr, "FAIL: no frame was presented\n");
+        failures++;
+    }
+    if (early_reads != 0) {
+        fprintf(stderr, "FAIL: input state read before poll (%u reads)\n", early_reads);
         failures++;
     }
     if (failures != 0) {

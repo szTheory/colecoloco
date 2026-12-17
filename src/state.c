@@ -165,11 +165,33 @@ static uint32_t cv_state_crc32_envelope(const uint8_t *buffer, size_t total) {
 }
 
 /* ------------------------------------------------------------------------- */
+/* Schemas                                                                   */
+/* ------------------------------------------------------------------------- */
+
+/* Load-only layouts written before PCM averaging: the current layout without
+   the trailing partial sum. */
+enum {
+    CV_STATE_LEGACY_SCHEMA_FLAT = 1,
+    CV_STATE_LEGACY_SCHEMA_MEGACART = 2
+};
+
+static uint32_t cv_state_read_schema(const uint8_t *buffer) {
+    return ((uint32_t)buffer[8]) |
+           ((uint32_t)buffer[9] << 8) |
+           ((uint32_t)buffer[10] << 16) |
+           ((uint32_t)buffer[11] << 24);
+}
+
+/* ------------------------------------------------------------------------- */
 /* Measurement                                                               */
 /* ------------------------------------------------------------------------- */
 
 #define CV_STATE_MEASURE_ONE(type, name, count) \
     + (size_t)CV_MACHINE_STATE_FIELD_LENGTH_SIZE + CV_STATE_FIELD_SIZE(type, name, count)
+
+/* Bytes the current schemas append to the legacy layout. */
+static const size_t cv_state_sample_sum_size =
+    0 CV_MACHINE_SAMPLE_SUM_FIELDS(CV_STATE_MEASURE_ONE);
 
 static bool cv_state_is_megacart(const cv_machine *machine) {
     return machine->cartridge_kind == CV_CARTRIDGE_MEGACART;
@@ -184,11 +206,11 @@ static size_t cv_state_measure(const cv_machine *machine) {
     total += 0 CV_MACHINE_VDP_FIELDS(CV_STATE_MEASURE_ONE);
     total += 0 CV_MACHINE_PSG_FIELDS(CV_STATE_MEASURE_ONE);
     total += 0 CV_MACHINE_INPUT_FIELDS(CV_STATE_MEASURE_ONE);
-    /* Schema 2 appends the selected bank as one length-prefixed byte. */
+    /* MegaCart schemas append the selected bank as one length-prefixed byte. */
     if (cv_state_is_megacart(machine)) {
         total += (size_t)CV_MACHINE_STATE_FIELD_LENGTH_SIZE + (size_t)1;
     }
-    return total;
+    return total + cv_state_sample_sum_size;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -285,6 +307,11 @@ static void cv_state_write_vdp(uint8_t **cursor, const cv_vdp_state *base,
 static void cv_state_write_psg(uint8_t **cursor, const cv_psg_state *base,
                                const cv_machine *machine) {
     CV_MACHINE_PSG_FIELDS(CV_STATE_WRITE_ONE)
+}
+
+static void cv_state_write_sample_sum(uint8_t **cursor, const cv_psg_state *base,
+                                      const cv_machine *machine) {
+    CV_MACHINE_SAMPLE_SUM_FIELDS(CV_STATE_WRITE_ONE)
 }
 
 static void cv_state_write_input(uint8_t **cursor, const cv_machine *base,
@@ -396,6 +423,20 @@ static bool cv_state_decode_psg(const uint8_t **cursor, const uint8_t *end,
     return true;
 }
 
+static bool cv_state_decode_sample_sum(const uint8_t **cursor, const uint8_t *end,
+                                       cv_psg_state *base) {
+    CV_MACHINE_SAMPLE_SUM_FIELDS(CV_STATE_DECODE_ONE)
+    return true;
+}
+
+/* The unfinished interval holds sample_phase / 48000 ticks, each mixing to at
+   most 16384 in magnitude. sample_phase is range-checked by the caller. */
+static bool cv_state_validate_sample_sum(const cv_psg_state *psg) {
+    const int32_t bound =
+        (int32_t)(psg->sample_phase / (uint32_t)CV_AUDIO_SAMPLE_RATE_HZ) * INT32_C(16384);
+    return psg->sample_sum >= -bound && psg->sample_sum <= bound;
+}
+
 static bool cv_state_decode_input(const uint8_t **cursor, const uint8_t *end,
                                   cv_state_input_fields *base) {
     CV_MACHINE_INPUT_FIELDS(CV_STATE_DECODE_ONE)
@@ -475,7 +516,7 @@ static bool cv_state_validate_psg(const cv_psg_state *psg) {
 static bool cv_state_controller_is_valid(const cv_controller_state *state) {
     const uint8_t direction_mask = (uint8_t)(CV_DIRECTION_NORTH | CV_DIRECTION_EAST |
                                              CV_DIRECTION_SOUTH | CV_DIRECTION_WEST);
-    const uint8_t fire_mask = (uint8_t)(CV_FIRE_LEFT | CV_FIRE_RIGHT);
+    const uint8_t fire_mask = (uint8_t)(CV_FIRE_LEFT | CV_FIRE_RIGHT | CV_FIRE_PURPLE | CV_FIRE_BLUE);
     const uint16_t key_mask = (uint16_t)(CV_KEYPAD_0 | CV_KEYPAD_1 | CV_KEYPAD_2 |
                                          CV_KEYPAD_3 | CV_KEYPAD_4 | CV_KEYPAD_5 |
                                          CV_KEYPAD_6 | CV_KEYPAD_7 | CV_KEYPAD_8 |
@@ -547,7 +588,11 @@ static cv_status cv_state_validate(cv_machine *machine, const uint8_t *buffer,
     uint32_t flags;
     uint32_t stored_crc;
     uint32_t expected_schema;
+    uint32_t legacy_schema;
     uint32_t other_schema;
+    uint32_t other_legacy_schema;
+    size_t required;
+    bool legacy;
     uint32_t expected_blocks;
     z80_t cpu;
     uint8_t ram[CV_RAM_SIZE_BYTES];
@@ -558,30 +603,34 @@ static cv_status cv_state_validate(cv_machine *machine, const uint8_t *buffer,
 
     if (length < (size_t)CV_MACHINE_STATE_HEADER_SIZE) return CV_STATUS_STATE_INVALID;
     expected_schema = (uint32_t)CV_MACHINE_STATE_SCHEMA_VERSION;
+    legacy_schema = (uint32_t)CV_STATE_LEGACY_SCHEMA_FLAT;
     other_schema = (uint32_t)CV_STATE_SCHEMA_VERSION_MEGACART;
+    other_legacy_schema = (uint32_t)CV_STATE_LEGACY_SCHEMA_MEGACART;
     expected_blocks = (uint32_t)CV_MACHINE_STATE_BLOCK_COUNT;
     if (cv_state_is_megacart(machine)) {
         expected_schema = (uint32_t)CV_STATE_SCHEMA_VERSION_MEGACART;
+        legacy_schema = (uint32_t)CV_STATE_LEGACY_SCHEMA_MEGACART;
         other_schema = (uint32_t)CV_MACHINE_STATE_SCHEMA_VERSION;
+        other_legacy_schema = (uint32_t)CV_STATE_LEGACY_SCHEMA_FLAT;
         expected_blocks += UINT32_C(1);
     }
     /* A state of the other cartridge kind has another length, so it is named a
        mismatch before the length check. The header is long enough to read. */
-    schema = ((uint32_t)buffer[8]) |
-             ((uint32_t)buffer[9] << 8) |
-             ((uint32_t)buffer[10] << 16) |
-             ((uint32_t)buffer[11] << 24);
+    schema = cv_state_read_schema(buffer);
     if (memcmp(buffer, CV_MACHINE_STATE_MAGIC, (size_t)CV_MACHINE_STATE_MAGIC_SIZE) == 0 &&
-        schema == other_schema) {
+        (schema == other_schema || schema == other_legacy_schema)) {
         return CV_STATUS_STATE_MISMATCH;
     }
-    if (length != cv_state_measure(machine)) return CV_STATUS_STATE_INVALID;
+    /* Each accepted schema has exactly one length. */
+    legacy = schema == legacy_schema;
+    required = cv_state_measure(machine) - (legacy ? cv_state_sample_sum_size : (size_t)0);
+    if (length != required) return CV_STATUS_STATE_INVALID;
     end = buffer + length;
     if (memcmp(buffer, CV_MACHINE_STATE_MAGIC, (size_t)CV_MACHINE_STATE_MAGIC_SIZE) != 0) {
         return CV_STATUS_STATE_INVALID;
     }
 
-    if (schema != expected_schema) {
+    if (!legacy && schema != expected_schema) {
         return CV_STATUS_STATE_MISMATCH;
     }
     block_count = ((uint32_t)buffer[12]) |
@@ -678,12 +727,21 @@ static cv_status cv_state_validate(cv_machine *machine, const uint8_t *buffer,
             return CV_STATUS_STATE_INVALID;
         }
     }
+    if (!legacy && (!cv_state_decode_sample_sum(&cursor, end, psg) ||
+                    !cv_state_validate_sample_sum(psg))) {
+        return CV_STATUS_STATE_INVALID;
+    }
     if (cursor != end) return CV_STATUS_STATE_INVALID;
     return CV_STATUS_OK;
 }
 
-static void cv_state_commit(cv_machine *machine, const uint8_t *buffer) {
-    const uint8_t *end = buffer + cv_state_measure(machine);
+/* length is the one cv_state_validate accepted. */
+static void cv_state_commit(cv_machine *machine, const uint8_t *buffer, size_t length) {
+    const uint8_t *end = buffer + length;
+    const bool legacy =
+        cv_state_read_schema(buffer) != (cv_state_is_megacart(machine)
+                                             ? (uint32_t)CV_STATE_SCHEMA_VERSION_MEGACART
+                                             : (uint32_t)CV_MACHINE_STATE_SCHEMA_VERSION);
     const uint8_t *cursor =
         buffer + CV_MACHINE_STATE_HEADER_SIZE + CV_MACHINE_STATE_IDENTITY_SIZE;
     z80_t cpu;
@@ -711,8 +769,8 @@ static void cv_state_commit(cv_machine *machine, const uint8_t *buffer) {
     memset(vdp, 0, sizeof(*vdp));
     (void)cv_state_decode_vdp(&cursor, end, vdp);
     /* cv_state_validate has already rejected addresses outside the 14-bit VRAM
-       domain. Reconcile only valid pending schema-1 commands, so legacy saves
-       acquire the first control byte without masking malformed state. */
+       domain. Reconcile only valid pending commands, including legacy saves,
+       which acquire the first control byte without masking malformed state. */
     if (vdp->control_pending) {
         vdp->address = (uint16_t)((vdp->address & UINT16_C(0x3F00)) |
                                   vdp->control_latch);
@@ -726,6 +784,7 @@ static void cv_state_commit(cv_machine *machine, const uint8_t *buffer) {
         (void)cv_state_get_u32(&cursor, end, &declared);
         (void)cv_state_get_u8(&cursor, end, &cartridge_bank);
     }
+    if (!legacy) (void)cv_state_decode_sample_sum(&cursor, end, psg);
 
     machine->cpu = cpu;
     memcpy(machine->ram, ram, (size_t)CV_RAM_SIZE_BYTES);
@@ -749,6 +808,14 @@ static void cv_state_commit(cv_machine *machine, const uint8_t *buffer) {
         psg->audio_samples[index] = INT16_C(0);
     }
     machine->psg = *psg;
+    if (legacy) {
+        /* A legacy state holds no partial sum. Assume the output has been what
+           it is now for the whole unfinished interval; only an output change
+           inside it can make the first sample differ. */
+        machine->psg.sample_sum =
+            (int32_t)(machine->psg.sample_phase / (uint32_t)CV_AUDIO_SAMPLE_RATE_HZ) *
+            cv_psg_mix(machine);
+    }
     machine->controller_ports[0] = input.controller_ports[0];
     machine->controller_ports[1] = input.controller_ports[1];
     machine->controller_keypad_selected = input.controller_keypad_selected;
@@ -823,6 +890,7 @@ cv_status cv_machine_save_state(const cv_machine *machine, uint8_t *buffer,
         cv_state_put_u32(&cursor, UINT32_C(1));
         cv_state_put_u8(&cursor, machine->cartridge_bank);
     }
+    cv_state_write_sample_sum(&cursor, &machine->psg, machine);
 
     crc = cv_state_crc32_envelope(buffer, required);
     crc_slot[0] = (uint8_t)(crc & UINT32_C(0x000000FF));
@@ -844,6 +912,6 @@ cv_status cv_machine_load_state(cv_machine *machine, const uint8_t *buffer,
     }
     status = cv_state_validate(machine, buffer, length);
     if (status != CV_STATUS_OK) return status;
-    cv_state_commit(machine, buffer);
+    cv_state_commit(machine, buffer, length);
     return CV_STATUS_OK;
 }

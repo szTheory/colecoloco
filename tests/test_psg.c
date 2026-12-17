@@ -36,6 +36,126 @@ static cv_machine *make_machine(const uint8_t *cartridge) {
     return machine;
 }
 
+/* Sample k averages the ticks after boundary ceil(k*3579545/48000) up to and
+   including boundary ceil((k+1)*3579545/48000), truncated toward zero. */
+static uint64_t sample_boundary(uint64_t sample) {
+    return (sample * UINT64_C(3579545) + UINT64_C(47999)) / UINT64_C(48000);
+}
+
+static int16_t literal_average(uint64_t sample, int (*level_at)(uint64_t tick)) {
+    const uint64_t first = sample_boundary(sample) + UINT64_C(1);
+    const uint64_t last = sample_boundary(sample + UINT64_C(1));
+    int32_t sum = 0;
+    uint64_t tick;
+    for (tick = first; tick <= last; ++tick) sum += level_at(tick);
+    return (int16_t)(sum / (int32_t)(last - first + UINT64_C(1)));
+}
+
+/* Period 52 over the /16 divider: the output toggles every 832 ticks. */
+static int period_52_level(uint64_t tick) {
+    return (tick / UINT64_C(832)) % 2u != 0 ? 4096 : -4096;
+}
+
+/* Period 3: the output toggles every 48 ticks, more than once per sample. */
+static int period_3_level(uint64_t tick) {
+    return (tick / UINT64_C(48)) % 2u != 0 ? 4096 : -4096;
+}
+
+/* Noise shifts every 512 ticks when the control write precedes the advance. */
+static const char *noise_level_bits;
+static int noise_level(uint64_t tick) {
+    const uint64_t shifts = tick / UINT64_C(512);
+    return shifts != 0 && noise_level_bits[shifts - 1u] != '0' ? 4096 : -4096;
+}
+
+static int test_averaged_guest_write_anchors(void) {
+    static const uint8_t program[] = {
+        0x31, 0xFF, 0x7F,             /* LD SP,$7FFF */
+        0x3E, 0x3F, 0xD3, 0xE0,       /* noise volume off */
+        0x3E, 0x84, 0xD3, 0xE0,       /* tone 0 low period */
+        0x3E, 0x03, 0xD3, 0xE0,       /* tone 0 high period */
+        0x3E, 0x90, 0xD3, 0xE0,       /* tone 0 full volume, accepted on tick 193 */
+        0x76
+    };
+    /* Sample 2 covers ticks 151..224, so 32 of its 74 ticks are open:
+       -4096 * 32 / 74 = -1771. A point sample there would be -4096. */
+    static const int16_t expected[4] = {0, 0, -1771, -4096};
+    uint8_t *cartridge = (uint8_t *)calloc(CV_CARTRIDGE_SIZE_BYTES, 1);
+    int16_t samples[4] = {1, 1, 1, 1};
+    cv_machine *machine;
+    cv_advance_result advanced;
+    cv_audio_block_info info;
+
+    REQUIRE(cartridge != NULL, "could not allocate the averaged-anchor cartridge");
+    memcpy(cartridge, program, sizeof(program));
+    machine = make_machine(cartridge);
+    REQUIRE(machine != NULL, "could not create the averaged-anchor machine");
+    REQUIRE(cv_machine_advance(machine, UINT64_C(299), &advanced) == CV_STATUS_OK &&
+                cv_machine_copy_audio_block(machine, samples, 4, &info) == CV_STATUS_OK &&
+                info.sample_count == 4,
+            "the averaged-anchor guest did not publish four samples");
+    REQUIRE(memcmp(samples, expected, sizeof(expected)) == 0,
+            "guest write anchors did not match the averaged 0, 0, -1771, -4096");
+    REQUIRE(samples[2] != -4096, "sample 2 was a point sample rather than an average");
+    cv_machine_destroy(machine);
+    free(cartridge);
+    return 1;
+}
+
+static int test_averaged_transitions_and_splits(void) {
+    enum { TOTAL_TICKS = 5000, TOTAL_SAMPLES = 67 };
+    static const uint32_t steps[3] = {TOTAL_TICKS, 1, 37};
+    uint8_t *cartridge = (uint8_t *)calloc(CV_CARTRIDGE_SIZE_BYTES, 1);
+    int16_t block[CV_AUDIO_MAX_SAMPLES_PER_ADVANCE];
+    int16_t runs[3][TOTAL_SAMPLES];
+    int16_t mirrored[TOTAL_SAMPLES];
+    size_t run;
+    size_t index;
+
+    REQUIRE(cartridge != NULL, "could not allocate the split cartridge");
+    cartridge[0] = UINT8_C(0x76);
+    for (run = 0; run < 4; ++run) {
+        const uint32_t step = run < 3 ? steps[run] : TOTAL_TICKS;
+        int16_t *out = run < 3 ? runs[run] : mirrored;
+        cv_machine *machine = make_machine(cartridge);
+        cv_advance_result advanced;
+        cv_audio_block_info info;
+        uint32_t done = 0;
+        size_t count = 0;
+
+        REQUIRE(machine != NULL, "could not create a split machine");
+        cv_psg_write(machine, UINT8_C(0x83));
+        cv_psg_write(machine, UINT8_C(0x00));
+        cv_psg_write(machine, UINT8_C(0x90));
+        if (run == 3) machine->psg.tone_output[0] = 1;
+        while (done < TOTAL_TICKS) {
+            const uint32_t budget = TOTAL_TICKS - done < step ? TOTAL_TICKS - done : step;
+            REQUIRE(cv_machine_advance(machine, budget, &advanced) == CV_STATUS_OK &&
+                        cv_machine_copy_audio_block(machine, block,
+                                                    CV_AUDIO_MAX_SAMPLES_PER_ADVANCE,
+                                                    &info) == CV_STATUS_OK &&
+                        count + info.sample_count <= TOTAL_SAMPLES,
+                    "a split advance did not publish a bounded block");
+            memcpy(out + count, block, info.sample_count * sizeof(*block));
+            count += info.sample_count;
+            done += budget;
+        }
+        REQUIRE(count == TOTAL_SAMPLES, "a split run lost or added samples");
+        cv_machine_destroy(machine);
+    }
+    for (index = 0; index < TOTAL_SAMPLES; ++index) {
+        const int16_t expected = literal_average((uint64_t)index, period_3_level);
+        REQUIRE(runs[0][index] == expected,
+                "an averaged transition did not match the independent square rule");
+        REQUIRE(runs[1][index] == expected && runs[2][index] == expected,
+                "splitting an advance changed the averaged PCM");
+        REQUIRE(mirrored[index] == (int16_t)-expected,
+                "positive and negative transitions did not mirror each other");
+    }
+    free(cartridge);
+    return 1;
+}
+
 static int test_real_cpu_psg_ready_red_probe(void) {
     uint8_t *cartridge = (uint8_t *)calloc(CV_CARTRIDGE_SIZE_BYTES, 1);
     cv_machine *machine = NULL;
@@ -490,6 +610,7 @@ static int test_public_pcm_noise_vectors(void) {
         size_t index;
         unsigned int highest_shift = 0;
 
+        noise_level_bits = vectors[mode];
         REQUIRE(machine != NULL, "could not create public PCM noise-vector machine");
         cv_psg_write(machine, controls[mode]);
         cv_psg_write(machine, UINT8_C(0xF0)); /* Noise volume register, attenuation zero. */
@@ -513,10 +634,7 @@ static int test_public_pcm_noise_vectors(void) {
                 (sample_number * UINT64_C(3579545) + UINT64_C(47999)) /
                 UINT64_C(48000);
             const unsigned int shift_count = (unsigned int)(sample_tick / UINT64_C(512));
-            const unsigned int output_bit = shift_count == 0
-                                                ? 0U
-                                                : (unsigned int)(vectors[mode][shift_count - 1U] - '0');
-            const int16_t expected = output_bit != 0 ? INT16_C(4096) : -INT16_C(4096);
+            const int16_t expected = literal_average((uint64_t)index, noise_level);
 
             if (shift_count > highest_shift) highest_shift = shift_count;
             if (samples[index] != expected) {
@@ -656,7 +774,11 @@ static int test_public_pcm_samples_and_bounds(void) {
                 info.guest_tick_end == UINT64_C(970),
             "PCM block metadata did not describe its exact rational sample interval");
     for (index = 0; index < 12; ++index) {
-        const int16_t expected = index < 10 ? -4096 : 4096;
+        /* Block index 10 covers ticks 822..895, 10 low then 64 high. */
+        const int16_t expected =
+            literal_average((uint64_t)index + UINT64_C(1), period_52_level);
+        REQUIRE(expected == (index < 10 ? -4096 : index == 10 ? 2988 : 4096),
+                "the literal period-52 rule lost its hand-worked anchors");
         if (samples[index] != expected) {
             fprintf(stderr, "PCM literal sample %zu expected %d actual %d\n",
                     index, (int)expected, (int)samples[index]);
@@ -687,7 +809,7 @@ static int test_public_pcm_samples_and_bounds(void) {
     REQUIRE(cv_machine_copy_audio_block(machine, samples,
                                         CV_AUDIO_MAX_SAMPLES_PER_ADVANCE, &info) ==
                 CV_STATUS_OK && info.sample_count == 12 && info.first_sample_index == 1 &&
-                samples[0] == -4096 && samples[10] == 4096,
+                samples[0] == -4096 && samples[10] == 2988,
             "sample-index overflow replaced the previously successful audio block");
 
     free(cartridge);
@@ -732,6 +854,8 @@ int main(void) {
     if (!test_public_pcm_noise_vectors()) return 1;
     if (!test_gain_table_and_zero_period()) return 1;
     if (!test_public_pcm_samples_and_bounds()) return 1;
+    if (!test_averaged_guest_write_anchors()) return 1;
+    if (!test_averaged_transitions_and_splits()) return 1;
     if (!test_worst_phase_sample_capacity()) return 1;
     puts("EVIDENCE psg.contract:passed");
     return 0;

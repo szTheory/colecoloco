@@ -1251,6 +1251,7 @@ static const cv_machine_field_desc vdp_field_descs[] = {
     { offsetof(cv_psg_state, name), CV_MACHINE_TEST_KIND_##type, #name },
 static const cv_machine_field_desc psg_field_descs[] = {
     CV_MACHINE_PSG_FIELDS(CV_MACHINE_PSG_DESC)
+    CV_MACHINE_SAMPLE_SUM_FIELDS(CV_MACHINE_PSG_DESC)
 };
 #undef CV_MACHINE_PSG_DESC
 
@@ -1322,7 +1323,9 @@ static void machine_fill_sentinels(cv_machine *machine) {
     machine->psg.noise_output = UINT8_C(1);
     machine->psg.divider_phase = UINT8_C(5);
     machine->psg.ready_busy_edges = UINT8_C(9);
-    machine->psg.sample_phase = UINT32_C(12345);
+    /* 20 ticks into an interval, so a nonzero partial sum is in range. */
+    machine->psg.sample_phase = UINT32_C(972345);
+    machine->psg.sample_sum = INT32_C(-12345);
     machine->psg.sample_index = UINT64_C(0x1122334455667788);
     machine->psg.audio_samples[0] = INT16_C(111);
     machine->psg.audio_samples[1] = INT16_C(-222);
@@ -1404,6 +1407,7 @@ static int compare_vdp_fields(const cv_vdp_state *left, const cv_vdp_state *righ
 static int compare_psg_fields(const cv_psg_state *left, const cv_psg_state *right,
                               int skip_output_flags, int skip_vram) {
     CV_MACHINE_PSG_FIELDS(CV_MACHINE_COMPARE_ONE)
+    CV_MACHINE_SAMPLE_SUM_FIELDS(CV_MACHINE_COMPARE_ONE)
     if (memcmp(left->audio_samples, right->audio_samples,
                sizeof(left->audio_samples)) != 0) {
         return 0;
@@ -1516,7 +1520,8 @@ static void mutate_machine_field(void *field, int kind, const char *name) {
         uint32_t *value = (uint32_t *)field;
         if (strcmp(name, "sample_phase") == 0) {
             *value = (*value + 1u) % UINT32_C(3579545);
-        } else if (strcmp(name, "block_sample_count") == 0) {
+        } else if (strcmp(name, "block_sample_count") == 0 ||
+                   strcmp(name, "sample_sum") == 0) {
             *value = *value + 1u;
         } else {
             *value = *value ^ UINT32_MAX;
@@ -1568,9 +1573,9 @@ static int test_machine_state_inventory(void) {
     REQUIRE(make_machine(&machine), "could not create the inventory machine");
     REQUIRE(cv_machine_get_state_size(machine, &size) == CV_STATUS_OK,
             "the state size query was refused");
-    REQUIRE(size == (size_t)143782, "the frozen machine-envelope size changed");
+    REQUIRE(size == (size_t)143790, "the frozen machine-envelope size changed");
     REQUIRE(export_machine_state(machine, &buffer, &length) &&
-                length == (size_t)143782,
+                length == (size_t)143790,
             "the exported length did not match the frozen size");
     REQUIRE(read_u32(buffer + 12) == (uint32_t)CV_MACHINE_STATE_BLOCK_COUNT,
             "the header block count is not six");
@@ -2559,6 +2564,49 @@ cleanup:
     return result;
 }
 
+static int check_extra_fire_state(void) {
+    int result = 1;
+    uint8_t *blank = (uint8_t *)calloc(CV_CARTRIDGE_SIZE_BYTES, 1);
+    cv_machine *source = NULL;
+    cv_machine *loaded = NULL;
+    cv_controller_inputs inputs;
+
+    REQUIRE(blank != NULL, "could not allocate the extra-button cartridge");
+    REQUIRE(create_fixture_machine(blank, &source) && create_fixture_machine(blank, &loaded),
+            "could not create the extra-button machines");
+    memset(&inputs, 0, sizeof(inputs));
+    inputs.ports[0].fire_buttons = CV_FIRE_PURPLE | CV_FIRE_RIGHT;
+    inputs.ports[1].fire_buttons = CV_FIRE_BLUE;
+    inputs.ports[1].keypad_keys = CV_KEYPAD_0;
+    REQUIRE(cv_machine_set_controller_inputs(source, &inputs) == CV_STATUS_OK,
+            "extra fire button inputs were refused");
+    source->controller_keypad_selected = true;
+
+    REQUIRE(save_and_load_machine(source, loaded) == CV_STATUS_OK,
+            "a state holding the extra fire buttons did not load");
+    REQUIRE(loaded->controller_ports[0].fire_buttons == (CV_FIRE_PURPLE | CV_FIRE_RIGHT) &&
+                loaded->controller_ports[0].keypad_keys == 0 &&
+                loaded->controller_ports[1].fire_buttons == CV_FIRE_BLUE &&
+                loaded->controller_ports[1].keypad_keys == CV_KEYPAD_0 &&
+                loaded->controller_keypad_selected &&
+                cv_input_read_port(loaded, UINT16_C(0x00E0)) == UINT8_C(0x38) &&
+                cv_input_read_port(loaded, UINT16_C(0x00E2)) == UINT8_C(0x70),
+            "restored extra fire buttons read back different bytes");
+
+    source->controller_ports[0].fire_buttons = UINT8_C(0x10);
+    REQUIRE(save_and_load_machine(source, loaded) == CV_STATUS_STATE_INVALID,
+            "a state holding an undefined fire bit was not refused");
+    source->controller_ports[0].fire_buttons = UINT8_C(0x80);
+    REQUIRE(save_and_load_machine(source, loaded) == CV_STATUS_STATE_INVALID,
+            "a state holding an undefined fire bit was not refused");
+
+cleanup:
+    free(blank);
+    cv_machine_destroy(source);
+    cv_machine_destroy(loaded);
+    return result;
+}
+
 static int state_guest_emit(uint8_t *cartridge, size_t *position, uint8_t value) {
     if (*position >= CV_CARTRIDGE_SIZE_BYTES) return 0;
     cartridge[(*position)++] = value;
@@ -2849,6 +2897,30 @@ static const flat_save_record flat_save_records[] = {
 };
 /* FLAT-SAVE-RECORDS-END */
 
+/* Whole saves in the schema 1 and 2 layout, recorded from the core before PCM
+   averaging: a 64 KiB MegaCart guest after CV_STATE_TRACER_SAVE_TICK, and
+   av.bin after one advance of 840 ticks. Do not re-record these. */
+/* OLD-STATE-RECORDS-BEGIN */
+static const flat_save_record old_state_records[] = {
+    {65536u, 143787u, UINT64_C(0x6e7c9a73242940b9),
+     {
+      0x43, 0x56, 0x4D, 0x53, 0x54, 0x41, 0x30, 0x31, 0x02, 0x00, 0x00, 0x00,
+      0x07, 0x00, 0x00, 0x00, 0x87, 0x31, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x60, 0xEA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xDD, 0xFD, 0xD4, 0xAD,
+      0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x01, 0x00, 0xBD, 0x86, 0xD9, 0x81, 0xEF, 0xB1, 0x00, 0x1C,
+      0x85, 0xCC, 0xB8, 0xC2, 0x99, 0x5E, 0x07, 0x0F}},
+    {32768u, 143782u, UINT64_C(0x6c5e036788a8df3c),
+     {
+      0x43, 0x56, 0x4D, 0x53, 0x54, 0x41, 0x30, 0x31, 0x01, 0x00, 0x00, 0x00,
+      0x06, 0x00, 0x00, 0x00, 0x82, 0x31, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x48, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x26, 0x06, 0x32, 0xF9,
+      0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+      0x00, 0x80, 0x00, 0x00, 0xBD, 0x86, 0xD9, 0x81, 0xEF, 0xB1, 0x00, 0x1C,
+      0x4F, 0x1F, 0x86, 0x3E, 0x9D, 0x25, 0x45, 0x03}}
+};
+/* OLD-STATE-RECORDS-END */
+
 static uint64_t flat_save_fnv1a64(const uint8_t *data, size_t size) {
     uint64_t hash = UINT64_C(14695981039346656037);
     size_t index;
@@ -2892,6 +2964,49 @@ static void print_flat_save_record(size_t cartridge_size, const uint8_t *state,
     fprintf(stderr, "}}\n");
 }
 
+/* The partial sum appended to the schema 1 and 2 layout: u32 length, u32. */
+enum { CV_STATE_SAMPLE_SUM_BYTES = 8 };
+
+/* Gives the current envelope bytes in buffer another schema and length. */
+static void reseal_state(uint8_t *buffer, uint32_t schema, size_t length) {
+    write_u32(buffer + 8, schema);
+    write_u32(buffer + 16, (uint32_t)(length - (size_t)CV_MACHINE_STATE_HEADER_SIZE));
+    recompute_envelope_crc(buffer, length);
+}
+
+/* Rewrites a current save as the schema 1 or 2 bytes of the same session. */
+static int make_legacy_state(uint8_t *state, size_t *length) {
+    const uint32_t schema = read_u32(state + 8);
+    if ((schema != 3u && schema != 4u) ||
+        read_u32(state + *length - CV_STATE_SAMPLE_SUM_BYTES) != 4u) {
+        return 0;
+    }
+    *length -= CV_STATE_SAMPLE_SUM_BYTES;
+    reseal_state(state, schema - 2u, *length);
+    return 1;
+}
+
+/* Rewrites the saved audio block of an av.bin save as the point-sampling core
+   wrote it: one value at each boundary, volume open from tick 193 and the tone
+   toggling every 832 ticks. */
+static void write_av_point_samples(uint8_t *state) {
+    const size_t samples = machine_field_value_offset(
+        state, CV_MACHINE_TEST_BLOCK_PSG, CV_MACHINE_TEST_PSG_AUDIO_SAMPLES_FIELD);
+    const uint32_t count = read_u32(state + machine_field_value_offset(
+        state, CV_MACHINE_TEST_BLOCK_PSG, CV_MACHINE_TEST_PSG_BLOCK_SAMPLE_COUNT_FIELD));
+    uint32_t index;
+    for (index = 0; index < count; ++index) {
+        const uint64_t tick =
+            (((uint64_t)index + 1u) * UINT64_C(3579545) + UINT64_C(47999)) /
+            UINT64_C(48000);
+        int16_t value = 0;
+        if (tick >= UINT64_C(193)) {
+            value = (tick / UINT64_C(832)) % 2u != 0 ? 4096 : -4096;
+        }
+        write_u16(state + samples + (size_t)index * 2u, (uint16_t)value);
+    }
+}
+
 /* The saves must equal the recorded pre-MegaCart bytes, and those bytes (proven
    equal to old saves) must load and continue like the machine that wrote them. */
 static int check_flat_save_bytes_unchanged(const char *fixture_path) {
@@ -2932,8 +3047,11 @@ static int check_flat_save_bytes_unchanged(const char *fixture_path) {
                     CV_STATUS_OK,
                 "could not advance a flat save machine");
         REQUIRE(export_machine_state(source, &state, &state_size) &&
-                    state_size >= CV_FLAT_SAVE_PREFIX_BYTES,
+                    state_size == record->state_size + CV_STATE_SAMPLE_SUM_BYTES,
                 "could not save a flat session");
+        /* Only av.bin makes sound; the other three blocks are silent. */
+        if (record->cartridge_size == CV_CARTRIDGE_SIZE_BYTES) write_av_point_samples(state);
+        REQUIRE(make_legacy_state(state, &state_size), "a flat save was not schema 3");
         if (state_size != record->state_size ||
             flat_save_fnv1a64(state, state_size) != record->digest ||
             memcmp(state, record->prefix, CV_FLAT_SAVE_PREFIX_BYTES) != 0) {
@@ -2983,6 +3101,239 @@ cleanup:
     free(state);
     cv_machine_destroy(source);
     cv_machine_destroy(restored);
+    return result;
+}
+
+static uint8_t *make_megacart_state_image(size_t size);
+static int create_megacart_machine(const uint8_t *image, size_t size, cv_machine **out);
+
+enum { CV_STATE_OLD_MID_INTERVAL_TICK = 840 };
+
+/* Continues an uninterrupted av.bin machine and one restored at tick 840. The
+   first block sample covers ticks 822..895 across the tone toggle at 832:
+   10 low and 64 high of 74 ticks is 2988. A legacy state holds no partial sum,
+   so its first sample is the level at the save, 4096; later samples match. */
+static int check_mid_interval_continuation(cv_machine *source, cv_machine *restored,
+                                           int16_t first_restored) {
+    static int16_t pcm_a[CV_AUDIO_MAX_SAMPLES_PER_ADVANCE];
+    static int16_t pcm_b[CV_AUDIO_MAX_SAMPLES_PER_ADVANCE];
+    cv_audio_block_info audio_a;
+    cv_audio_block_info audio_b;
+    cv_advance_result advanced;
+
+    return cv_machine_advance(source, CV_STATE_TRACER_NEXT_TICK, &advanced) == CV_STATUS_OK &&
+           cv_machine_advance(restored, CV_STATE_TRACER_NEXT_TICK, &advanced) == CV_STATUS_OK &&
+           cv_machine_copy_audio_block(source, pcm_a, CV_AUDIO_MAX_SAMPLES_PER_ADVANCE,
+                                       &audio_a) == CV_STATUS_OK &&
+           cv_machine_copy_audio_block(restored, pcm_b, CV_AUDIO_MAX_SAMPLES_PER_ADVANCE,
+                                       &audio_b) == CV_STATUS_OK &&
+           audio_a.first_sample_index == 11 && audio_b.first_sample_index == 11 &&
+           audio_a.sample_count == audio_b.sample_count && audio_a.sample_count > 1 &&
+           pcm_a[0] == 2988 && pcm_b[0] == first_restored &&
+           memcmp(pcm_a + 1, pcm_b + 1,
+                  (size_t)(audio_a.sample_count - 1u) * sizeof(int16_t)) == 0;
+}
+
+static int check_old_state_bytes_unchanged(const char *fixture_path) {
+    int result = 1;
+    int mismatched = 0;
+    uint8_t *fixture = NULL;
+    uint8_t *image = NULL;
+    uint8_t *state = NULL;
+    size_t state_size = 0;
+    cv_machine *source = NULL;
+    cv_machine *restored = NULL;
+    cv_advance_result advanced;
+    size_t index;
+
+    REQUIRE(read_fixture(fixture_path, &fixture), "could not read the old-state fixture");
+    image = make_megacart_state_image(CV_MEGACART_SIZE_64K_BYTES);
+    REQUIRE(image != NULL, "could not allocate the old-state MegaCart image");
+    for (index = 0; index < 2u; ++index) {
+        const flat_save_record *record = &old_state_records[index];
+        if (index == 0u) {
+            REQUIRE(create_megacart_machine(image, record->cartridge_size, &source) &&
+                        create_megacart_machine(image, record->cartridge_size, &restored) &&
+                        cv_machine_advance(source, CV_STATE_TRACER_SAVE_TICK, &advanced) ==
+                            CV_STATUS_OK,
+                    "could not run the old-state MegaCart guest");
+        } else {
+            REQUIRE(create_fixture_machine(fixture, &source) &&
+                        create_fixture_machine(fixture, &restored) &&
+                        cv_machine_advance(source, CV_STATE_OLD_MID_INTERVAL_TICK,
+                                           &advanced) == CV_STATUS_OK,
+                    "could not run the old-state av.bin guest");
+        }
+        REQUIRE(export_machine_state(source, &state, &state_size) &&
+                    state_size == record->state_size + CV_STATE_SAMPLE_SUM_BYTES,
+                "could not save an old-state session");
+        if (index == 1u) write_av_point_samples(state);
+        REQUIRE(make_legacy_state(state, &state_size), "a save was not a current schema");
+        if (flat_save_fnv1a64(state, state_size) != record->digest ||
+            memcmp(state, record->prefix, CV_FLAT_SAVE_PREFIX_BYTES) != 0) {
+            print_flat_save_record(record->cartridge_size, state, state_size);
+            mismatched = 1;
+        } else {
+            REQUIRE(cv_machine_load_state(restored, state, state_size) == CV_STATUS_OK,
+                    "recorded old-schema bytes did not load");
+            if (index == 0u) {
+                REQUIRE(cv_machine_advance(source, CV_STATE_TRACER_NEXT_TICK, &advanced) ==
+                                CV_STATUS_OK &&
+                            cv_machine_advance(restored, CV_STATE_TRACER_NEXT_TICK,
+                                               &advanced) == CV_STATUS_OK &&
+                            memcmp(source->ram, restored->ram, sizeof(source->ram)) == 0 &&
+                            source->cartridge_bank == restored->cartridge_bank &&
+                            memcmp(source->psg.audio_samples, restored->psg.audio_samples,
+                                   sizeof(source->psg.audio_samples)) == 0,
+                        "an old MegaCart state did not continue like its writer");
+            } else {
+                REQUIRE(check_mid_interval_continuation(source, restored, 4096),
+                        "an old mid-interval state did not follow the legacy rule");
+                /* The current schema carries the sum and restores exactly. */
+                free(state);
+                state = NULL;
+                cv_machine_destroy(source);
+                source = NULL;
+                REQUIRE(create_fixture_machine(fixture, &source) &&
+                            cv_machine_advance(source, CV_STATE_OLD_MID_INTERVAL_TICK,
+                                               &advanced) == CV_STATUS_OK &&
+                            export_machine_state(source, &state, &state_size) &&
+                            cv_machine_load_state(restored, state, state_size) ==
+                                CV_STATUS_OK &&
+                            check_mid_interval_continuation(source, restored, 2988),
+                        "a mid-interval save did not continue sample for sample");
+            }
+        }
+        free(state);
+        state = NULL;
+        cv_machine_destroy(source);
+        cv_machine_destroy(restored);
+        source = NULL;
+        restored = NULL;
+    }
+    REQUIRE(!mismatched, "old-schema save bytes differ from the recorded core");
+
+cleanup:
+    free(fixture);
+    free(image);
+    free(state);
+    cv_machine_destroy(source);
+    cv_machine_destroy(restored);
+    return result;
+}
+
+/* Every accepted (schema, length) pair of a flat session, and the partial sum's
+   bound of 16384 per tick of the unfinished interval. */
+static int check_state_schemas_and_partial_sum(const char *fixture_path) {
+    int result = 1;
+    uint8_t *fixture = NULL;
+    uint8_t *valid = NULL;
+    uint8_t *candidate = NULL;
+    size_t length = 0;
+    size_t phase_offset;
+    cv_machine *source = NULL;
+    cv_machine *live = NULL;
+    cv_machine *destination = NULL;
+    cv_advance_result advanced;
+    size_t index;
+
+    REQUIRE(read_fixture(fixture_path, &fixture), "could not read the schema fixture");
+    REQUIRE(create_fixture_machine(fixture, &source) &&
+                create_fixture_machine(fixture, &live) &&
+                create_fixture_machine(fixture, &destination) &&
+                cv_machine_advance(source, CV_STATE_OLD_MID_INTERVAL_TICK, &advanced) ==
+                    CV_STATUS_OK &&
+                export_machine_state(source, &valid, &length) && read_u32(valid + 8) == 3u,
+            "could not prepare a schema 3 state");
+    candidate = (uint8_t *)malloc(length);
+    REQUIRE(candidate != NULL, "could not allocate the schema candidate");
+
+    {
+        const struct {
+            uint32_t schema;
+            size_t dropped;
+            cv_status expected;
+        } pairs[] = {
+            {3u, 0, CV_STATUS_OK},
+            {1u, CV_STATE_SAMPLE_SUM_BYTES, CV_STATUS_OK},
+            {1u, 0, CV_STATUS_STATE_INVALID},
+            {3u, CV_STATE_SAMPLE_SUM_BYTES, CV_STATUS_STATE_INVALID},
+            {2u, 0, CV_STATUS_STATE_MISMATCH},
+            {2u, CV_STATE_SAMPLE_SUM_BYTES, CV_STATUS_STATE_MISMATCH},
+            {4u, 0, CV_STATUS_STATE_MISMATCH},
+            {4u, CV_STATE_SAMPLE_SUM_BYTES, CV_STATUS_STATE_MISMATCH},
+            {0u, 0, CV_STATUS_STATE_MISMATCH},
+            {5u, 0, CV_STATUS_STATE_MISMATCH},
+            {UINT32_MAX, 0, CV_STATUS_STATE_MISMATCH},
+        };
+        for (index = 0; index < sizeof(pairs) / sizeof(pairs[0]); ++index) {
+            memcpy(candidate, valid, length);
+            reseal_state(candidate, pairs[index].schema, length - pairs[index].dropped);
+            if (pairs[index].expected == CV_STATUS_OK) {
+                REQUIRE(cv_machine_load_state(destination, candidate,
+                                              length - pairs[index].dropped) == CV_STATUS_OK,
+                        "an accepted schema and length pair was refused");
+            } else {
+                REQUIRE(expect_machine_load_refusal(live, candidate,
+                                                    length - pairs[index].dropped,
+                                                    pairs[index].expected,
+                                                    "a wrong schema and length pair"),
+                        "a wrong schema and length pair was not refused");
+            }
+        }
+    }
+
+    phase_offset = machine_field_value_offset(valid, CV_MACHINE_TEST_BLOCK_PSG,
+                                              CV_MACHINE_TEST_PSG_SAMPLE_PHASE_FIELD);
+    {
+        /* 960000 is 20 ticks into an interval: the bound is 327680. */
+        const struct {
+            uint32_t phase;
+            int32_t sum;
+            cv_status expected;
+        } sums[] = {
+            {960000u, 327680, CV_STATUS_OK},
+            {960000u, -327680, CV_STATUS_OK},
+            {960000u, 327681, CV_STATUS_STATE_INVALID},
+            {960000u, -327681, CV_STATUS_STATE_INVALID},
+            {960000u, INT32_MAX, CV_STATUS_STATE_INVALID},
+            {960000u, INT32_MIN, CV_STATUS_STATE_INVALID},
+            {47999u, 0, CV_STATUS_OK},
+            {47999u, 1, CV_STATUS_STATE_INVALID},
+            {47999u, -1, CV_STATUS_STATE_INVALID},
+        };
+        for (index = 0; index < sizeof(sums) / sizeof(sums[0]); ++index) {
+            memcpy(candidate, valid, length);
+            write_u32(candidate + phase_offset, sums[index].phase);
+            write_u32(candidate + length - 4u, (uint32_t)sums[index].sum);
+            recompute_envelope_crc(candidate, length);
+            if (sums[index].expected == CV_STATUS_OK) {
+                REQUIRE(cv_machine_load_state(destination, candidate, length) ==
+                                CV_STATUS_OK &&
+                            destination->psg.sample_sum == sums[index].sum,
+                        "a partial sum inside its bound was refused");
+            } else {
+                REQUIRE(expect_machine_load_refusal(live, candidate, length,
+                                                    sums[index].expected,
+                                                    "a partial sum outside its bound"),
+                        "a partial sum outside its bound was not refused");
+            }
+        }
+    }
+    memcpy(candidate, valid, length);
+    write_u32(candidate + length - CV_STATE_SAMPLE_SUM_BYTES, 5u);
+    recompute_envelope_crc(candidate, length);
+    REQUIRE(expect_machine_load_refusal(live, candidate, length, CV_STATUS_STATE_INVALID,
+                                        "a partial-sum field length of 5"),
+            "a wrong partial-sum field length was not refused");
+
+cleanup:
+    free(fixture);
+    free(valid);
+    free(candidate);
+    cv_machine_destroy(source);
+    cv_machine_destroy(live);
+    cv_machine_destroy(destination);
     return result;
 }
 
@@ -3051,7 +3402,8 @@ static int check_megacart_state_tracer(void) {
     REQUIRE(advance_to_ram_value(source, UINT16_C(0x6100), UINT8_C(1)),
             "the MegaCart guest did not select its bank");
     REQUIRE(export_machine_state(source, &state, &state_size) &&
-                state_size == flat_save_records[0].state_size + 5u,
+                state_size ==
+                    flat_save_records[0].state_size + CV_STATE_SAMPLE_SUM_BYTES + 5u,
             "a MegaCart save was not 5 bytes longer than a flat save");
     REQUIRE(cv_machine_load_state(restored, state, state_size) == CV_STATUS_OK,
             "a MegaCart save did not load into a fresh matching machine");
@@ -3073,8 +3425,8 @@ cleanup:
     return result;
 }
 
-/* Restore and refusal checks for one MegaCart size. The bank byte is the last
-   byte of the envelope; its u32 length precedes it. */
+/* Restore and refusal checks for one MegaCart size. The bank byte precedes the
+   8-byte partial-sum field; its u32 length precedes it. */
 static int check_megacart_state_size(size_t size, size_t other_size) {
     int result = 1;
     const size_t banks = size / CV_MEGACART_BANK_SIZE_BYTES;
@@ -3165,7 +3517,7 @@ static int check_megacart_state_size(size_t size, size_t other_size) {
                 reported == initial,
             "a bank switch changed the MegaCart state size");
     REQUIRE(export_machine_state(source, &valid, &length) && length == initial &&
-                valid[length - 1u] == 2,
+                valid[length - 9u] == 2,
             "the MegaCart save did not end in the selected bank");
     REQUIRE(cv_machine_reset(source) == CV_STATUS_OK &&
                 cv_machine_get_state_size(source, &reported) == CV_STATUS_OK &&
@@ -3178,7 +3530,7 @@ static int check_megacart_state_size(size_t size, size_t other_size) {
                 live->cartridge_bank == 2,
             "a restore did not replace the parked bank");
     REQUIRE(export_machine_state(live, &again, &again_length) && again_length == length &&
-                again[length - 1u] == 2,
+                again[length - 9u] == 2,
             "the re-save did not carry the restored bank");
     free(again);
     again = NULL;
@@ -3237,13 +3589,17 @@ static int check_megacart_state_size(size_t size, size_t other_size) {
     } while (0)
     MEGACART_REFUSE(8, 1, 0, length, CV_STATUS_STATE_MISMATCH,
                     "a MegaCart state relabeled schema 1");
-    MEGACART_REFUSE(length - 1u, banks, 1, length, CV_STATUS_STATE_INVALID,
+    MEGACART_REFUSE(8, 3, 0, length, CV_STATUS_STATE_MISMATCH,
+                    "a MegaCart state relabeled schema 3");
+    MEGACART_REFUSE(8, 2, 1, length, CV_STATUS_STATE_INVALID,
+                    "a schema 2 state with the partial sum");
+    MEGACART_REFUSE(length - 9u, banks, 1, length, CV_STATUS_STATE_INVALID,
                     "a bank equal to the bank count");
-    MEGACART_REFUSE(length - 1u, 255, 1, length, CV_STATUS_STATE_INVALID, "bank 255");
-    MEGACART_REFUSE(length - 5u, 2, 1, length, CV_STATUS_STATE_INVALID,
+    MEGACART_REFUSE(length - 9u, 255, 1, length, CV_STATUS_STATE_INVALID, "bank 255");
+    MEGACART_REFUSE(length - 13u, 2, 1, length, CV_STATUS_STATE_INVALID,
                     "a bank field length of 2");
     MEGACART_REFUSE(12, 6, 1, length, CV_STATUS_STATE_INVALID, "a block count of 6");
-    MEGACART_REFUSE(length - 1u, 3, 0, length, CV_STATUS_STATE_INVALID,
+    MEGACART_REFUSE(length - 9u, 3, 0, length, CV_STATUS_STATE_INVALID,
                     "a flipped bank byte without a new CRC");
     MEGACART_REFUSE(length, 0, 0, length - 1u, CV_STATUS_STATE_INVALID,
                     "a state truncated by 1 byte");
@@ -3252,6 +3608,17 @@ static int check_megacart_state_size(size_t size, size_t other_size) {
     MEGACART_REFUSE(length, 0, 0, length + 1u, CV_STATUS_STATE_INVALID,
                     "a state with one extra byte");
 #undef MEGACART_REFUSE
+    memcpy(candidate, valid, length);
+    reseal_state(candidate, 4u, length - CV_STATE_SAMPLE_SUM_BYTES);
+    REQUIRE(expect_machine_load_refusal(live, candidate, length - CV_STATE_SAMPLE_SUM_BYTES,
+                                        CV_STATUS_STATE_INVALID,
+                                        "a schema 4 state without the partial sum"),
+            "a truncated schema 4 state was not refused");
+    reseal_state(candidate, 2u, length - CV_STATE_SAMPLE_SUM_BYTES);
+    REQUIRE(cv_machine_load_state(live, candidate, length - CV_STATE_SAMPLE_SUM_BYTES) ==
+                    CV_STATUS_OK &&
+                live->cartridge_bank == 2,
+            "a schema 2 MegaCart state did not load");
 
 cleanup:
     free(image);
@@ -3287,6 +3654,7 @@ int main(int argc, char **argv) {
     }
     if (!check_pending_vdp_state_reconciliation()) return EXIT_FAILURE;
     if (!check_pre_revision_vdp_state_loads()) return EXIT_FAILURE;
+    if (!check_extra_fire_state()) return EXIT_FAILURE;
     if (!test_machine_state_tracer(argv[1])) return EXIT_FAILURE;
     if (!test_machine_state_identity_and_refusal(argv[1])) return EXIT_FAILURE;
     if (!test_machine_state_hostile_matrix(argv[1])) return EXIT_FAILURE;
@@ -3308,6 +3676,8 @@ int main(int argc, char **argv) {
     if (!check_flat_save_bytes_unchanged(argv[1])) return EXIT_FAILURE;
     if (!check_megacart_state_tracer()) return EXIT_FAILURE;
     if (!check_megacart_state_refusals()) return EXIT_FAILURE;
+    if (!check_old_state_bytes_unchanged(argv[1])) return EXIT_FAILURE;
+    if (!check_state_schemas_and_partial_sum(argv[1])) return EXIT_FAILURE;
     puts("EVIDENCE state.contract:passed");
     return EXIT_SUCCESS;
 }

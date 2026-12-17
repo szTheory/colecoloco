@@ -1,7 +1,7 @@
 # LibFuturo onboarding: ColecoVision
 
 For a LibFuturo maintainer deciding whether, and how, to add a ColecoVision
-profile on ColecoLoco 0.7.0.
+profile on ColecoLoco 0.8.0.
 
 This document keeps three kinds of statement apart: what an installed consumer
 checks on every run, what was observed once in a trial, and what is only
@@ -19,7 +19,11 @@ proposed.
 
 ## Source to pin
 
-Source tag to pin: `v0.7.0-preview.1`
+This profile is written for version 0.8.0. Version 0.7.0 is published at tag
+`v0.7.0-preview.1` and does not have the two extra fire buttons. Pin the tag
+below; while that line is blank, 0.8.0 is not published.
+
+Source tag to pin: (blank until the owner approves publication)
 
 To pin by commit instead, run `git rev-list -n 1` on that tag and use the hash
 it prints.
@@ -54,18 +58,69 @@ cmake --install build --prefix "$PWD/stage"
 ```
 
 ```cmake
-find_package(ColecoLoco 0.7.0 EXACT CONFIG REQUIRED)
+find_package(ColecoLoco 0.8.0 EXACT CONFIG REQUIRED)
 target_link_libraries(your_target PRIVATE ColecoLoco::core)
 ```
 
-Only unversioned and exact `0.7.0` requests are accepted. The public header is
-`colecoloco.h`; [native-api.md](native-api.md) is the reference.
+Only unversioned and exact `0.8.0` requests are accepted, so a host pinned to
+exact 0.7.0 must change its request. There is no stable ABI: rebuild the host
+against the version you pin. The public header is `colecoloco.h`;
+[native-api.md](native-api.md) is the reference.
+
+## What a host must do
+
+These rules hold in 0.7.0 and 0.8.0; 0.8.0 only adds two fire bits to the
+accepted ones.
+
+- **Neutralise opposite directions.** Before calling
+  `cv_machine_set_controller_inputs`, make North with South, and East with West,
+  neutral. Otherwise the call returns `CV_STATUS_INPUT_INVALID`, copies neither
+  port and keeps the previous inputs. A host that treats that status as fatal
+  will stop.
+- **Send only accepted values.** More than one keypad key on a port, or an
+  unknown bit, is refused the same way.
+- **Carry what you want to reach.** The guest sees a keypad, or port 2, only if
+  the host's input mask carries it.
+- **Zero-initialise `cv_controller_state`,** so that no button is pressed by
+  accident.
+
+**Checked on every run** of `python3 tools/check.py`: the library's
+`input.contract` test sees opposite directions and two keys on one port refused,
+with the previous inputs kept.
+
+## Extra fire buttons in 0.8.0
+
+`CV_FIRE_PURPLE` and `CV_FIRE_BLUE` are the two extra buttons of the Super
+Action controller, on both ports. The guest sees them only under the keypad
+strobe. Their 4-bit codes are ANDed with each other and with a held keypad key,
+so several combinations read the same as another input. This follows the MAME
+and Gearcoleco models and has not been measured on hardware; the
+[native API reference](native-api.md#two-standard-controller-snapshots) gives
+the values and sources.
+
+The buttons did not change the saved-state layout. Averaged audio did:
+`CV_BEHAVIOR_REVISION` is 5, new states use schemas 3 and 4 and are 8 bytes
+longer, and schema 1 and 2 states are expected to load. Cores before 0.8.0
+refuse a state holding a new button, and any new state, with
+`CV_STATUS_STATE_INVALID`.
+
+- **Checked on every run** of `python3 tools/check.py`: the installed input
+  consumer presses each button on each port, and restores a state holding
+  purple on port 1 and blue on port 2 into a second machine.
+- **Observed once, before averaged audio**, on macOS arm64, with a small probe
+  on a blank cartridge by the diagnostic route and a 0.8.0 build at behavior
+  revision 4: the published 0.7.0 core loaded a state from that build with no
+  extra button held, and refused one holding purple and one holding blue with
+  `CV_STATUS_STATE_INVALID`. That build loaded a state saved by the published
+  0.7.0 core. The current core's states are longer and 0.7.0 is expected to
+  refuse all of them. No repository test builds an older core, and no core
+  older than 0.7.0 was tried.
 
 ## Profile values
 
 ### From the library
 
-| Value | 0.7.0 |
+| Value | 0.8.0 |
 |---|---|
 | Profile | `CV_PROFILE_BASE_NTSC` |
 | Video | 256x192, one palette index per byte (INDEX8), stride 256 |
@@ -76,13 +131,14 @@ Only unversioned and exact `0.7.0` requests are accepted. The public header is
 | Field rate | 3579545/59736, about 59.9227 per second |
 | Palette | `cv_get_palette_rgb888`: 16 RGB888 entries; nominal, derived from the VDP data manual, not measured |
 | Firmware | exactly 8192 bytes, supplied by the host |
-| Cartridge | flat image of exactly 8192, 16384, 24576 or 32768 bytes, or MegaCart image of exactly 65536, 131072, 262144, 524288 or 1048576 bytes through `cv_machine_load_megacart` |
-| Behavior revision | `CV_BEHAVIOR_REVISION` = 4 |
-| State schema | `CV_STATE_SCHEMA_VERSION` = 1 for flat, `CV_STATE_SCHEMA_VERSION_MEGACART` = 2 for MegaCart; size from `cv_machine_get_state_size`, queried after loading |
+| Cartridge | flat image of 1 to 32768 bytes, or MegaCart image of exactly 65536, 131072, 262144, 524288 or 1048576 bytes through `cv_machine_load_megacart` |
+| Behavior revision | `CV_BEHAVIOR_REVISION` = 5 |
+| State schema | `CV_STATE_SCHEMA_VERSION` = 3 for flat, `CV_STATE_SCHEMA_VERSION_MEGACART` = 4 for MegaCart; size from `cv_machine_get_state_size`, queried after loading |
 
 Behavior revision 4 applies the first VDP control byte to the low VRAM
 address immediately. Hosts can use `CV_BEHAVIOR_REVISION` to distinguish
-this correction. Schema 1 saves remain loadable, including a pending control
+this correction. Revision 5 averages each PCM sample over its interval.
+Schema 1 saves remain loadable, including a pending control
 command, as described in the [native API reference](native-api.md#save-state-api).
 
 ### Proposed LibFuturo declarations
@@ -115,7 +171,7 @@ These are original project-authored images under Apache-2.0. None is a console
 BIOS or a retail game. `fixtures/manifest.json` records their sizes and digests.
 This table describes 0.5.0. In 0.4.0, `adapter-refused.bin`
 did not exist; `adapter-text.bin` selected Text mode, which 0.4.0 refused.
-The images are unchanged in 0.7.0.
+The images are unchanged in 0.8.0.
 
 | File | Bytes | Use |
 |---|---:|---|
@@ -148,6 +204,10 @@ ColecoLoco proposal. The library knows nothing about it.
 | 20-23 | Port 2 keypad code |
 | all others | reserved |
 
+This layout does not carry purple or blue. Bits 2, 3, 10 and 11 stay reserved
+and act as neutral, and the proposed `input_mask` `0x00FFF3F3` excludes them. A
+host that wants the two buttons has to choose a layout that carries them.
+
 Keypad codes are values, not bit sets: 1 to 10 are digits 0 to 9, 11 is star,
 12 is hash, and 0 and 13 to 15 are no key.
 
@@ -161,7 +221,8 @@ this. Whoever builds the word must pick one key by value first.
 ## Verified by an installed consumer
 
 This section describes the 0.5.0 consumer. The 0.4.0 consumer used a Text field
-as its refused field. The consumer is unchanged in 0.7.0.
+as its refused field. In 0.8.0 only the consumer's expected audio changed, because
+each sample is now an average.
 
 `tests/host_consumer/host.c` uses only the installed package and the fixtures
 above. Reproduce it from the source root with CMake, a C compiler and Python:
@@ -242,7 +303,7 @@ Not done:
 ## Decisions LibFuturo would need to make
 
 Each "Proposal" is ColecoLoco's suggestion. The decision is LibFuturo's. None of
-these needs a change to ColecoLoco 0.7.0.
+these needs a change to ColecoLoco 0.8.0.
 
 1. **BIOS plus cartridge.** A game needs two inputs, and `lf_load_request`
    carries one content span. The choices are a second span, which changes the
@@ -297,7 +358,7 @@ require hooks for this profile.
 ## Limits
 
 - No stock-BIOS or retail-software compatibility claim.
-- 0.7.0 draws Text and Multicolor, as 0.5.0 did, following the
+- 0.8.0 draws Text and Multicolor, as 0.5.0 did, following the
   [TI TMS9918A data manual](https://www.bitsavers.org/components/ti/TMS9900/TMS9918A_TMS9928A_TMS9929A_Video_Display_Processors_Data_Manual_Nov82.pdf)
   and not measured on hardware. It refuses external video and mixed or illegal
   mode bits. 0.4.0 refused Text and Multicolor.
@@ -309,7 +370,8 @@ require hooks for this profile.
   dump whose length is one of the MegaCart sizes loads with the wrong fixed
   bank. No MegaCart game has been run and no MegaCart hardware measurement has
   been made.
-- No hardware-accuracy claim: video, audio and timing are model behavior.
+- No hardware-accuracy claim: video, audio, timing and the extra fire buttons
+  are model behavior.
 - No stable ABI.
 - A saved state is host-local. It is tied to its firmware and cartridge and
   carries no promise across versions.

@@ -1,0 +1,56 @@
+name: windows
+
+# Windows build and adapter tests with MinGW-w64: weekly, by hand, and as a
+# release gate. No Windows binary is published.
+on:
+  workflow_dispatch:
+  workflow_call:
+  schedule:
+    - cron: '41 6 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      MSYSTEM: UCRT64
+      CHERE_INVOKING: '1'
+    defaults:
+      run:
+        # The MSYS2 that the runner image ships.
+        shell: C:\msys64\usr\bin\bash.exe -leo pipefail {0}
+    steps:
+      - name: Keep line endings as committed
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - name: Check out source
+        # actions/checkout v7.0.1 (verified commit pin)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      # MSYS2 does not support partial upgrades. Replacing the runtime kills the
+      # shell that does it, so only this first update may fail; the second runs
+      # in a new shell, finishes the upgrade and must succeed.
+      - name: Update MSYS2
+        continue-on-error: true
+        run: pacman --noconfirm -Syuu
+      - name: Finish the MSYS2 update
+        run: pacman --noconfirm -Syuu
+      - name: Install MinGW-w64, make, CMake and Python
+        run: |
+          pacman -S --noconfirm --needed make mingw-w64-ucrt-x86_64-gcc \
+            mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja \
+            mingw-w64-ucrt-x86_64-python
+      - name: Build the core library
+        run: |
+          cmake -S . -B build-library -G Ninja -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-library
+      - name: Build libretro core and probe
+        run: make -C libretro CC=gcc all probe
+      - name: Run adapter tests
+        run: make -C libretro CC=gcc test
+      - name: Load the built core
+        run: python3 -I scripts/load-core.py libretro/colecoloco_libretro.dll

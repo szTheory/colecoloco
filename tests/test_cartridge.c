@@ -131,7 +131,8 @@ static int run_ticks(cv_machine *machine, uint64_t ticks) {
 static int test_admission(const char *fixture) {
     static const size_t sizes[] = {
         CV_CARTRIDGE_SIZE_8K_BYTES, CV_CARTRIDGE_SIZE_16K_BYTES,
-        CV_CARTRIDGE_SIZE_24K_BYTES, CV_CARTRIDGE_SIZE_BYTES
+        CV_CARTRIDGE_SIZE_24K_BYTES, CV_CARTRIDGE_SIZE_BYTES,
+        8448, 12288, 17408, 20480, 32767
     };
     cv_machine_config config = synthetic_config();
     uint8_t *fixture_bytes = NULL;
@@ -153,6 +154,24 @@ static int test_admission(const char *fixture) {
                     profile.cartridge_size_bytes == (uint32_t)sizes[index],
                 "the profile query did not report the admitted extent");
         free(image);
+        cv_machine_destroy(machine);
+    }
+
+    {
+        const uint8_t halt = UINT8_C(0x76);
+        cv_machine *machine = NULL;
+        cv_profile_info profile;
+        cv_advance_result result;
+        REQUIRE(cv_machine_create(&config, &machine) == CV_STATUS_OK && machine != NULL,
+                "could not create the one-byte machine");
+        REQUIRE(cv_machine_load_flat_cartridge(machine, (cv_byte_span){&halt, 1}) == CV_STATUS_OK,
+                "a one-byte cartridge was refused");
+        REQUIRE(cv_machine_get_profile_info(machine, &profile) == CV_STATUS_OK &&
+                    profile.cartridge_size_bytes == 1,
+                "the profile query did not report the one-byte extent");
+        REQUIRE(cv_machine_advance(machine, 1024, &result) == CV_STATUS_OK &&
+                    result.cpu_state == CV_CPU_HALTED,
+                "the one-byte cartridge did not halt the CPU");
         cv_machine_destroy(machine);
     }
 
@@ -186,7 +205,12 @@ static int test_extent(void) {
         {CV_CARTRIDGE_SIZE_16K_BYTES, {UINT16_C(0xBFFF), UINT16_C(0xC000), 0}, 2},
         {CV_CARTRIDGE_SIZE_24K_BYTES,
          {UINT16_C(0xDFFF), UINT16_C(0xE000), UINT16_C(0xFFFF)}, 3},
-        {CV_CARTRIDGE_SIZE_BYTES, {UINT16_C(0xFFFF), 0, 0}, 1}
+        {CV_CARTRIDGE_SIZE_BYTES, {UINT16_C(0xFFFF), 0, 0}, 1},
+        {8448, {UINT16_C(0xA0FF), UINT16_C(0xA100), UINT16_C(0xFFFF)}, 3},
+        {12288, {UINT16_C(0xAFFF), UINT16_C(0xB000), UINT16_C(0xFFFF)}, 3},
+        {17408, {UINT16_C(0xC3FF), UINT16_C(0xC400), UINT16_C(0xFFFF)}, 3},
+        {20480, {UINT16_C(0xCFFF), UINT16_C(0xD000), UINT16_C(0xFFFF)}, 3},
+        {32767, {UINT16_C(0xFFFE), UINT16_C(0xFFFF), 0}, 2}
     };
     cv_machine_config config = synthetic_config();
     size_t index;
@@ -290,7 +314,7 @@ static int session_unchanged(const cv_machine *machine, const session_snapshot *
 
 static int test_refusal(void) {
     static const size_t refused[] = {
-        0, 1, 8191, 8193, 12288, 20480, 24575, 32767, 32769, SIZE_MAX
+        0, 32769, 40960, 65535, 65536, SIZE_MAX
     };
     cv_machine_config config = synthetic_config();
     cv_machine *machine = NULL;
@@ -736,11 +760,139 @@ static int test_megacart_reset_and_refusal(void) {
     return 1;
 }
 
+/* A header at $8000 and, at $8010, a program that copies the last image byte,
+   the first byte past it and $FFFF to $6081-$6083, then keeps changing the
+   backdrop and the tone from a counter at $6090. */
+static uint8_t *make_flat_guest(size_t size) {
+    const uint16_t last = (uint16_t)(0x8000u + size - 1u);
+    const uint16_t past = (uint16_t)(0x8000u + size);
+    static const uint8_t display_on[] = {
+        0xF3, 0x31, 0xFF, 0x7F, 0x3E, 0xC0, 0xD3, 0xA1, 0x3E, 0x81, 0xD3, 0xA1
+    };
+    static const uint8_t body[] = {
+        0x34,                                     /* loop: INC (HL) */
+        0x3A, 0x81, 0x60, 0x86, 0xE6, 0x0F, 0xD3, 0xA1, /* VDP register 7 */
+        0x3E, 0x87, 0xD3, 0xA1,
+        0x3A, 0x81, 0x60, 0x86, 0xE6, 0x0F, 0xF6, 0x80, 0xD3, 0xFF, /* tone low */
+        0x3A, 0x81, 0x60, 0x86, 0xE6, 0x3F, 0xD3, 0xFF,             /* tone high */
+        0x7E, 0xE6, 0x07, 0xF6, 0x90, 0xD3, 0xFF                    /* volume */
+    };
+    uint8_t *image = (uint8_t *)malloc(size);
+    size_t offset = 0x10;
+    size_t loop;
+    if (image == NULL) return NULL;
+    memset(image, 0x11, size);
+    image[0] = UINT8_C(0x55);
+    image[1] = UINT8_C(0xAA);
+    image[2] = UINT8_C(0xC3);
+    image[3] = UINT8_C(0x10);
+    image[4] = UINT8_C(0x80);
+    image[0x0A] = UINT8_C(0x10);
+    image[0x0B] = UINT8_C(0x80);
+    image[size - 1u] = UINT8_C(0x5C);
+    memcpy(image + offset, display_on, sizeof(display_on));
+    offset += sizeof(display_on);
+    offset = emit_copy(image, offset, last, UINT16_C(0x6081));
+    offset = emit_copy(image, offset, past, UINT16_C(0x6082));
+    offset = emit_copy(image, offset, UINT16_C(0xFFFF), UINT16_C(0x6083));
+    image[offset++] = UINT8_C(0x3E);
+    image[offset++] = UINT8_C(0xA5);
+    offset = emit_store_a(image, offset, UINT16_C(0x60FF));
+    image[offset++] = UINT8_C(0x21); /* LD HL,$6090 */
+    image[offset++] = UINT8_C(0x90);
+    image[offset++] = UINT8_C(0x60);
+    loop = 0x8000u + offset;
+    memcpy(image + offset, body, sizeof(body));
+    offset += sizeof(body);
+    image[offset++] = UINT8_C(0xC3); /* JP loop */
+    image[offset++] = (uint8_t)loop;
+    image[offset] = (uint8_t)(loop >> 8);
+    return image;
+}
+
+static int test_flat_guests(void) {
+    static const size_t sizes[] = {12288, 20480};
+    const cv_machine_config config = synthetic_config();
+    size_t index;
+
+    for (index = 0; index < sizeof(sizes) / sizeof(sizes[0]); ++index) {
+        const size_t size = sizes[index];
+        cv_machine *machine = NULL;
+        cv_machine *restored = NULL;
+        uint8_t *image = make_flat_guest(size);
+        uint8_t *state;
+        size_t state_size = 0;
+        uint8_t counter;
+
+        REQUIRE(image != NULL, "could not allocate a flat guest");
+        REQUIRE(cv_machine_create(&config, &machine) == CV_STATUS_OK &&
+                    cv_machine_create(&config, &restored) == CV_STATUS_OK &&
+                    cv_machine_load_flat_cartridge(machine, (cv_byte_span){image, size}) ==
+                        CV_STATUS_OK &&
+                    cv_machine_load_flat_cartridge(restored, (cv_byte_span){image, size}) ==
+                        CV_STATUS_OK,
+                "a flat guest did not load");
+        REQUIRE(run_ticks(machine, 100000), "a flat guest did not consume its budget");
+        REQUIRE(ram_byte(machine, UINT16_C(0x6081), UINT8_C(0x5C), "flat guest last byte") &&
+                    ram_byte(machine, UINT16_C(0x6082), UINT8_C(0xFF), "flat guest past end") &&
+                    ram_byte(machine, UINT16_C(0x6083), UINT8_C(0xFF), "flat guest $FFFF") &&
+                    ram_byte(machine, UINT16_C(0x60FF), UINT8_C(0xA5), "flat guest done"),
+                "a flat guest read the wrong bytes");
+
+        state = save_session(machine, &state_size);
+        REQUIRE(state != NULL, "a flat guest did not save");
+        counter = peek(machine, UINT16_C(0x6090));
+        REQUIRE(run_ticks(machine, 500) && peek(machine, UINT16_C(0x6090)) != counter,
+                "a flat guest continuation is empty");
+        REQUIRE(run_ticks(machine, 199500), "a flat guest did not continue");
+        REQUIRE(cv_machine_load_state(restored, state, state_size) == CV_STATUS_OK &&
+                    run_ticks(restored, 500) && run_ticks(restored, 199500) &&
+                    same_session(machine, restored),
+                "a restored flat guest diverged");
+
+        if (size == 12288) {
+            cv_machine *padded_machine = NULL;
+            uint8_t *padded = (uint8_t *)malloc(CV_CARTRIDGE_SIZE_16K_BYTES);
+            uint8_t *before;
+            uint8_t *after;
+            size_t before_size = 0;
+            size_t after_size = 0;
+            REQUIRE(padded != NULL, "could not allocate the padded copy");
+            memset(padded, 0xFF, CV_CARTRIDGE_SIZE_16K_BYTES);
+            memcpy(padded, image, size);
+            REQUIRE(cv_machine_create(&config, &padded_machine) == CV_STATUS_OK &&
+                        cv_machine_load_flat_cartridge(
+                            padded_machine,
+                            (cv_byte_span){padded, CV_CARTRIDGE_SIZE_16K_BYTES}) == CV_STATUS_OK,
+                    "the padded copy did not load");
+            before = save_session(padded_machine, &before_size);
+            REQUIRE(cv_machine_load_state(padded_machine, state, state_size) ==
+                        CV_STATUS_STATE_MISMATCH,
+                    "the padded copy accepted the 12 KiB state");
+            after = save_session(padded_machine, &after_size);
+            REQUIRE(before != NULL && after != NULL && before_size == after_size &&
+                        memcmp(before, after, before_size) == 0,
+                    "a refused state changed the padded machine");
+            free(before);
+            free(after);
+            free(padded);
+            cv_machine_destroy(padded_machine);
+        }
+
+        free(state);
+        free(image);
+        cv_machine_destroy(machine);
+        cv_machine_destroy(restored);
+    }
+    return 1;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return fail("expected generated cartridge path");
     if (!test_admission(argv[1])) return 1;
     puts("EVIDENCE cartridge.admission:passed");
     if (!test_extent()) return 1;
+    if (!test_flat_guests()) return 1;
     puts("EVIDENCE cartridge.extent:passed");
     if (!test_refusal()) return 1;
     puts("EVIDENCE cartridge.refusal:passed");

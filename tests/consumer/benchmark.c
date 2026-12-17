@@ -31,7 +31,7 @@ enum {
     BENCHMARK_DEADLINE_MS = 30000,
     BENCHMARK_AUDIO_CLOCK_HZ = 3579545,
     BENCHMARK_TONE_HALF_PERIOD_TICKS = 832,
-    BENCHMARK_SOUND_ACCEPT_TICK = 185,
+    BENCHMARK_SOUND_ACCEPT_TICK = 193,
     BENCHMARK_AUDIO_SAMPLE_CAPACITY = CV_AUDIO_MAX_SAMPLES_PER_ADVANCE
 };
 
@@ -352,13 +352,19 @@ static int check_audio_block(const int16_t *samples, const cv_audio_block_info *
     for (index = 0; index < info->sample_count; ++index) {
         const uint64_t global_sample = first_sample + (uint64_t)index + UINT64_C(1);
         const uint64_t event_tick = sample_event_tick(global_sample);
-        int16_t expected = 0;
-        if (event_tick >= (uint64_t)BENCHMARK_SOUND_ACCEPT_TICK) {
-            const uint64_t half_cycle = event_tick / (uint64_t)BENCHMARK_TONE_HALF_PERIOD_TICKS;
-            expected = (half_cycle & UINT64_C(1)) != 0
-                           ? (int16_t)INT16_C(4096)
-                           : (int16_t)-INT16_C(4096);
+        /* The mean over the ticks after the previous boundary, truncated. */
+        const uint64_t first_tick = sample_event_tick(global_sample - 1u) + 1u;
+        int32_t sum = 0;
+        int16_t expected;
+        uint64_t tick;
+        for (tick = first_tick; tick <= event_tick; ++tick) {
+            if (tick >= (uint64_t)BENCHMARK_SOUND_ACCEPT_TICK) {
+                const uint64_t half_cycle =
+                    tick / (uint64_t)BENCHMARK_TONE_HALF_PERIOD_TICKS;
+                sum += (half_cycle & UINT64_C(1)) != 0 ? 4096 : -4096;
+            }
         }
+        expected = (int16_t)(sum / (int32_t)(event_tick - first_tick + 1u));
         if (samples[index] != expected) {
             fprintf(stderr,
                     "benchmark assertion failed: PCM sample %" PRIu64

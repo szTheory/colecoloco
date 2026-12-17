@@ -53,7 +53,7 @@ ctest --test-dir build --output-on-failure
 
 The harness command checks fixed inventories, parser/refusal behavior,
 symlink-safe fixture output, sanitizer reports/instrumentation and causal
-runner/RAM/video/input/audio/boot/game controls. CTest executes the exact seventeen-test
+runner/RAM/video/input/audio/boot/game controls. CTest executes the exact
 native inventory, including installed and relocated public consumers. The
 canonical check remains required for fixture provenance, package evidence and
 sanitizer runs.
@@ -95,11 +95,13 @@ The evidence in this document supports exactly three tiers of claim.
 
 **What the synthetic/model and canonical evidence proves.** The machine is a
 deterministic, bounded C11 core: the same inputs and advance schedule reproduce
-the same outputs. It admits flat cartridges of exactly 8,192, 16,384, 24,576 or
+the same outputs. It admits flat cartridges of 1 to
 32,768 bytes and MegaCart images of 64, 128, 256, 512 or 1024 KiB, renders Graphics I,
 Graphics II, Text, Multicolor and sprites, saves and restores
 state with deterministic rewind, exposes exactly the 1 KiB system-RAM map to a
-host, and works through both an installed and a relocated consumer package. The
+host, and works through both an installed and a relocated consumer package. Flat
+sizes follow MAME's model and are not measured on hardware; what a real board
+returns above a 4 KiB chip is unverified. The
 causal must-fail controls show the oracles can fail for their named reasons. Sound and timing items are model-derived or cited as stated, and the noise cross-check changed nothing. The installed and relocated
 consumers exercise a 64 KiB MegaCart image only, including one mid-run save
 restored into a fresh machine; the other MegaCart sizes and the rest of the
@@ -130,15 +132,18 @@ adapter.
 ## Exact evidence inventory
 
 The normal evidence inventory is fixed independently from observed output. It
-contains exactly 96 records for the qualified diagnostic package; each ID must
-occur once with status `passed`.
-Missing, duplicate, unexpected, skipped or unsupported records fail the
-canonical check. CTest discovery contains exactly these seventeen tests, in
-registration order: `installed.tracer`, `api.contract`, `boot.contract`,
-`game.contract`, `bus.contract`, `harness.contract`, `vdp.contract`,
-`input.contract`, `psg.contract`, `replay.contract`, `state.contract`,
-`vdp.work`, `vdp.work_naive`, `cartridge.contract`, `bios.contract`,
-`bios.small_stack`, `probe.contract`.
+is listed in `tests/inventory.json` in the source tree; each ID must occur once
+with status `passed`. Missing, duplicate, unexpected, skipped or unsupported
+records fail the canonical check. CTest discovery must match the names listed
+there, in registration order.
+
+`state.fuzz` first loads one out-of-range value for each of a listed set of
+checked fields; each must be refused. It then loads a fixed number of mutated
+states from a fixed seed, changing one field at a time in most cases and
+repairing the checksum so the parser sees the change. A wrong length, a stale
+checksum or a changed identity must be refused, and a minimum number of changed
+fields must load. A range check that is not in the list is tested only by the
+random values. The test fails if it runs for more than 120 seconds.
 
 | ID | Evidence source |
 | --- | --- |
@@ -146,7 +151,7 @@ registration order: `installed.tracer`, `api.contract`, `boot.contract`,
 | `package.relocated` | Same consumer after moving the install prefix |
 | `package.data_installed` | Six diagnostic consumers use admitted data from the installed prefix |
 | `package.data_relocated` | The six consumers repeat after the prefix moves and package data is rediscovered |
-| `package.version_exact` | Unversioned and exact 0.7.0 discovery succeeds; an older and a newer versioned request are refused |
+| `package.version_exact` | Unversioned and exact 0.8.0 discovery succeeds; an older and a newer versioned request are refused |
 | `package.provenance` | Installed source records, notices, build identity and data match checked expectations |
 | `control.package_integrity` | Each of 12 named package corruptions, including a boot image digest and boot consumer source, is refused before guest execution |
 | `package.archive_roundtrip` | The exact qualified prefix archive passes bounded preflight and byte/hash checks, six extracted refusal controls, and actual boot/game/A/V proof |
@@ -195,7 +200,7 @@ registration order: `installed.tracer`, `api.contract`, `boot.contract`,
 | `control.wrong_pixel` | Wrong literal pixel is rejected after package and fixture setup succeeds |
 | `control.missing_frame` | A false-ready expectation at tick 59735 detects `VIDEO_NOT_READY` |
 | `input.contract` | CPU scans, mask validation, selector aliases, held reads, lifecycle and guest strobe timing |
-| `input.installed` | Installed consumer proves 44 controls, setter promises, raw scans and full pixels |
+| `input.installed` | Installed consumer proves 48 controls, setter promises, raw scans and full pixels |
 | `input.relocated` | Relocated package independently proves the complete controller contract |
 | `control.wrong_input` | A changed P1 joystick byte fails with a port/mode/expected/actual diagnostic |
 | `control.missing_input` | A valid structured result without the proof marker is rejected |
@@ -212,12 +217,12 @@ registration order: `installed.tracer`, `api.contract`, `boot.contract`,
 | `vdp.sprites` | Sprite placement, size, magnification, priority and terminator behavior match the frozen oracle |
 | `vdp.fifth_sprite_status` | Fifth-sprite 5S/FS latch and persistence match the frozen status oracle |
 | `vdp.collision` | Pattern-bit collision C latching, transparency and persistence match the frozen oracle |
-| `cartridge.admission` | Exactly 8,192, 16,384, 24,576 and 32,768 bytes are admitted; every other size is refused |
-| `cartridge.extent` | Reads at or above `$8000 + size` return `$FF`, including the 24 KiB `$E000`/`$FFFF` boundaries |
+| `cartridge.admission` | Flat images of 1 to 32,768 bytes are admitted; empty and larger sizes are refused by the flat loader |
+| `cartridge.extent` | Reads at or above `$8000 + size` return `$FF`, including the 24 KiB `$E000`/`$FFFF` boundaries; 12 KiB and 20 KiB guests built in the tests run and restore. The libretro adapter test runs the same sizes separately |
 | `cartridge.refusal` | A refused replacement preserves RAM, ticks, VDP, PSG, controller and profile state |
 | `cartridge.capability` | Bits 5–8 and the trailing `cartridge_size_bytes` are reported without changing bits 0–4; MegaCart admission, banking, reset and refused loads behave as documented |
-| `cartridge.installed` | Installed consumer proves four-size admission, extent and refusal, plus MegaCart bank switching, a mid-run save and restore, and reset, through the public API |
-| `cartridge.relocated` | Relocated package independently proves the same four-size cartridge contract and MegaCart bank-switching and restore proof |
+| `cartridge.installed` | Installed consumer proves admission and extent of the four sized guests, and refusal, plus MegaCart bank switching, a mid-run save and restore, and reset, through the public API |
+| `cartridge.relocated` | Relocated package independently proves the same sized-guest cartridge contract and MegaCart bank-switching and restore proof |
 | `video.modes_installed` | Installed video consumer proves sprite 5S/C status and six Graphics II row literals |
 | `video.modes_relocated` | Relocated package independently proves the same sprite and Graphics II scenes |
 | `control.cartridge_wrong_extent` | Mutated above-extent expectation fails at the named cartridge extent comparison |
@@ -239,12 +244,9 @@ registration order: `installed.tracer`, `api.contract`, `boot.contract`,
 | `host.relocated` | A second build of that host against the moved package repeats the proof |
 | `control.host_consumer` | Twenty-two named changes to the host's own behavior each make it fail for that change's exact reason |
 
-The exact 96 IDs are also maintained in `tests/inventory.json`; result text is
-not substituted for an executed assertion. Seventeen CTest cases remain a separate
-exact inventory. ASan and UBSan are separate runs of twelve native contracts
-(`api`, `boot`, `game`, `bus`, `vdp`, `input`, `psg`, `replay`, `state`,
-`vdp.work`, `cartridge.contract` and `bios.contract`); the installed
-benchmark is not built or repeated in sanitizer lanes.
+Result text is not substituted for an executed assertion. The CTest names are a
+separate exact inventory. ASan and UBSan are separate runs of the native
+contracts; the installed benchmark is not built or repeated in sanitizer lanes.
 
 The host consumer in `tests/host_consumer` installs a fixture-bearing package,
 builds against it with only the public `cv_` API, and repeats the build and run
@@ -291,8 +293,10 @@ machine. The fixed-width envelope binds content by FNV-1a profile/route/
 cartridge/firmware identity and CRC-32 integrity, serializes the CPU, RAM, bus,
 VDP, PSG and input blocks with a canonical PSG sample block, and loads in two
 passes (validate, then commit), so every refusal leaves the guest state and
-saved bytes unchanged. A flat or empty session uses schema 1; a MegaCart session
-uses schema 2, which adds the selected bank, so its state size is larger. `state.contract` exercises the complete hostile-import
+saved bytes unchanged. A flat or empty session uses schema 3; a MegaCart session
+uses schema 4, which adds the selected bank, so its state size is larger. Schema
+1 and 2 states, which lack the trailing audio partial sum, still load; the
+contract compares them with bytes recorded from the core before averaging. `state.contract` exercises the complete hostile-import
 matrix
 (truncated, oversized, bad magic, schema/identity mismatch, per-field and range
 errors, boolean and input-mask errors, bad CRC, aliased buffers and short/exact
@@ -462,10 +466,19 @@ evidence for macOS.
 
 `.github/workflows/check.yml` runs `python3 tools/check.py` on one `macos-26`
 arm64 job. It runs weekly when `main` has no successful run yet, by hand, and as
-a release gate. `.github/workflows/release.yml` publishes only after both gates
-succeed for the tagged commit, and publishes the artifact that was tested. A
-manual run of it rehearses the gates and publishes nothing. No Windows build is
-made or claimed.
+a release gate. `.github/workflows/release.yml` publishes only after the macOS,
+Linux and Windows gates succeed for the tagged commit, and publishes the Linux
+artifact that was tested. A manual run of it rehearses the gates and publishes
+nothing.
+
+`.github/workflows/windows.yml` runs weekly, by hand and as a release gate on one
+`windows-2025` job. With the MinGW-w64 UCRT64 toolchain of the runner's MSYS2 it
+builds the core library, the adapter DLL and the probe, runs the adapter tests,
+including BIOS and cartridge loading from non-ASCII paths, and loads the DLL.
+The toolchain packages are not version pinned. It runs no native core tests, no
+`tools/check.py` and no frontend, and uploads nothing. No Windows binary is
+published. A hosted run on `windows-2025` passed on 2026-12-17. That covers the runner,
+not a Windows frontend.
 
 Each action is pinned to a commit. A hosted run of the check workflow passed on
 the commit of the previous public preview; none is recorded for this version
@@ -497,22 +510,23 @@ boot/play for the declared original fixtures, not broader hardware accuracy,
 stock firmware or retail-title compatibility, hosted CI, physical hardware,
 or redistribution rights.
 
-`sanitizer.asan` and `sanitizer.ubsan` are reported separately from those 96
+`sanitizer.asan` and `sanitizer.ubsan` are reported separately from the
 normal records. When supported, each instrumented build checks sanitizer flags
 in the compile database for `src/core.c`, `src/psg.c`, `tests/test_api.c`,
 `tests/consumer/boot.c`, `tests/consumer/game.c`, `tests/test_cartridge.c`,
 `tests/test_psg.c`,
 `tests/test_replay.c`, `tests/test_state.c`, `tests/state_support.c`,
-`tests/test_vdp_work.c`, and `tests/test_bios.c`, and in
+`tests/test_vdp_work.c`, `tests/fuzz_state.c`, and `tests/test_bios.c`, and in
 the link commands for `test_api`, `test_boot`, `test_game`, `test_cartridge`,
-`test_psg`, `test_replay`, `test_state`, `test_vdp_work`, and `test_bios`. It then executes
+`test_psg`, `test_replay`, `test_state`, `test_vdp_work`, `fuzz_state`, and `test_bios`. It then executes
 `api.contract`,
 `boot.contract`, `game.contract`, `bus.contract`, `vdp.contract`,
 `input.contract`, `psg.contract`, `replay.contract`, `state.contract`,
-`vdp.work`, `cartridge.contract`, and `bios.contract` in
+`state.fuzz`, `vdp.work`, `cartridge.contract`, and `bios.contract` in
 registration order. A minimal compiler or
 runtime probe that cannot execute produces an `unsupported` record with a
-reason; it is not counted as a pass. UBSan also runs a signed-overflow fault
+reason; it is not counted as a pass. AddressSanitizer also runs a planted
+out-of-bounds read that must be reported. UBSan also runs a signed-overflow fault
 control and rejects recoverable runtime diagnostics. A failure in an enabled
 project contract blocks the canonical check.
 
@@ -526,7 +540,7 @@ proof from each package run, and rejects runtime stderr even if the process
 printed a success marker.
 
 The input consumer uses only the installed public header and imported CMake
-target. It checks all eight directions, both fires and twelve keypad keys on
+target. It checks all eight directions, all four fire buttons and twelve keypad keys on
 each port through press, unchanged hold and release; two combined-input
 scenarios; copied ownership, atomic refusals, lifecycle, read sampling and two
 machine isolation; four literal guest RAM bytes; and all 49,152 pixels. Each
@@ -599,7 +613,7 @@ manifests are test-only, so they are not part of the installed payload.
 
 | Artifact | Size | SHA-256 |
 | --- | ---: | --- |
-| `fixtures/emit.py` | Source | `1016705a1eedf2b7358e4ea548a3efcbd67fdce5f5b0471ee27d4aa89c07f84f` |
+| `fixtures/emit.py` | Source | `6ae78401b47c44ba8bd798b07f84213afec32644110de8fdcff5fbbed5fc98db` |
 | `shim.bin` | 8192 bytes | `b7ae87171c8c3170545301326e0ab2296ac1c9a3250fe1151038dd2c24f8753f` |
 | `cartridge.bin` | 32768 bytes | `eaae50dd35642fe2fec25bbdb09fb257608785a0241c672d505d485abb550cc8` |
 | `cartridge-8k.bin` | 8192 bytes | `6f49d6a11cf1441a5d8d4adb98dbde1e933999217590347b419ff4154aaacea1` |
@@ -701,19 +715,24 @@ the internal state contracts link the test-seam build. It saves `av.bin`
 mid-field, compares the bytes with a pinned digest, loads them into a fresh
 machine, and requires equal RAM, frame and audio after one more field. Its
 controls require an altered byte to miss the digest and a machine that never
-loaded the state to differ in all three outputs.
+loaded the state to differ in all three outputs. For behavior revision 5 the
+pinned save digest was re-derived from the bytes the earlier core wrote for the
+same save, with the samples averaged and the partial sum appended, and the
+pinned audio of the next field was computed from the averaging rule. The pinned
+frame did not change.
 
 `bios.small_stack` loads states, one of them refused, on a thread with a 64 KiB
-stack against the shipped library. CTest reports it as skipped, not passed, on
-the two hosts that cannot create that thread: Windows, and a library whose
-smallest thread stack is larger. It cannot skip on macOS. It is not part of the
+stack against the shipped library. It is written to report skipped, not passed,
+where it cannot create that thread: on Windows, where CTest has not been run, and
+with a library whose smallest thread stack is larger. It cannot skip on macOS. It is not part of the
 sanitizer runs, which inflate stack frames.
 
 `av.bin` is the coordinated original guest. Its first CPU PSG writes are
-`$3F,$84,$03,$90`, independently scheduled at guest ticks `38,87,136,185`.
+`$3F,$84,$03,$90`, independently scheduled at guest ticks `40,91,142,193`.
 The sample oracle follows the declared period-52 tone and gain model: the
-first two rational 48-kHz boundaries are zero, samples at ticks 224 through
-821 are `-4096`, and samples at 895 and 970 are `+4096`. The manifest also
+first two rational 48-kHz boundaries are zero, the sample at tick 224 is
+`-1771`, samples at ticks 299 through 821 are `-4096`, the sample at 895 is
+`2988` and the one at 970 is `+4096`, each being the average over its interval. The manifest also
 records the tone continuation and noise/mute probe recipes, literal expected
 results, and the four epoch input vectors. These are model-derived digital
 expectations, not recordings or measurements from a console.
@@ -785,6 +804,19 @@ tests qualify only the declared integer digital PSG model. The isolated CPU
 NMI tests continue to use a private injection seam; installed video evidence
 separately observes a real VDP F/IE level, CPU `$0066` handler and status
 acknowledgement.
+
+## Averaged PCM qualification
+
+Behavior revision 5 averages the sound mix over each sample interval. Every PCM
+literal, formula and digest that changed was re-derived from that rule, written
+again in each test or in `fixtures/emit.py`, and not copied from core output:
+the `psg.contract`, `replay.contract` and `state.contract` expectations, the
+installed audio, game, relay and benchmark consumers, the host consumer, the
+probe and replay formulas in `fixtures/manifest.json` and the benchmark PCM
+digest. Guest images did not change. The write ticks those formulas use were
+corrected to 40, 91, 142, 193 and 244 after checking them against the bus trace.
+No result here is a hardware or listening
+result.
 
 ## VDP control-port qualification
 
@@ -862,10 +894,14 @@ python3 tools/check_compatibility.py --old path/to/old-clone --state
 
 The installed core built from the source pinned to exact 0.5.0 saves Gem Grid
 in play at field 8. Its
-uninterrupted fields 9–10 provide the expected indexed video and PCM. The
-current installed core starts at the title, loads the checkpoint, and must
-match that output and the literal end-of-scenario guest RAM expectations.
-The result identifies the producer, the current installed library and the
+uninterrupted fields 9–10 provide the expected indexed video and field
+metadata. They do not provide the expected PCM: the producer point-samples, and
+behavior revision 5 averages each sample interval. The expected PCM comes from
+an uninterrupted run of the current core over the same schedule. The current
+installed core starts at the title, loads the checkpoint, and must match both
+and the literal end-of-scenario guest RAM expectations. `producer_pcm` in the
+result says whether the PCM also equals the producer's output; `different` is
+expected and does not fail the run. The result identifies the producer, the current installed library and the
 generated checkpoint. The command also checks a missing checkpoint, a
 same-tick title checkpoint, and an identity mismatch with alternate original
 firmware. It verifies byte-for-byte preservation of the live state on the

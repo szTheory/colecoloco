@@ -169,17 +169,20 @@ The sound boot writes `3F,84,03,90` to `$E0` in that order. This exercises the
 reset-latched tone-0 continuation, low-nibble latch, tone high continuation,
 and volume latch. The expected final period is 52 and tone-0 attenuation is
 zero. The independent acceptance schedule is recorded in `manifest.json`:
-ticks 38, 87, 136 and 185 from reset. It is derived from the reset shim's
+ticks 40, 91, 142 and 193 from reset. It is derived from the reset shim's
 `JP $8000`, the guest's initial `LD SP,$7FFF`, and the straight-line
 `LD A,n`/`OUT (n),A` opcodes, including the established one-M1 wait and each
 32-edge write-ready interval (the acceptance T-state is edge 1). Runtime traces
 are checked against this frozen table; they are not used to produce it.
 
 The rational 48 kHz sample boundaries begin at ticks 75, 150, 224, 299, and
-continue as listed in the manifest. Since volume becomes audible at tick 185,
-the first two samples are zero. The tone's reset-origin output first toggles
-at tick 832; samples at 224 through 821 are `-4096`, and samples at 895 and
-970 are `+4096` under the declared integer mixer. This is a deterministic
+continue as listed in the manifest. Each sample is the average of the mix over
+the ticks after the previous boundary up to and including its own, truncated
+toward zero. Volume becomes audible at tick 193, so the first two samples are
+zero and the sample at 224 is `-1771` (32 of 74 ticks). The tone's
+reset-origin output first toggles at tick 832; samples at 299 through 821 are
+`-4096`, the sample at 895 is `2988` and the sample at 970 is `+4096` under
+the declared integer mixer. This is a deterministic
 diagnostic-model oracle, not a measurement of analog sound or physical-board
 behavior.
 
@@ -252,10 +255,10 @@ validates that source digest before accepting fixture evidence.
 | Group | PSG writes | Accepted ticks | Image SHA-256 | Literal PCM rule |
 | --- | --- | --- | --- | --- |
 | Reset silence | none | none | `4dd7a707200ac89a1d130d77902535e54c97b886e6f4487e61c4d799616e6f4a` | Every sample is zero. |
-| Tone continuation | `3F,84,03,02,90` | `38,87,136,185,234` | `2e4ab0f4892bc40baf64a1b989dc4d14bd5eb15c10d4fa585e5f1e549df4c9be` | Volume enables at 234; period 36 toggles first at 576, preserving `/16` phase. For each sample, zero before 234, then alternate `-4096/+4096` every 576 T-states. |
-| Periodic noise | `E0,F0` | `38,87` | `0eb37df051daab2d80d2176704aaea73e9d49537da74d15db3110027d0e7bb4a` | The first 32 output bits are `00000000000000100000000000000100`; each PCM sample selects `+4096` for bit 1 and `-4096` for bit 0 after volume enables. |
-| White noise | `E4,F0` | `38,87` | `b7b6750a6de03962953ded83a706fc68146aa9e7325f987ed2542a1d202ee500` | The first 32 output bits are `00000000000000100000000000001100`; sample conversion and shift timing match the periodic probe. |
-| Tone then mute | `3F,84,03,90,9F` | `38,87,136,185,234` | `469241f9e19aaf53c2b2a70accf87e751b61a793e7144cfdc8a0b051534ddb38` | The only nonzero sample is `-4096` at tick 224; later samples are zero after mute. |
+| Tone continuation | `3F,84,03,02,90` | `40,91,142,193,244` | `2e4ab0f4892bc40baf64a1b989dc4d14bd5eb15c10d4fa585e5f1e549df4c9be` | Volume enables at 244; period 36 toggles first at 576, preserving `/16` phase. The level is zero before 244, then alternates `-4096/+4096` every 576 T-states; each sample is its interval average. |
+| Periodic noise | `E0,F0` | `40,91` | `0eb37df051daab2d80d2176704aaea73e9d49537da74d15db3110027d0e7bb4a` | The first 32 output bits are `00000000000000100000000000000100`; the level is `+4096` for bit 1 and `-4096` for bit 0 after volume enables, averaged per sample. |
+| White noise | `E4,F0` | `40,91` | `b7b6750a6de03962953ded83a706fc68146aa9e7325f987ed2542a1d202ee500` | The first 32 output bits are `00000000000000100000000000001100`; sample conversion and shift timing match the periodic probe. |
+| Tone then mute | `3F,84,03,90,9F` | `40,91,142,193,244` | `469241f9e19aaf53c2b2a70accf87e751b61a793e7144cfdc8a0b051534ddb38` | The only nonzero samples are `-1771` at tick 224 and `-1037` at tick 299; later samples are zero after mute. |
 
 The continuation writes `02` before `90`: it changes tone-0's high period
 bits while register 0 remains latched, then enables volume. The resulting
@@ -280,9 +283,9 @@ At each epoch end, the frame number matches the completed-field count and its
 timestamp equals the epoch tick. The first 32 pixels of the first eight rows
 map the four raw bytes MSB-first to palette indexes 2 and 4; all other pixels
 are index 4. Every one of the 6,408 audio samples is checked at
-`ceil(k*3579545/48000)`: zero before boot volume acceptance at 185, then
-`-4096/+4096` alternating every 832 T-states from the period-52 tone's first
-toggle. Replay agreement is supplementary to this literal model formula.
+`ceil(k*3579545/48000)` as the average of the level over its interval: zero
+before boot volume acceptance at 193, then `-4096/+4096` alternating every 832
+T-states from the period-52 tone's first toggle. Replay agreement is supplementary to this literal model formula.
 
 All probe guests, replay vectors and generated bytes are original
 project-authored work under the Apache License, Version 2.0, with no external

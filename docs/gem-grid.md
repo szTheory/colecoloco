@@ -60,8 +60,9 @@ named replay interval is copied before that handle's next advance, and every
 logical epoch checks the full semantic state and all 49,152 palette-index
 pixels. PCM comparison uses absolute sample indices across the entire capture.
 The consumer also copies each PCM block immediately and checks metadata plus
-its late 256-sample window against reset-origin period-52 tone literals at the
-model's declared Q12 gains.
+its late 256-sample window against the reset-origin period-52 tone at the
+model's declared Q12 gains, each sample being the truncated average of that
+square wave over the sample's CPU ticks.
 
 The final proof group separately admits `gem-grid-counter-wrap.bin`, a
 source-built variant whose guest initialization seeds only `$6108..$6109` to

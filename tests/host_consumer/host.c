@@ -335,12 +335,22 @@ static void check_title(const host_session *host) {
     }
 }
 
-/* Tone 0 with period 52 at gain 258, sampled at 48 kHz from reset. */
+static uint64_t sample_boundary(uint64_t sample) {
+    return (sample * CV_NTSC_CPU_CLOCK_HZ + CV_AUDIO_SAMPLE_RATE_HZ - 1) /
+           CV_AUDIO_SAMPLE_RATE_HZ;
+}
+
+/* Tone 0 with period 52 at gain 258: each 48 kHz sample is the mean of the
+   square wave over its ticks, truncated toward zero. */
 static int expected_tone(uint64_t sample_index) {
-    const uint64_t tick =
-        ((sample_index + 1) * CV_NTSC_CPU_CLOCK_HZ + CV_AUDIO_SAMPLE_RATE_HZ - 1) /
-        CV_AUDIO_SAMPLE_RATE_HZ;
-    return ((tick / 832) % 2) != 0 ? 258 : -258;
+    const uint64_t first = sample_boundary(sample_index) + 1;
+    const uint64_t last = sample_boundary(sample_index + 1);
+    int sum = 0;
+    uint64_t tick;
+    for (tick = first; tick <= last; ++tick) {
+        sum += ((tick / 832) % 2) != 0 ? 258 : -258;
+    }
+    return sum / (int)(last - first + 1);
 }
 
 static void run_scenario(host_session *host) {
@@ -626,12 +636,15 @@ static void require_held_frame(const host_session *host, const uint8_t *held) {
 }
 
 /* A refused field of a guest that is playing a tone at full volume: the held frame
-   stays and the field's PCM is still a square wave at 4096. 801 samples cover many
-   periods, so both levels appear. Phase is not checked. */
+   stays and the field's PCM is still a square wave at 4096, with an averaged value
+   in between at a transition. The tone has period 52, so it changes level every
+   832 ticks: a field of 59736 ticks holds at most 72 transitions, and each full
+   level fills well over 300 of its 801 samples. Phase is not checked. */
 static void require_refused_playing(host_session *host, uint32_t word, uint32_t field,
                                     const uint8_t *held) {
     int high = 0;
     int low = 0;
+    int between = 0;
     uint32_t i;
 
     memset(host->audio, 0, sizeof(host->audio));
@@ -642,9 +655,14 @@ static void require_refused_playing(host_session *host, uint32_t word, uint32_t 
             ++high;
         } else if (host->audio[i] == -4096) {
             ++low;
+        } else if (host->audio[i] > -4096 && host->audio[i] < 4096) {
+            ++between;
         }
     }
-    if (high == 0 || low == 0 || high + low != 801) fail("refused: audio did not continue");
+    /* Silence and arbitrary values fail: neither fills the two full levels. */
+    if (high < 300 || low < 300 || between > 72 || high + low + between != 801) {
+        fail("refused: audio did not continue");
+    }
 }
 
 /* A guest that selects external video from its first field: nothing good was ever

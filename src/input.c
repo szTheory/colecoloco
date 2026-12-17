@@ -5,7 +5,7 @@
 enum {
     CV_INPUT_DIRECTION_MASK = CV_DIRECTION_NORTH | CV_DIRECTION_EAST |
                               CV_DIRECTION_SOUTH | CV_DIRECTION_WEST,
-    CV_INPUT_FIRE_MASK = CV_FIRE_LEFT | CV_FIRE_RIGHT,
+    CV_INPUT_FIRE_MASK = CV_FIRE_LEFT | CV_FIRE_RIGHT | CV_FIRE_PURPLE | CV_FIRE_BLUE,
     CV_INPUT_KEY_MASK = CV_KEYPAD_0 | CV_KEYPAD_1 | CV_KEYPAD_2 | CV_KEYPAD_3 |
                         CV_KEYPAD_4 | CV_KEYPAD_5 | CV_KEYPAD_6 | CV_KEYPAD_7 |
                         CV_KEYPAD_8 | CV_KEYPAD_9 | CV_KEYPAD_STAR | CV_KEYPAD_HASH
@@ -79,6 +79,8 @@ uint8_t cv_input_read_port(cv_machine *machine, uint16_t port) {
 
     if (machine->controller_keypad_selected) {
         nibble = cv_input_key_nibble(state->keypad_keys);
+        if ((state->fire_buttons & CV_FIRE_PURPLE) != 0) nibble &= UINT8_C(0x08);
+        if ((state->fire_buttons & CV_FIRE_BLUE) != 0) nibble &= UINT8_C(0x04);
         fire_pressed = (state->fire_buttons & CV_FIRE_RIGHT) != 0;
     } else {
         nibble = (uint8_t)(~state->directions & UINT8_C(0x0F));

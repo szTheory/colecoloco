@@ -51,14 +51,16 @@ static const uint64_t AV_CPU_CLOCK_HZ = UINT64_C(3579545);
 static const uint64_t AV_EXPECTED_TICKS = UINT64_C(119472);
 static const uint64_t AV_TONE_HALF_PERIOD_TICKS = UINT64_C(832);
 static const uint64_t AV_FIELD_TICKS = UINT64_C(59736);
-static const int16_t AV_LITERAL_TONE_SAMPLE_TICK_224 = -4096;
+/* The sample ending at tick 224 covers ticks 151..224. Volume opens on tick 193,
+   so 32 of its 74 ticks are -4096: -4096 * 32 / 74 is -1771. */
+static const int16_t AV_LITERAL_TONE_SAMPLE_TICK_224 = -1771;
 static const uint8_t AV_NEUTRAL_SCAN[4] = {
     UINT8_C(0x7F), UINT8_C(0x7F), UINT8_C(0x7F), UINT8_C(0x7F)
 };
 
 /* Independent literal bus-acceptance schedule from the admitted guest oracle. */
 static const uint64_t AV_SOUND_ACCEPTANCE_TICKS[4] = {
-    UINT64_C(38), UINT64_C(87), UINT64_C(136), UINT64_C(185)
+    UINT64_C(40), UINT64_C(91), UINT64_C(142), UINT64_C(193)
 };
 
 static void report_failure(const char *message) {
@@ -319,6 +321,49 @@ static uint64_t sample_event_tick(uint64_t sample_number) {
            (uint64_t)CV_AUDIO_SAMPLE_RATE_HZ;
 }
 
+/* The averaging rule, written here independently of the core: sample k is the
+   mean of the output over the ticks after boundary k up to and including
+   boundary k+1, truncated toward zero. */
+typedef int (*av_level)(uint64_t tick, const char *vector);
+
+static int16_t averaged_sample(uint64_t index, av_level level, const char *vector) {
+    const uint64_t first = sample_event_tick(index) + UINT64_C(1);
+    const uint64_t last = sample_event_tick(index + UINT64_C(1));
+    int32_t sum = 0;
+    uint64_t tick;
+    for (tick = first; tick <= last; ++tick) sum += level(tick, vector);
+    return (int16_t)(sum / (int32_t)(last - first + UINT64_C(1)));
+}
+
+/* Period 52: silent until the volume write, then toggling every 832 ticks. */
+static int boot_tone_level(uint64_t tick, const char *vector) {
+    (void)vector;
+    if (tick < AV_SOUND_ACCEPTANCE_TICKS[3]) return 0;
+    return ((tick / AV_TONE_HALF_PERIOD_TICKS) & UINT64_C(1)) != 0 ? 4096 : -4096;
+}
+
+/* Period 36, its volume opened by the fifth write on tick 244. */
+static int continuation_tone_level(uint64_t tick, const char *vector) {
+    (void)vector;
+    if (tick < UINT64_C(244)) return 0;
+    return ((tick / UINT64_C(576)) & UINT64_C(1)) != 0 ? 4096 : -4096;
+}
+
+/* 512-tick shifts counted from the control write; silent until the volume
+   write. The probe ends before the 33rd shift. */
+static int noise_level(uint64_t tick, const char *vector) {
+    uint64_t shifts;
+    if (tick < AV_SOUND_ACCEPTANCE_TICKS[1]) return 0;
+    shifts = (tick - AV_SOUND_ACCEPTANCE_TICKS[0] + UINT64_C(1)) / UINT64_C(512);
+    return shifts != 0 && shifts <= 32u && vector[shifts - 1u] != '0' ? 4096 : -4096;
+}
+
+/* Full volume from tick 193 until the mute write on tick 244. */
+static int tone_mute_level(uint64_t tick, const char *vector) {
+    (void)vector;
+    return tick >= AV_SOUND_ACCEPTANCE_TICKS[3] && tick < UINT64_C(244) ? -4096 : 0;
+}
+
 static unsigned int audio_literal_group_count(unsigned int groups) {
     static const unsigned int required_groups[] = {
         AV_LITERAL_BOOT_TONE,
@@ -367,13 +412,7 @@ static int audio_matches_literal_boot_oracle(
     }
     for (index = 0; index < info->sample_count; ++index) {
         const uint64_t event_tick = sample_event_tick((uint64_t)index + 1u);
-        int16_t expected = 0;
-        if (event_tick >= volume_accept_tick) {
-            const uint64_t half_cycle = event_tick / AV_TONE_HALF_PERIOD_TICKS;
-            expected = (half_cycle & UINT64_C(1)) != 0
-                           ? (int16_t)INT16_C(4096)
-                           : (int16_t)INT16_C(-4096);
-        }
+        const int16_t expected = averaged_sample(index, boot_tone_level, NULL);
         if (samples[index] != expected) {
             fprintf(stderr,
                     "A/V PCM mismatch sample=%u event_tick=%llu expected=%d actual=%d\n",
@@ -830,7 +869,7 @@ static int test_public_audio_contract(const uint8_t *fixture,
                            &advance_result) != CV_STATUS_INVALID_ARGUMENT ||
         memcmp(&advance_result, &advance_before, sizeof(advance_result)) != 0 ||
         cv_machine_load_flat_cartridge(
-            subject, (cv_byte_span){&short_replacement, 1}) !=
+            subject, (cv_byte_span){&short_replacement, 0}) !=
             CV_STATUS_CONTENT_INVALID ||
         !copy_audio_equal(subject, control)) {
         report_failure("refused advance/replacement changed the live public audio block");
@@ -1043,13 +1082,8 @@ static int test_literal_audio_probes(av_work_counter *work,
     }
     for (index = 0; index < info.sample_count; ++index) {
         const uint64_t event_tick = sample_event_tick((uint64_t)index + 1u);
-        int16_t expected = 0;
-        if (event_tick >= UINT64_C(234)) {
-            const uint64_t half_cycle = event_tick / UINT64_C(576);
-            expected = (half_cycle & UINT64_C(1)) != 0
-                           ? (int16_t)INT16_C(4096)
-                           : (int16_t)INT16_C(-4096);
-        }
+        const int16_t expected =
+            averaged_sample(index, continuation_tone_level, NULL);
         if (samples[index] != expected) {
             fprintf(stderr,
                     "AUDIO_SAMPLE continuation sample=%zu tick=%llu expected=%d actual=%d\n",
@@ -1072,26 +1106,15 @@ static int test_literal_audio_probes(av_work_counter *work,
         }
         for (index = 0; index < info.sample_count; ++index) {
             const uint64_t event_tick = sample_event_tick((uint64_t)index + 1u);
-            unsigned int shift_count = 0;
-            unsigned int output_bit = 0;
-            int16_t expected;
-            if (event_tick >= AV_SOUND_ACCEPTANCE_TICKS[0]) {
-                shift_count = (unsigned int)(
-                    (event_tick - AV_SOUND_ACCEPTANCE_TICKS[0] + 1u) / 512u);
-            }
-            if (event_tick >= AV_SOUND_ACCEPTANCE_TICKS[1]) {
-                if (shift_count > 32u) {
-                    free(samples);
-                    report_failure("noise literal probe exceeded its 32-bit expected vector");
-                    return 0;
-                }
-                if (shift_count != 0) {
-                    output_bit = (unsigned int)(vector[shift_count - 1u] - '0');
-                }
-                expected = output_bit != 0 ? (int16_t)INT16_C(4096)
-                                           : (int16_t)-4096;
-            } else {
-                expected = 0;
+            const unsigned int shift_count =
+                event_tick >= AV_SOUND_ACCEPTANCE_TICKS[0]
+                    ? (unsigned int)((event_tick - AV_SOUND_ACCEPTANCE_TICKS[0] + 1u) / 512u)
+                    : 0u;
+            const int16_t expected = averaged_sample(index, noise_level, vector);
+            if (shift_count > 32u) {
+                free(samples);
+                report_failure("noise literal probe exceeded its 32-bit expected vector");
+                return 0;
             }
             if (samples[index] != expected) {
                 fprintf(stderr,
@@ -1120,10 +1143,7 @@ static int test_literal_audio_probes(av_work_counter *work,
     }
     for (index = 0; index < info.sample_count; ++index) {
         const uint64_t event_tick = sample_event_tick((uint64_t)index + 1u);
-        const int16_t expected = event_tick >= UINT64_C(185) &&
-                                         event_tick < UINT64_C(234)
-                                     ? (int16_t)INT16_C(-4096)
-                                     : (int16_t)0;
+        const int16_t expected = averaged_sample(index, tone_mute_level, NULL);
         if (samples[index] != expected) {
             fprintf(stderr,
                     "AUDIO_SAMPLE mute sample=%zu tick=%llu expected=%d actual=%d\n",
@@ -1548,13 +1568,7 @@ static int replay_samples_match_literal(const replay_capture *capture) {
     }
     for (index = 0; index < capture->sample_count; ++index) {
         const uint64_t event_tick = sample_event_tick((uint64_t)index + 1u);
-        int16_t expected = 0;
-        if (event_tick >= AV_SOUND_ACCEPTANCE_TICKS[3]) {
-            const uint64_t half_cycle = event_tick / AV_TONE_HALF_PERIOD_TICKS;
-            expected = (half_cycle & UINT64_C(1)) != 0
-                           ? (int16_t)INT16_C(4096)
-                           : (int16_t)-4096;
-        }
+        const int16_t expected = averaged_sample(index, boot_tone_level, NULL);
         if (capture->samples[index] != expected) {
             fprintf(stderr,
                     "A/V replay literal tone mismatch sample=%zu tick=%llu expected=%d actual=%d\n",

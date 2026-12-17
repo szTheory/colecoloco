@@ -1,4 +1,4 @@
-# Native API: qualified 0.7.0 subset
+# Native API: qualified 0.8.0 subset
 
 ColecoLoco exports a small C11 library and the CMake target
 `ColecoLoco::core`. Include `<colecoloco.h>`. The binary interface is
@@ -8,10 +8,10 @@ The vendored Z80 core retains its zlib/libpng notice (see the
 `NOTICE.z80` file installed with this package, `third_party/NOTICE.z80` in the
 source tree).
 
-The library software version is `0.7.0`, also given by `CV_VERSION_STRING` and
+The library software version is `0.8.0`, also given by `CV_VERSION_STRING` and
 `CV_VERSION_MAJOR`, `CV_VERSION_MINOR` and `CV_VERSION_PATCH`. It is separate
 from planning milestone labels. Package discovery accepts unversioned or
-exact `0.7.0` requests, so a host pinned to exact 0.6.0 must change its
+exact `0.8.0` requests, so a host pinned to exact 0.7.0 must change its
 request. Callers should rebuild against the exact package version they use;
 this policy does not promise ABI stability.
 
@@ -60,7 +60,7 @@ that installed the diagnostics:
 cmake_minimum_required(VERSION 3.21)
 project(host LANGUAGES C)
 
-find_package(ColecoLoco 0.7.0 EXACT CONFIG REQUIRED)
+find_package(ColecoLoco 0.8.0 EXACT CONFIG REQUIRED)
 add_executable(host main.c)
 target_link_libraries(host PRIVATE ColecoLoco::core)
 message(STATUS "Diagnostic data: ${ColecoLoco_DIAGNOSTIC_DIR}")
@@ -87,8 +87,8 @@ cmake -S host -B host-build -DCMAKE_PREFIX_PATH="$PWD/stage-moved"
 cmake --build host-build
 ```
 
-Unversioned discovery and exact `0.7.0` discovery are supported. Exact
-`0.7.0` is the only supported versioned request until a compatibility policy
+Unversioned discovery and exact `0.8.0` discovery are supported. Exact
+`0.8.0` is the only supported versioned request until a compatibility policy
 is chosen; an older and a newer versioned request are refused. The installed
 CMake config exports `ColecoLoco_DIAGNOSTIC_DIR`,
 resolved relative to the current package prefix; use this variable instead of
@@ -151,7 +151,7 @@ unchanged, except `cv_machine_create`: when `out` is non-NULL it is set to
 | `cv_machine_destroy` | None; `NULL` is safe | Destroys a live handle and its owned state. |
 | `cv_machine_reset` | `INVALID_ARGUMENT` | Success resets CPU/time and devices while retaining cartridge, RAM and VRAM. |
 | `cv_machine_set_controller_inputs` | `INVALID_ARGUMENT`, `INPUT_INVALID` | Validates both ports before copying; refusal preserves both logical snapshots and guest state. |
-| `cv_machine_load_flat_cartridge` | `INVALID_ARGUMENT`, `CONTENT_TOO_LARGE`, `CONTENT_INVALID`, `NO_MEMORY` | Success copies exactly 8,192, 16,384, 24,576 or 32,768 bytes and starts a fresh session; refusal preserves the prior session. |
+| `cv_machine_load_flat_cartridge` | `INVALID_ARGUMENT`, `CONTENT_TOO_LARGE`, `CONTENT_INVALID`, `NO_MEMORY` | Success copies 1 to 32,768 bytes and starts a fresh session; refusal preserves the prior session. |
 | `cv_machine_load_megacart` | `INVALID_ARGUMENT`, `CONTENT_TOO_LARGE`, `CONTENT_INVALID`, `NO_MEMORY` | Success copies exactly 65,536, 131,072, 262,144, 524,288 or 1,048,576 bytes and starts a fresh session with bank 0 selected; refusal preserves the prior session. |
 | `cv_machine_get_profile_info` | `INVALID_ARGUMENT` | Writes the complete result only on success. |
 | `cv_machine_get_capabilities` | `INVALID_ARGUMENT` | Writes the complete mask only on success. |
@@ -185,12 +185,17 @@ firmware-size checks. For the normal route, size zero returns
 route accepts only an empty span; nonempty input and unknown routes return
 `UNSUPPORTED_BOOT_ROUTE`.
 
-`cv_machine_load_flat_cartridge` accepts exactly 8,192, 16,384, 24,576 or
-32,768 bytes of raw, headerless content and copies it before returning. The
-machine stores the admitted extent; every cartridge read at or above
-`$8000 + size` returns `$FF`, and the image is never padded, trimmed, mirrored
-or header-interpreted. The 24 KiB image occupies `$8000–$DFFF`, so `$E000` and
-`$FFFF` read `$FF`. Successful replacement starts a fresh session with zero RAM
+`cv_machine_load_flat_cartridge` accepts 1 to 32,768 bytes of raw, headerless
+content and copies it before returning. An empty image is
+`CV_STATUS_CONTENT_INVALID` and more than 32,768 bytes is
+`CV_STATUS_CONTENT_TOO_LARGE`. The file bytes start at `$8000` and the machine
+stores the admitted extent; every cartridge read at or above `$8000 + size`
+returns `$FF`, and the image is never padded, trimmed, mirrored or
+header-interpreted. A 24 KiB image occupies `$8000–$DFFF`, so `$E000` and
+`$FFFF` read `$FF`. The mapping follows MAME's model and is not measured on
+hardware; what a real board returns
+above a 4 KiB chip is unverified. A truncated dump now loads. The
+`CV_CARTRIDGE_SIZE_8K_BYTES`, `16K` and `24K` constants remain. Successful replacement starts a fresh session with zero RAM
 and VRAM, reset VDP state and no completed frame. A refused replacement
 preserves the active session. `cv_machine_reset` resets the CPU and guest tick
 count while preserving the cartridge, RAM and VRAM; it clears VDP registers,
@@ -235,9 +240,9 @@ The header states the base NTSC values so that a host does not copy numbers:
 | `CV_NTSC_CPU_CLOCK_HZ` | `3579545` | CPU T-states per second (model value) |
 | `CV_NTSC_FIELD_TICKS` | `59736` | T-states in one field |
 | `CV_NTSC_MAX_FIELD_AUDIO_SAMPLES` | `802` | Most samples from an advance of one field (801 or 802) |
-| `CV_STATE_SCHEMA_VERSION` | `1` | Schema written by `cv_machine_save_state` for a flat or empty session |
-| `CV_STATE_SCHEMA_VERSION_MEGACART` | `2` | Schema written for a MegaCart session |
-| `CV_BEHAVIOR_REVISION` | `4` | Rises when guest-visible output for the same content and inputs changes. Revision 4 applies the low VRAM address byte on the first VDP control write. Revision 3 applied the address on a completed VDP register write and updated status bits 4–0 from the last visited sprite entry while 5S is clear. |
+| `CV_STATE_SCHEMA_VERSION` | `3` | Schema written by `cv_machine_save_state` for a flat or empty session |
+| `CV_STATE_SCHEMA_VERSION_MEGACART` | `4` | Schema written for a MegaCart session |
+| `CV_BEHAVIOR_REVISION` | `5` | Rises when guest-visible output for the same content and inputs changes. Revision 5 makes each PCM sample the average of the sound mix over its interval instead of one instantaneous value. Revision 4 applies the low VRAM address byte on the first VDP control write. Revision 3 applied the address on a completed VDP register write and updated status bits 4–0 from the last visited sprite entry while 5S is clear. |
 
 `CV_AUDIO_MAX_SAMPLES_PER_ADVANCE` (13410) remains the buffer bound for any
 accepted advance.
@@ -287,8 +292,10 @@ cv_status status = cv_machine_set_controller_inputs(machine, &inputs);
 Directions are `CV_DIRECTION_NORTH`, `CV_DIRECTION_EAST`,
 `CV_DIRECTION_SOUTH` and `CV_DIRECTION_WEST` at bits 0–3.
 Neutral and each one of the eight direction/adjacent-diagonal combinations
-are valid. Opposite pairs and unknown bits are refused. `CV_FIRE_LEFT` and
-`CV_FIRE_RIGHT` are independent bits; either or both can be held. The keypad
+are valid. Opposite pairs and unknown bits are refused. `CV_FIRE_LEFT`
+(bit 0), `CV_FIRE_RIGHT` (bit 1), `CV_FIRE_PURPLE` (bit 2) and `CV_FIRE_BLUE`
+(bit 3) are independent fire bits; any combination can be held. Zero-initialise
+every `cv_controller_state`, so that no button is pressed by accident. The keypad
 accepts zero or one of `CV_KEYPAD_0` through `CV_KEYPAD_9`, `CV_KEYPAD_STAR`
 or `CV_KEYPAD_HASH`. Unknown keypad bits and multiple keys are refused. These
 limits leave simultaneous keypad closure behavior unqualified.
@@ -321,6 +328,34 @@ in D6, D4/D5 are held high by model policy, and D7 is held low by model policy.
 | Key 0 / 1 / 2 / 3 | `A / D / 7 / C` | `7A / 7D / 77 / 7C` | `3A / 3D / 37 / 3C` |
 | Key 4 / 5 / 6 / 7 | `2 / 3 / E / 5` | `72 / 73 / 7E / 75` | `32 / 33 / 3E / 35` |
 | Key 8 / 9 / * / # | `1 / B / 9 / 6` | `71 / 7B / 79 / 76` | `31 / 3B / 39 / 36` |
+
+`CV_FIRE_PURPLE` and `CV_FIRE_BLUE` are the two extra buttons of the Super
+Action controller. They work the same on both ports and are seen only under the
+keypad strobe; the joystick-mode byte ignores them. Blue has the 4-bit code
+`0x4` and purple `0x8`. Each held code is ANDed into the D3:D0 nibble together
+with the code of a held keypad key.
+
+| Extra buttons held, no key | Byte, right fire released | Byte, right fire pressed |
+| --- | ---: | ---: |
+| Blue | `74` | `34` |
+| Purple | `78` | `38` |
+| Both | `70` | `30` |
+
+Several combinations therefore read the same as another input. For example,
+blue with key `1` reads like blue alone, and blue with key `0` reads like both
+buttons. The core reports the AND and does not resolve such collisions or give
+either input priority. This follows the MAME and Gearcoleco models and has not
+been measured on hardware:
+[MAME sac.cpp](https://raw.githubusercontent.com/mamedev/mame/master/src/devices/bus/coleco/controller/sac.cpp)
+gives the two codes (it calls them BUTTON3 and BUTTON4 and names no colors), and
+the color names come from Gearcoleco's
+[definitions.h](https://raw.githubusercontent.com/drhelius/Gearcoleco/main/src/definitions.h)
+and [Input.cpp](https://raw.githubusercontent.com/drhelius/Gearcoleco/main/src/Input.cpp).
+
+The two buttons did not change the save-state layout. Averaged audio did: new
+states use schemas 3 and 4 and are 8 bytes longer (see the save-state section).
+Cores before 0.8.0 refuse a state that holds an extra fire button with
+`CV_STATUS_STATE_INVALID`.
 
 The [ColecoVision technical manual, printed p. III-6](https://www.colecovisionaddict.com/manuals/Colecovision_Technical_Manual.pdf)
 describes the two strobe functions and active-low signals. The single-key
@@ -478,7 +513,7 @@ reuses `CV_STATUS_BUFFER_TOO_SMALL` and a NULL/aliased buffer reuses
 
 The envelope is fixed-width little-endian with no struct `memcpy` and no
 padding. The header is an 8-byte magic `CVMSTA01`, a `uint32_t` schema version
-(1 for a flat or empty session, 2 for MegaCart), a `uint32_t` block count (six,
+(3 for a flat or empty session, 4 for MegaCart), a `uint32_t` block count (six,
 or seven for MegaCart), a `uint32_t` payload length, a `uint32_t`
 flags field, a `uint64_t` guest tick and a CRC-32 over the rest. The identity
 block carries the profile, boot route, cartridge kind, admitted cartridge size,
@@ -495,10 +530,24 @@ and a nonzero tail is refused.
 The seventh MegaCart block holds the selected bank. Loading a flat state into
 a MegaCart session, or the reverse, returns `CV_STATUS_STATE_MISMATCH`.
 
+The envelope ends with one more length-prefixed field, not counted in the block
+count: the 4-byte partial sum of the unfinished PCM sample. Its magnitude may
+not exceed 16384 for each tick of that interval; a larger value is refused.
+Schemas 1 and 2 are the flat and MegaCart layouts without this field. They
+still load and are never written. Such a state holds no partial sum, so the
+loader assumes the mix has had its restored value for the whole unfinished
+interval. If the output changed inside that interval, the first sample after
+the load can differ from an uninterrupted run; later samples are the same.
+New states are 8 bytes larger. Older cores refuse them with
+`CV_STATUS_STATE_INVALID`; this follows from the older loader's length check
+and was not run against a published binary. Loading an older RetroArch save
+file has not been tried in a frontend.
+
 The digests are identity, not authentication, and are not rights. The envelope
 never embeds firmware or cartridge bytes; the caller reloads the same content
 and the identity check refuses anything else. A state is host-local: it is not
-portable across schema versions, and it is refused after a content change.
+portable to a core that does not know its schema, and it is refused after a
+content change.
 
 Loading is a two-pass validate-then-commit operation with no heap allocation.
 The loader validates magic, schema, block count, payload and field lengths,
@@ -510,12 +559,14 @@ Loading decodes into scratch storage held in the machine. It allocates nothing
 at load time and needs little stack, which is checked on a thread with a 64 KiB
 stack where the host can create one. That storage makes each machine about 139 KiB larger.
 
-Schema 1 is unchanged, so a flat-cartridge state saved by version 0.3.0, 0.4.0, 0.5.0 or 0.6.0 loads. States
-saved by builds of the first two were loaded once, with original fixtures;
+Schema 1 still loads, so a flat-cartridge state saved by version 0.3.0, 0.4.0, 0.5.0, 0.6.0 or 0.7.0 is expected to load. States
+saved by builds of the first two were loaded once, with original fixtures, and
+a 0.8.0 build from before averaged audio loaded one state saved by the
+published 0.7.0 core from a blank cartridge, once;
 no automated test in this repository loads a state saved by an older version.
 A state saved before behavior revision 3 keeps its stored status bits 4-0 on load and the next scanned line rewrites them while 5S is clear; a pending register write completes from the stored latch. The repository tests load states of that shape built through the current code, and no older binary is run.
 Revision 4 also applies the saved first control byte to the low VRAM address
-when a schema 1 state contains a pending command. The loader does this after
+when a schema 1 or 2 state contains a pending command. The loader does this after
 validation. An intervening data access then follows revision 4 addressing.
 The state contract tests a constructed prior representation. The installed
 consumer checks continuation from a checkpoint written by the corrected core.
@@ -534,8 +585,8 @@ The exact refusal mapping is:
 | Condition | Status |
 | --- | --- |
 | NULL machine or buffer, or a buffer overlapping the machine struct or its cartridge storage | `CV_STATUS_INVALID_ARGUMENT` |
-| Empty, truncated, oversized, bad magic, wrong block count, wrong payload or per-field length, invalid boolean byte, out-of-range field, non-canonical PSG tail, invalid input mask or direction pair, or wrong CRC-32 | `CV_STATUS_STATE_INVALID` |
-| Schema version difference, or any identity difference (profile, boot route, cartridge kind, admitted size, firmware digest, cartridge digest) | `CV_STATUS_STATE_MISMATCH` |
+| Empty, truncated, oversized, bad magic, a length that does not belong to the schema, wrong block count, wrong payload or per-field length, invalid boolean byte, out-of-range field (including the partial sum), non-canonical PSG tail, invalid input mask or direction pair, or wrong CRC-32 | `CV_STATUS_STATE_INVALID` |
+| A schema of the other cartridge kind, an unknown schema at the current length, or any identity difference (profile, boot route, cartridge kind, admitted size, firmware digest, cartridge digest) | `CV_STATUS_STATE_MISMATCH` |
 | `cv_machine_save_state` with a one-byte-short buffer | `CV_STATUS_BUFFER_TOO_SMALL` |
 
 The CRC-32 is an integrity check, not authentication. A bit flip in guest data
@@ -739,8 +790,10 @@ zero samples; an all-zero block is valid silence. The next accepted advance
 replaces the prior block. Refused advance/content operations preserve the
 existing block and machine continuation.
 
-For a nonempty block, sample `i` is the value at the rational boundary
-`ceil((first_sample_index + i + 1) * 3579545 / 48000)` guest T-states. The
+Boundary `n` is guest T-state `ceil(n * 3579545 / 48000)`. For a nonempty
+block, sample `i` is the average of the sound mix over the T-states after
+boundary `first_sample_index + i` up to and including boundary
+`first_sample_index + i + 1` (74 or 75 of them), truncated toward zero. The
 metadata tick range is `(guest_tick_begin, guest_tick_end]` and sample indexes
 continue from zero until reset or successful content replacement. At the
 reset-origin phase, boundaries occur at ticks `75, 150, 224, 299, 373, 448,
@@ -767,18 +820,19 @@ operations on that handle.
 
 The profile's nominal input is 3,579,545 CPU/PSG clocks per second. The original
 coordinated `av.bin` guest writes `$3F,$84,$03,$90` through the real CPU to the
-PSG window. Its source-derived accepted-write ticks are `38,87,136,185`; the
+PSG window. Its accepted-write ticks are `40,91,142,193`; the
 independent tone oracle uses period 52, a /16 divider, zero attenuation, a
-first toggle at tick 832, and integer Q12 bipolar output. The first two sample
-boundaries are silent; ticks 224 through 821 are `-4096`, then 895 and 970 are
-`+4096`. The consumer also exercises literal tone continuation, periodic and
+first toggle at tick 832, and integer Q12 bipolar output. The samples ending at
+ticks 75 and 150 are silent, the one at 224 is `-1771`, those at 299 through
+821 are `-4096`, the one at 895 is `2988` and the one at 970 is `+4096`. The consumer also exercises literal tone continuation, periodic and
 white-noise vectors, mute, and gain/sample endpoints. These values qualify the
 declared digital model, not listening quality or analog output.
 
 Each T-state advances in this order: the Z80 consumes the prior bus WAIT and
 VDP NMI; CPU pins advance; the bus services a request once and recomposes
 current WAIT causes; the VDP advances three master clocks; the PSG advances
-one input clock; then a due PCM sample is mixed and guest time increments. A
+one input clock; then the mix is added to the sample's partial sum, a due PCM
+sample is emitted as the average and guest time increments. A
 write accepted on its T-state counts that PSG clock as READY edge one; the
 32nd modeled edge releases READY for the following CPU sample. Independent
 M1 and other WAIT causes remain live across the PSG release and are cleared
@@ -795,6 +849,13 @@ manual](https://ftp.whtech.com/datasheets%20and%20manuals/Datasheets%20-%20TI/SN
 [console logic redraw](https://www.colecovisionadam.com/Coleco/adam/Documents/Manual/Console-Schematic.pdf),
 [Zilog Z80 CPU manual](https://www.zilog.com/docs/z80/um0080.pdf), and
 [MAME Coleco driver](https://github.com/mamedev/mame/blob/ca22ea616c031b9afeb5dad5533d419278c90c43/src/mame/coleco/coleco.cpp).
+
+The average is a model of the digital mix, not of the analog output, and has
+not been compared with hardware. With tone period 1 a single value per sample
+gave a 15.9 kHz tone and the average mostly cancels it. By computation from
+this rule, a period-1 tone is about 19 dB quieter than with one value per
+sample, but not silent; software that plays samples by stepping the volume of
+such a tone is affected, and no title was tested.
 
 The coordinated diagnostic handles real VDP F/NMI events: guest code reads
 status and scans both controller strobe modes during blanking before drawing

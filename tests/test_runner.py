@@ -126,7 +126,8 @@ EXPECTED_IDS = (
 )
 EXPECTED_CTEST = (
     "installed.tracer", "api.contract", "boot.contract", "game.contract", "bus.contract", "harness.contract",
-    "vdp.contract", "input.contract", "psg.contract", "replay.contract", "state.contract", "vdp.work",
+    "vdp.contract", "input.contract", "psg.contract", "replay.contract", "state.contract", "state.fuzz",
+    "vdp.work",
     "vdp.work_naive", "cartridge.contract", "bios.contract", "bios.small_stack",
     "probe.contract",
 )
@@ -167,7 +168,7 @@ EXPECTED_BENCHMARK_CHECKS = (
     "nmi_status", "setup_sound", "audio_formula", "fresh_replay", "bounds", "timing",
 )
 EXPECTED_BENCHMARK_PCM_SHA256 = (
-    "afc2a91cacfc4a5867f608331ae35854503723c2b9e0bda905c90d0e76542b32"
+    "4fd3239af9e71272c29fc747fe9d4b18d44b09cc51b21caa12dc3af3505f08f9"
 )
 
 
@@ -307,6 +308,7 @@ EXPECTED_UNIT_TESTS = (
     ("SourceMutationControls", "test_fs_tracking_control"),
     ("SourceMutationControls", "test_megacart_banking_control"),
     ("SourceMutationControls", "test_old_state_load_control"),
+    ("SourceMutationControls", "test_super_action_button_control"),
     ("CoreStackControls", "test_shipped_sources_have_small_stack_frames"),
     ("InstalledConsumerSelectionControls", "test_selected_target_builds_and_launches_only_it"),
     ("InstalledConsumerSelectionControls", "test_default_positive_builds_and_launches_all_six"),
@@ -333,6 +335,7 @@ EXPECTED_UNIT_TESTS = (
     ("SanitizerControls", "test_missing_audio_sanitizer_instrumentation_is_rejected"),
     ("SanitizerControls", "test_missing_game_sanitizer_instrumentation_is_rejected"),
     ("SanitizerControls", "test_recoverable_ubsan_diagnostic_in_successful_ctest_is_rejected"),
+    ("SanitizerControls", "test_instrumented_report_order_is_free_but_duplicates_are_rejected"),
     ("SanitizerControls", "test_instrumented_report_missing_vdp_contract_is_rejected"),
     ("SanitizerControls", "test_instrumented_report_missing_input_contract_is_rejected"),
     ("SanitizerControls", "test_instrumented_report_missing_psg_contract_is_rejected"),
@@ -343,6 +346,9 @@ EXPECTED_UNIT_TESTS = (
     ("ProbeScanControls", "test_scan_refuses_links_special_files_and_bounds"),
     ("ProbeScanControls", "test_existing_pair_mode_still_works"),
     ("ProbeScanControls", "test_scan_mutations_fail_their_own_case"),
+    ("StageTimingControls", "test_failing_stage_prints_once_and_stops_later_stages"),
+    ("StageTimingControls", "test_ctest_seconds_print_after_a_failed_run_and_never_from_a_stale_report"),
+    ("StageTimingControls", "test_stage_reports_its_own_outcome"),
 )
 
 
@@ -438,6 +444,90 @@ class BuildSafetyControls(unittest.TestCase):
             self.assertEqual(sentinel.read_text(encoding="utf-8"), "preserve")
 
 
+class StageTimingControls(unittest.TestCase):
+    def _stage_lines(self, output: str) -> list[tuple[str, str]]:
+        lines = [line for line in output.splitlines() if line.startswith("STAGE ")]
+        matches = [re.fullmatch(r"STAGE (\S+) \d+\.\d{3}s (\S+)", line) for line in lines]
+        self.assertNotIn(None, matches, output)
+        return [(match[1], match[2]) for match in matches]
+
+    def test_failing_stage_prints_once_and_stops_later_stages(self) -> None:
+        for failure, message in (
+                ("command", "^injected CTest failure$"),
+                ("empty", "^CTest reported an empty test run$")):
+            def run_command(command: list[str], **_kwargs: object) -> mock.Mock:
+                if command[0] == "ctest" and "--output-junit" in command:
+                    if failure == "command":
+                        raise check.CheckFailure("injected CTest failure")
+                    return mock.Mock(stdout="No tests were found!!!", stderr="")
+                return mock.Mock(stdout="", stderr="")
+
+            with self.subTest(failure=failure), \
+                    tempfile.TemporaryDirectory(prefix="colecoloco-stage-control-") as temp_name:
+                with mock.patch.object(check, "run", side_effect=run_command), \
+                        mock.patch.object(check, "generate_and_verify_fixtures"), \
+                        mock.patch.object(check, "verify_vdp_oracle_manifest"), \
+                        mock.patch.object(check, "check_source_relay"), \
+                        mock.patch.object(check, "check_ctest_inventory"), \
+                        mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                    with self.assertRaisesRegex(check.CheckFailure, message):
+                        check.canonical_check(Path(temp_name) / "build")
+                self.assertEqual(self._stage_lines(stdout.getvalue()), [
+                    ("source_and_fixture", "passed"),
+                    ("normal_configure_build", "passed"),
+                    ("source_relay_and_inventory", "passed"),
+                    ("normal_ctest", "failed"),
+                ])
+
+    def test_ctest_seconds_print_after_a_failed_run_and_never_from_a_stale_report(self) -> None:
+        for writes_report in (True, False):
+            def run_command(command: list[str], **_kwargs: object) -> mock.Mock:
+                if command[0] == "ctest" and "--output-junit" in command:
+                    if writes_report:
+                        Path(command[command.index("--output-junit") + 1]).write_text(
+                            '<testsuite><testcase name="quick" time="0.5" status="run"/>'
+                            '<testcase name="slow" time="2" status="fail"/></testsuite>',
+                            encoding="utf-8")
+                    raise check.CheckFailure("injected CTest failure")
+                return mock.Mock(stdout="", stderr="")
+
+            with self.subTest(writes_report=writes_report), \
+                    tempfile.TemporaryDirectory(prefix="colecoloco-seconds-control-") as temp_name:
+                build = Path(temp_name) / "build"
+                if not writes_report:
+                    (build / "check").mkdir(parents=True)
+                    (build / "CMakeCache.txt").write_text(
+                        f"CMAKE_HOME_DIRECTORY:INTERNAL={ROOT}\n", encoding="utf-8")
+                    (build / "check/ctest.xml").write_text(
+                        '<testsuite><testcase name="stale" time="9"/></testsuite>', encoding="utf-8")
+                with mock.patch.object(check, "run", side_effect=run_command), \
+                        mock.patch.object(check, "generate_and_verify_fixtures"), \
+                        mock.patch.object(check, "verify_vdp_oracle_manifest"), \
+                        mock.patch.object(check, "check_source_relay"), \
+                        mock.patch.object(check, "check_ctest_inventory"), \
+                        mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                    with self.assertRaisesRegex(check.CheckFailure, "^injected CTest failure$"):
+                        check.canonical_check(build)
+                lines = [line for line in stdout.getvalue().splitlines() if line.startswith("TEST ")]
+                self.assertEqual(lines, ["TEST slow 2.000s fail", "TEST quick 0.500s run"]
+                                 if writes_report else
+                                 ["TEST seconds unavailable: no readable ctest.xml"])
+
+    def test_stage_reports_its_own_outcome(self) -> None:
+        durations: dict[str, float] = {}
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            with check.timed_stage("normal", durations):
+                pass
+            with check.timed_stage("absent", durations) as stage:
+                stage["outcome"] = "unsupported"
+            with self.assertRaisesRegex(check.CheckFailure, "^injected stage failure$"):
+                with check.timed_stage("broken", durations):
+                    raise check.CheckFailure("injected stage failure")
+        self.assertEqual(self._stage_lines(stdout.getvalue()), [
+            ("normal", "passed"), ("absent", "unsupported"), ("broken", "failed")])
+        self.assertEqual(list(durations), ["normal", "absent", "broken"])
+
+
 class BuildIdentityControls(unittest.TestCase):
     def _configure_identity(self, build_dir: Path, configuration: str) -> dict:
         command = ["cmake", "-S", str(ROOT), "-B", str(build_dir),
@@ -450,7 +540,7 @@ class BuildIdentityControls(unittest.TestCase):
         self.assertTrue(identity_path.is_file(), f"missing generated identity: {identity_path}")
         identity = json.loads(identity_path.read_text(encoding="utf-8"))
         self.assertEqual(identity["project"], "ColecoLoco")
-        self.assertEqual(identity["version"], "0.7.0")
+        self.assertEqual(identity["version"], "0.8.0")
         self.assertEqual(identity["configuration"], configuration)
         return identity
 
@@ -479,7 +569,7 @@ class BuildIdentityControls(unittest.TestCase):
                                         f"missing generated identity: {identity_path}")
                         identity = json.loads(identity_path.read_text(encoding="utf-8"))
                         self.assertEqual(identity["project"], "ColecoLoco")
-                        self.assertEqual(identity["version"], "0.7.0")
+                        self.assertEqual(identity["version"], "0.8.0")
                         self.assertEqual(identity["configuration"], configuration)
 
 
@@ -1173,13 +1263,22 @@ class PackageArchiveControls(unittest.TestCase):
                 report_path, qualification, target, expected_payload)
             self.assertIsNotNone(admission)
 
-            current_archive_name = check._expected_archive_name(target, digest, "0.7.0")
+            current_archive_name = check._expected_archive_name(target, digest, "0.8.0")
             (qualification / current_archive_name).write_bytes(archive)
             current_report = dict(report)
-            current_report["software_version"] = "0.7.0"
+            current_report["software_version"] = "0.8.0"
             current_report["archive"] = current_archive_name
             current_report["roundtrip"] = self._valid_archive_roundtrip()
             current_bytes = (json.dumps(current_report, sort_keys=True) + "\n").encode()
+            check.atomic_write_report(report_path, current_bytes, replace_admission=admission)
+            self.assertEqual(report_path.read_bytes(), current_bytes)
+
+            # A report written before flat sizes 1..32768 recorded a refused 12288.
+            current_report["roundtrip"]["cartridge_result"]["refused"] = 12288
+            old_bytes = (json.dumps(current_report, sort_keys=True) + "\n").encode()
+            report_path.write_bytes(old_bytes)
+            admission = check.validate_existing_qualification_report(
+                report_path, qualification, target, payload)
             check.atomic_write_report(report_path, current_bytes, replace_admission=admission)
             self.assertEqual(report_path.read_bytes(), current_bytes)
 
@@ -1234,7 +1333,12 @@ class PackageArchiveControls(unittest.TestCase):
                 json.loads(json.dumps(self._valid_archive_roundtrip())), "0.1.0")
         with self.assertRaisesRegex(check.CheckFailure, "not admitted"):
             check._validate_archive_roundtrip(
-                json.loads(json.dumps(self._valid_archive_roundtrip())), "0.8.0")
+                json.loads(json.dumps(self._valid_archive_roundtrip())), "0.9.0")
+        # A new run is validated without `prior`, so it cannot record the old value.
+        old = self._valid_archive_roundtrip()
+        old["cartridge_result"]["refused"] = 12288
+        with self.assertRaisesRegex(check.CheckFailure, "archive cartridge proof.refused"):
+            check._validate_archive_roundtrip(old, "0.8.0")
 
     def test_unsafe_archive_names_are_rejected_before_extraction_writes(self) -> None:
         expected = self._small_expected()
@@ -1640,27 +1744,27 @@ class InstalledConsumerOutputControls(unittest.TestCase):
             check.validate_video_consumer_output(output, "video assertion failed\n", "stderr-control")
 
     def test_input_success_marker_does_not_hide_missing_proof(self) -> None:
-        output = "INPUT_RESULT controls=44 press=44 hold=44 release=44 paired=2 setter_contracts=1 pixel_bytes=49152 guest_ticks=15432983\n"
+        output = "INPUT_RESULT controls=48 press=48 hold=48 release=48 paired=2 setter_contracts=1 pixel_bytes=49152 guest_ticks=15432983\n"
         with self.assertRaisesRegex(check.CheckFailure, "omitted semantic proof"):
             check.validate_input_consumer_output(output, "", "missing-proof")
 
     def test_input_proof_does_not_hide_assertion_stderr(self) -> None:
         output = (
-            "INPUT_RESULT controls=44 press=44 hold=44 release=44 paired=2 setter_contracts=1 pixel_bytes=49152 guest_ticks=15432983\n"
+            "INPUT_RESULT controls=48 press=48 hold=48 release=48 paired=2 setter_contracts=1 pixel_bytes=49152 guest_ticks=15432983\n"
             + check.INPUT_CONSUMER_SUCCESS + "\n"
         )
         with self.assertRaisesRegex(check.CheckFailure, "input consumer wrote to stderr"):
             check.validate_input_consumer_output(output, "assertion failed\n", "stderr-control")
 
     def test_input_structured_result_requires_exact_single_record(self) -> None:
-        result = "INPUT_RESULT controls=44 press=44 hold=44 release=44 paired=2 setter_contracts=1 pixel_bytes=49152 guest_ticks=15432983\n"
+        result = "INPUT_RESULT controls=48 press=48 hold=48 release=48 paired=2 setter_contracts=1 pixel_bytes=49152 guest_ticks=15432983\n"
         proof = check.INPUT_CONSUMER_SUCCESS + "\n"
         valid = check.validate_input_consumer_output(result + proof, "", "valid")
         self.assertEqual(valid["guest_ticks"], 15432983)
         for output, expected in (
             (proof, "missing or duplicate structured results"),
             (result + result + proof, "missing or duplicate structured results"),
-            (result.replace("controls=44", "controls=43") + proof,
+            (result.replace("controls=48", "controls=47") + proof,
              "incomplete control counts"),
         ):
             with self.subTest(output=output):
@@ -1668,7 +1772,7 @@ class InstalledConsumerOutputControls(unittest.TestCase):
                     check.validate_input_consumer_output(output, "", "mutated")
 
     def test_input_aggregate_work_is_bounded(self) -> None:
-        result = "INPUT_RESULT controls=44 press=44 hold=44 release=44 paired=2 setter_contracts=1 pixel_bytes=49152 guest_ticks=25000001\n"
+        result = "INPUT_RESULT controls=48 press=48 hold=48 release=48 paired=2 setter_contracts=1 pixel_bytes=49152 guest_ticks=25000001\n"
         output = result + check.INPUT_CONSUMER_SUCCESS + "\n"
         with self.assertRaisesRegex(check.CheckFailure, "invalid aggregate guest work"):
             check.validate_input_consumer_output(output, "", "over-budget")
@@ -1991,9 +2095,9 @@ def consumer_fault_controls(prefix: Path, fixture: Path, video_fixture: Path,
     wrong_audio = wrong_audio_source / "av.c"
     wrong_audio_text = wrong_audio.read_text(encoding="utf-8")
     expected_audio_literal = (
-        "static const int16_t AV_LITERAL_TONE_SAMPLE_TICK_224 = -4096;")
+        "static const int16_t AV_LITERAL_TONE_SAMPLE_TICK_224 = -1771;")
     wrong_audio_literal = (
-        "static const int16_t AV_LITERAL_TONE_SAMPLE_TICK_224 = -4095;")
+        "static const int16_t AV_LITERAL_TONE_SAMPLE_TICK_224 = -1770;")
     if wrong_audio_text.count(expected_audio_literal) != 1:
         raise check.CheckFailure(
             "wrong-audio control could not locate its single literal sample expectation")
@@ -2007,7 +2111,7 @@ def consumer_fault_controls(prefix: Path, fixture: Path, video_fixture: Path,
             source_override=wrong_audio_source, selected_target="colecoloco_av_consumer")
     except check.CheckFailure as error:
         expected_failure = (
-            "AUDIO_SAMPLE tone sample=2 tick=224 expected=-4095 actual=-4096")
+            "AUDIO_SAMPLE tone sample=2 tick=224 expected=-1770 actual=-1771")
         if expected_failure not in str(error):
             raise check.CheckFailure(
                 "wrong-audio control failed for an unrelated cause") from error
@@ -2015,7 +2119,7 @@ def consumer_fault_controls(prefix: Path, fixture: Path, video_fixture: Path,
         raise check.CheckFailure(
             "wrong-audio control unexpectedly accepted an incorrect literal sample")
     records.append({"id": "control.wrong_audio", "status": "passed",
-                    "failure": "literal PCM comparison rejected -4095; observed -4096 at tick 224"})
+                    "failure": "literal PCM comparison rejected -1770; observed -1771 at tick 224"})
 
     missing_audio_source = work_dir / "missing-audio-source"
     _copy_consumer(consumer_source, missing_audio_source)
@@ -2267,7 +2371,7 @@ class ConsumerFaultTargetControls(unittest.TestCase):
                 "colecoloco_input_consumer",
             ),
             "wrong-audio": (
-                "AUDIO_SAMPLE tone sample=2 tick=224 expected=-4095 actual=-4096",
+                "AUDIO_SAMPLE tone sample=2 tick=224 expected=-1770 actual=-1771",
                 "colecoloco_av_consumer",
             ),
             "missing-audio": (
@@ -2360,7 +2464,7 @@ class InstalledConsumerSelectionControls(unittest.TestCase):
         return {
             "colecoloco_consumer": (
                 "CARTRIDGE_RESULT sizes=4 admitted=8192,16384,24576,32768 "
-                "refused=12288 capability_bits=5,6,7,8\n"
+                "refused=0 capability_bits=5,6,7,8\n"
                 + check.MEGACART_PROOF + "\n"
                 + check.CONSUMER_SUCCESS + "\n" + check.CONSUMER_LIFECYCLE_SUCCESS + "\n"
             ),
@@ -2372,7 +2476,7 @@ class InstalledConsumerSelectionControls(unittest.TestCase):
                 + check.VIDEO_MODES_PROOF + "\n"
             ),
             "colecoloco_input_consumer": (
-                "INPUT_RESULT controls=44 press=44 hold=44 release=44 paired=2 "
+                "INPUT_RESULT controls=48 press=48 hold=48 release=48 paired=2 "
                 "setter_contracts=1 pixel_bytes=49152 guest_ticks=15432983\n"
                 + check.INPUT_CONSUMER_SUCCESS + "\n"
             ),
@@ -2472,7 +2576,7 @@ class SanitizerControls(unittest.TestCase):
                        ROOT / "tests/test_replay.c",
                        ROOT / "tests/test_state.c", ROOT / "tests/state_support.c",
                        ROOT / "tests/test_vdp_work.c", ROOT / "tests/test_cartridge.c",
-                       ROOT / "tests/test_bios.c")
+                       ROOT / "tests/test_bios.c", ROOT / "tests/fuzz_state.c")
             entries = [
                 {"file": str(source), "command": f"cc -fsanitize=address -c {source}"}
                 for source in sources
@@ -2480,7 +2584,7 @@ class SanitizerControls(unittest.TestCase):
             (build_dir / "compile_commands.json").write_text(
                 json.dumps(entries), encoding="utf-8")
             for target in ("test_api", "test_boot", "test_game", "test_psg", "test_replay",
-                           "test_state", "test_vdp_work", "test_cartridge", "test_bios"):
+                           "test_state", "test_vdp_work", "test_cartridge", "test_bios", "fuzz_state"):
                 target_dir = build_dir / "CMakeFiles" / f"{target}.dir"
                 target_dir.mkdir(parents=True)
                 (target_dir / "link.txt").write_text(
@@ -2493,7 +2597,8 @@ class SanitizerControls(unittest.TestCase):
                 "test_game": "instrumented",
                 "test_psg": "instrumented", "test_replay": "instrumented",
                 "test_state": "instrumented", "test_vdp_work": "instrumented",
-                "test_cartridge": "instrumented", "test_bios": "instrumented"})
+                "test_cartridge": "instrumented", "test_bios": "instrumented",
+                "fuzz_state": "instrumented"})
 
             entries[0]["command"] = f"cc -c {sources[0]}"
             (build_dir / "compile_commands.json").write_text(
@@ -2526,7 +2631,7 @@ class SanitizerControls(unittest.TestCase):
                 ROOT / "tests/test_psg.c", ROOT / "tests/test_replay.c",
                 ROOT / "tests/test_state.c", ROOT / "tests/state_support.c",
                 ROOT / "tests/test_vdp_work.c", ROOT / "tests/test_cartridge.c",
-                ROOT / "tests/test_bios.c",
+                ROOT / "tests/test_bios.c", ROOT / "tests/fuzz_state.c",
             )
             entries = [
                 {"file": str(source), "command": f"cc -fsanitize=undefined -c {source}"}
@@ -2535,7 +2640,7 @@ class SanitizerControls(unittest.TestCase):
             (build_dir / "compile_commands.json").write_text(
                 json.dumps(entries), encoding="utf-8")
             for target in ("test_api", "test_boot", "test_game", "test_psg", "test_replay",
-                           "test_state", "test_vdp_work", "test_cartridge", "test_bios"):
+                           "test_state", "test_vdp_work", "test_cartridge", "test_bios", "fuzz_state"):
                 target_dir = build_dir / "CMakeFiles" / f"{target}.dir"
                 target_dir.mkdir(parents=True)
                 (target_dir / "link.txt").write_text(
@@ -2591,6 +2696,7 @@ class SanitizerControls(unittest.TestCase):
                         '<testcase name="psg.contract" />'
                         '<testcase name="replay.contract" />'
                         '<testcase name="state.contract" />'
+                        '<testcase name="state.fuzz" />'
                         '<testcase name="vdp.work" />'
                         '<testcase name="cartridge.contract" />'
                         '<testcase name="bios.contract" />'
@@ -2602,6 +2708,27 @@ class SanitizerControls(unittest.TestCase):
                     with self.assertRaisesRegex(check.CheckFailure, "runtime diagnostic"):
                         check.validate_sanitizer_ctest_report(
                             result, junit, "COLECO_ENABLE_UBSAN")
+
+    def test_instrumented_report_order_is_free_but_duplicates_are_rejected(self) -> None:
+        names = list(check.SANITIZER_CTEST_NAMES)
+        result = subprocess.CompletedProcess(args=["ctest"], returncode=0, stdout="", stderr="")
+        with tempfile.TemporaryDirectory(prefix="colecoloco-order-junit-control-") as temp_name:
+            junit = Path(temp_name) / "ctest.xml"
+            for label, cases, accepted in (
+                    ("reordered", names[::-1], True),
+                    ("extra duplicate", [*names, names[0]], False),
+                    ("duplicate replaces one", [*names[1:], names[1]], False),
+                    ("unnamed extra", [*names, None], False)):
+                junit.write_text(
+                    "<testsuite>" + "".join(
+                        f'<testcase name="{name}" />' if name else "<testcase />" for name in cases
+                    ) + "</testsuite>", encoding="utf-8")
+                with self.subTest(label=label):
+                    if accepted:
+                        check.validate_sanitizer_ctest_report(result, junit, "COLECO_ENABLE_ASAN")
+                        continue
+                    with self.assertRaisesRegex(check.CheckFailure, "did not execute all required"):
+                        check.validate_sanitizer_ctest_report(result, junit, "COLECO_ENABLE_ASAN")
 
     def test_instrumented_report_missing_vdp_contract_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory(prefix="colecoloco-vdp-junit-control-") as temp_name:
@@ -2740,6 +2867,8 @@ class DocsContractControls(unittest.TestCase):
              "still states the superseded 0.5.0 version"),
             ("supported-behavior.md", lambda text: text + "\nColecoLoco 0.6.0\n",
              "still states the superseded 0.6.0 version"),
+            ("supported-behavior.md", lambda text: text + "\nColecoLoco 0.7.0\n",
+             "still states the superseded 0.7.0 version"),
             ("supported-behavior.md",
              lambda text: " ".join(text.split()).replace(
                  "No MegaCart game has been run and no MegaCart hardware "
@@ -2749,6 +2878,9 @@ class DocsContractControls(unittest.TestCase):
              lambda text: text.replace("A register write sets the VRAM address",
                                        "A register write is accepted"),
              "omits the required claim: A register write sets the VRAM address"),
+            ("supported-behavior.md",
+             lambda text: text.replace("above a 4 KiB chip", "above a small chip"),
+             "omits the required claim: above a 4 KiB chip"),
             ("verification.md",
              lambda text: text.replace("noise start-up phase", "noise phase"),
              "omits the required claim: noise start-up phase"),
@@ -3232,6 +3364,60 @@ class SourceMutationControls(unittest.TestCase):
         for name, data in tracked.items():
             self.assertEqual((ROOT / name).read_bytes(), data, f"{name} changed")
 
+    def test_super_action_button_control(self) -> None:
+        tracked_names = ("src/input.c", "src/state.c", "tests/test_input.c",
+                         "tests/test_state.c", "fixtures/emit.py")
+        tracked = {name: (ROOT / name).read_bytes() for name in tracked_names}
+        blue = "CV_FIRE_BLUE) != 0) nibble &= UINT8_C(0x04);"
+        purple = "CV_FIRE_PURPLE) != 0) nibble &= UINT8_C(0x08);"
+        input_mask = ("CV_INPUT_FIRE_MASK = CV_FIRE_LEFT | CV_FIRE_RIGHT | "
+                      "CV_FIRE_PURPLE | CV_FIRE_BLUE,")
+        state_mask = ("(uint8_t)(CV_FIRE_LEFT | CV_FIRE_RIGHT | "
+                      "CV_FIRE_PURPLE | CV_FIRE_BLUE)")
+        prefix = "input contract failure: "
+        cases = (
+            ("blue_and_dropped", "test_input.c",
+             [("src/input.c", blue, blue.replace("0x04", "0x0F"))],
+             prefix + "blue keypad composition expected 74 actual 7F"),
+            ("purple_and_dropped", "test_input.c",
+             [("src/input.c", purple, purple.replace("0x08", "0x0F"))],
+             prefix + "purple keypad composition expected 78 actual 7F"),
+            ("codes_swapped", "test_input.c",
+             [("src/input.c", blue, blue.replace("0x04", "0x08")),
+              ("src/input.c", purple, purple.replace("0x08", "0x04"))],
+             prefix + "blue keypad composition expected 74 actual 78"),
+            ("old_input_mask", "test_input.c",
+             [("src/input.c", input_mask, "CV_INPUT_FIRE_MASK = CV_FIRE_LEFT | CV_FIRE_RIGHT,")],
+             prefix + "extra fire button snapshot refused"),
+            ("old_state_mask", "test_state.c",
+             [("src/state.c", state_mask, "(uint8_t)(CV_FIRE_LEFT | CV_FIRE_RIGHT)")],
+             "state contract failure: a state holding the extra fire buttons did not load"),
+            ("over_wide_state_mask", "test_state.c",
+             [("src/state.c", state_mask, "UINT8_C(0x1F)")],
+             "state contract failure: a state holding an undefined fire bit was not refused"),
+        )
+        with tempfile.TemporaryDirectory(prefix="colecoloco-mutation-control-") as temp_name:
+            emit_root = Path(temp_name) / "emit"
+            emit_root.mkdir()
+            av_bin = self.emit_fixtures(emit_root)
+            arguments = {"test_input.c": [str(av_bin.with_name("input.bin"))],
+                         "test_state.c": [str(av_bin)]}
+            for source, args in arguments.items():
+                work = Path(temp_name) / f"positive-{source}"
+                work.mkdir()
+                result = self.run_contract(self.build_contract(work, source, []), args)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for label, source, mutations, message in cases:
+                with self.subTest(label):
+                    work = Path(temp_name) / label
+                    work.mkdir()
+                    result = self.run_contract(
+                        self.build_contract(work, source, mutations), arguments[source])
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertEqual(result.stderr.strip(), message)
+        for name, data in tracked.items():
+            self.assertEqual((ROOT / name).read_bytes(), data, f"{name} changed")
+
     def test_old_state_load_control(self) -> None:
         tracked_names = ("src/vdp.c", "src/state.c", "tests/test_state.c",
                          "fixtures/emit.py", "fixtures/manifest.json")
@@ -3315,9 +3501,9 @@ PROBE_LEAK_TOKEN = "LEAKTOKEN7"
 PROBE_LINE_GRAMMAR = tuple(re.compile(pattern) for pattern in (
     r"probe dir-scan frames=[0-9]+ core_version=[0-9]+\.[0-9]+\.[0-9]+ behavior_revision=[0-9]+",
     r"bios status=(found source=(folder|explicit)|missing|unreadable|ambiguous candidates=[0-9]+)",
-    r"row ordinal=[0-9]+ size=(8K|16K|24K|32K|64K|128K|256K|512K|1024K) result=(ok|refused|black) frames=[0-9]+ "
+    r"row ordinal=[0-9]+ size=(([1-9]|[12][0-9]|3[0-2])K|64K|128K|256K|512K|1024K) result=(ok|refused|black) frames=[0-9]+ "
     r"mode=[A-Za-z]+ first_drawn=([0-9]+|none) reason=[A-Za-z]+",
-    r"row ordinal=[0-9]+ size=(8K|16K|24K|32K|64K|128K|256K|512K|1024K) result=error stage=(read|create|load|advance)",
+    r"row ordinal=[0-9]+ size=(([1-9]|[12][0-9]|3[0-2])K|64K|128K|256K|512K|1024K) result=error stage=(read|create|load|advance)",
     r"summary entries=[0-9]+ carts=[0-9]+ run=[0-9]+ ok=[0-9]+ refused=[0-9]+ black=[0-9]+ "
     r"error=[0-9]+ skipped_size=[0-9]+ skipped_other=[0-9]+ not_run=[0-9]+",
 ))
@@ -3405,7 +3591,7 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
 
     def missing_bios() -> "str | None":
         folder = folder_for("missing-bios", {"c-cart.bin": "bios-like-cart.bin",
-                                              "d-junk.bin": bytes(5000)})
+                                              "d-junk.bin": bytes(40000)})
         return _probe_expect(scan("missing-bios", folder), 3,
                              PROBE_SCAN_HEADER + "bios status=missing\n" +
                              probe_summary(2, 1, 0, skipped_size=1), "")
@@ -3439,7 +3625,7 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
         folder = folder_for("special-files", {
             "b-bios.rom": "bios-like-firmware.bin", "c-cart.bin": "bios-like-cart.bin",
             "d-link.bin": ("symlink", "c-cart.bin"), "e-dir": ("dir",), "f-fifo": ("fifo",),
-            "g-big.bin": bytes(40000), "h-small.bin": bytes(100)})
+            "g-big.bin": bytes(40000), "h-small.bin": b""})
         return _probe_expect(scan("special-files", folder), 0,
                              PROBE_SCAN_HEADER + "bios status=found source=folder\n" +
                              probe_ok_row(2, "32K") +
@@ -3539,7 +3725,30 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
                         "--frames", "60")
         return _probe_expect(got, 0, "event=no-refusal frames=60 cart_bytes=65536\n", "")
 
+    def flat_sizes_row() -> "str | None":
+        image = (fixture_dir / "bios-like-cart.bin").read_bytes()
+        sizes = (8448, 12288, 17408, 20480)
+        entries = {"b-bios.rom": "bios-like-firmware.bin", "c1.bin": bytes(1)}
+        entries.update({f"c{number}.bin": image[:size] for number, size in enumerate(sizes, 2)})
+        folder = folder_for("flat-sizes-row", entries)
+        rows = "".join(probe_ok_row(ordinal, label) for ordinal, label in
+                       enumerate(("1K", "9K", "12K", "17K", "20K"), 2))
+        return _probe_expect(scan("flat-sizes-row", folder), 0,
+                             PROBE_SCAN_HEADER + "bios status=found source=folder\n" + rows +
+                             probe_summary(6, 5, 5, ok=5), "")
+
+    def hidden_files() -> "str | None":
+        # Ordinals 1-3 are the dot files, so they stay in the `ls -A1` numbering.
+        folder = folder_for("hidden-files", {
+            ".DS_Store": bytes(6148), "._b-bios.rom": bytes(8192), "._c-cart.bin": bytes(4096),
+            "b-bios.rom": "bios-like-firmware.bin", "c-cart.bin": "bios-like-cart.bin"})
+        return _probe_expect(scan("hidden-files", folder), 0,
+                             PROBE_SCAN_HEADER + "bios status=found source=folder\n" +
+                             probe_ok_row(5, "32K") +
+                             probe_summary(5, 1, 1, ok=1, skipped_other=3), "")
+
     cases = {
+        "flat-sizes-row": flat_sizes_row, "hidden-files": hidden_files,
         "ok-row": ok_row, "megacart-row": megacart_row, "refused-row": refused_row, "black-row": black_row,
         "missing-bios": missing_bios, "ambiguous-bios": ambiguous_bios,
         "explicit-bios": explicit_bios, "explicit-same-file": explicit_same_file,
@@ -3614,8 +3823,12 @@ class ProbeScanControls(unittest.TestCase):
 
     PROBE_MUTATIONS = (
         ("probe_revision_misattributed", "(unsigned int)CV_BEHAVIOR_REVISION);",
-         "(unsigned int)CV_BEHAVIOR_REVISION + 1u);", ["ambiguous-bios", "black-row", "explicit-bios", "explicit-same-file", "leak-free",
+         "(unsigned int)CV_BEHAVIOR_REVISION + 1u);", ["ambiguous-bios", "black-row", "explicit-bios", "explicit-same-file", "flat-sizes-row", "hidden-files", "leak-free",
           "megacart-row", "missing-bios", "ok-row", "refused-row", "special-files"]),
+        ("flat_listed_sizes_only", "(size >= 1u && size <= (size_t)CV_CARTRIDGE_SIZE_BYTES)",
+         "(size == 8192u || size == 32768u)", ["flat-sizes-row"]),
+        ("hidden_files_run", "if (entry->name[0] == '.' ||", "if (entry->name[0] == '/' ||",
+         ["hidden-files"]),
         ("drawn_pixel_old_nonzero_test", "return index > 1u;", "return index != 0u;",
          ["black-row", "pair-black-timing"]),
         ("refusal_gate_never_fires", "if (info.supported == 0) {", "if (info.supported == 2) {",

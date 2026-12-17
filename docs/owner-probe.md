@@ -15,7 +15,8 @@ ColecoLoco includes no BIOS: you supply your own.
 
 The probe in the 0.6.0-preview.1 and earlier releases does not run MegaCart
 images. The probe in the 0.7.0-preview.1 release, or one built from ColecoLoco
-0.7.0 or later source, does. To build it from source, run this in the source
+0.7.0 or later source, does. Flat sizes other than 8, 16, 24 and 32 KiB need
+ColecoLoco 0.8.0 or later. To build it from source, run this in the source
 folder:
 
 ```text
@@ -60,7 +61,8 @@ closes the report.
 A row has these fields:
 
 - `ordinal`: the position of the file in the folder listing (see below).
-- `size`: 8K, 16K, 24K, 32K, 64K, 128K, 256K, 512K or 1024K.
+- `size`: whole KiB rounded up, 1K to 32K, or a MegaCart class: 64K, 128K,
+  256K, 512K or 1024K.
 - `result`: what happened.
 - `frames`: how many fields ran before the run ended.
 - `mode`: the video mode on the last field.
@@ -119,11 +121,17 @@ pasted its output.
 
 ## Limits
 
-- Matching is by size only.
-- Flat cartridges of 8, 16, 24 and 32 KiB and images of 64, 128, 256, 512 or
-  1024 KiB are run on the base NTSC machine. Other files are skipped and
-  counted. At most 256 cartridges run per scan; the rest are counted as
-  `not_run`.
+- Matching is by size only. Any regular file of 1 to 32768 bytes other than
+  the BIOS is run as a flat cartridge, including notes or saves, and each
+  counts toward the 256 cartridge limit. Images of 64, 128, 256, 512 or
+  1024 KiB are run too. Other files are skipped and counted. At most 256
+  cartridges run per scan; the rest are counted as `not_run`.
+- A name that starts with `.` (such as `.DS_Store` or a `._` file that macOS
+  writes on some drives) is never run or taken as the BIOS. It counts as
+  `skipped_other` and keeps its place in the `ls -A1` listing.
+- A file with no cartridge header may show only the BIOS screen, so `ok` for it
+  is not evidence that a game starts.
+- A truncated dump of 32 KiB or less now loads.
 - An image of one of those five sizes is run as MegaCart. A different
   bank-switched board of one of those sizes is also loaded as MegaCart, and its
   row says nothing about that board.

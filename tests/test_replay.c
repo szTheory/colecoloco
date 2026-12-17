@@ -42,9 +42,11 @@ static const uint32_t split_b[] = {
 static const uint64_t sample_ticks[13] = {
     75, 150, 224, 299, 373, 448, 523, 597, 672, 746, 821, 895, 970
 };
+/* Averaged samples. Volume opens on tick 193 (32 of 74 ticks, -1771) and the
+   tone first toggles at tick 832 (10 low and 64 high of 74 ticks, 2988). */
 static const int16_t sample_values[13] = {
-    0, 0, -4096, -4096, -4096, -4096, -4096,
-    -4096, -4096, -4096, -4096, 4096, 4096
+    0, 0, -1771, -4096, -4096, -4096, -4096,
+    -4096, -4096, -4096, -4096, 2988, 4096
 };
 
 static int fail(const char *message) {
@@ -526,15 +528,21 @@ static int verify_full_replay_capture(const replay_capture *capture,
         return fail("replay run did not satisfy the bounded 6408-sample final observation");
     }
     for (index = 0; index < (size_t)REPLAY_FINAL_SAMPLES; ++index) {
+        const uint64_t first_tick =
+            ((uint64_t)index * UINT64_C(3579545) + UINT64_C(47999)) / UINT64_C(48000) +
+            UINT64_C(1);
         const uint64_t sample_tick =
             (((uint64_t)index + UINT64_C(1)) * UINT64_C(3579545) + UINT64_C(47999)) /
             UINT64_C(48000);
-        int16_t expected = 0;
-        if (sample_tick >= UINT64_C(185)) {
-            expected = ((sample_tick / UINT64_C(832)) & UINT64_C(1)) != 0
-                           ? INT16_C(4096)
-                           : -INT16_C(4096);
+        int32_t sum = 0;
+        int16_t expected;
+        uint64_t tick;
+        for (tick = first_tick; tick <= sample_tick; ++tick) {
+            if (tick >= UINT64_C(193)) {
+                sum += ((tick / UINT64_C(832)) & UINT64_C(1)) != 0 ? 4096 : -4096;
+            }
         }
+        expected = (int16_t)(sum / (int32_t)(sample_tick - first_tick + UINT64_C(1)));
         if (capture->samples[index] != expected) {
             fprintf(stderr,
                     "%s independent AUDIO_SAMPLE sample=%zu tick=%llu expected=%d actual=%d\n",

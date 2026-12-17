@@ -153,10 +153,15 @@ static int compare_pcm(cv_machine *machine, const landmark *expected, unsigned f
         return 0;
     }
     for (uint32_t i = 0; i < info.sample_count; ++i) {
-        uint64_t tick = ((first_sample + i + 1) * 3579545 + 47999) / 48000;
+        /* The mean over the ticks of this sample's interval. */
+        const uint64_t first_tick = ((first_sample + i) * 3579545 + 47999) / 48000 + 1;
+        const uint64_t last_tick = ((first_sample + i + 1) * 3579545 + 47999) / 48000;
         int value = 0;
         if (expected->pcm == SCORE_CUE) {
-            value = (tick / 2048) % 2 != 0 ? 4096 : -4096;
+            for (uint64_t tick = first_tick; tick <= last_tick; ++tick) {
+                value += (tick / 2048) % 2 != 0 ? 4096 : -4096;
+            }
+            value /= (int)(last_tick - first_tick + 1);
             if (wrong_audio && i == 0) value = -value;
         }
         if (samples[i] != value) {

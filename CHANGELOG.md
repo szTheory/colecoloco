@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.8.0-preview.1 — unreleased
+
+- Core `0.8.0`. A host pinned to an exact version must change its request.
+- Adds a MinGW-w64 build of the core and libretro adapter for Windows. A release
+  depends on a Windows job that runs the adapter tests on GitHub's runner. It was
+  not tried in a Windows frontend. No Windows binary is published.
+- On Windows, the adapter opens BIOS and cartridge files by their UTF-8 path, so
+  that paths with non-ASCII characters load.
+- Flat cartridges of 1 to 32,768 bytes now load, in the core, the libretro
+  adapter and the owner probe; a truncated dump loads too. Addresses past the
+  end read `$FF`. This follows MAME's model and is not measured on hardware;
+  what a real board returns above a 4 KiB chip is unverified.
+- The libretro adapter now resends the rest of an audio batch the frontend
+  accepts only in part, and stops when none is accepted.
+- The owner probe folder scan skips names that start with `.`, such as
+  `.DS_Store`, and counts them as `skipped_other`.
+- Adds `CV_FIRE_PURPLE` and `CV_FIRE_BLUE`, the two extra buttons of the Super
+  Action controller, on both ports.
+- In the libretro adapter, L presses purple and R presses blue unless the
+  keypad modifier is held.
+- Behavior revision 5: each PCM sample is now the average of the sound mix over
+  its interval instead of one instantaneous value, which lowers modelled
+  aliasing. Audio output bytes change. It is a model, not measured on
+  hardware. By computation from this rule, a period-1 tone is about 19 dB
+  quieter than with one value per sample, but not silent; software that plays
+  samples by stepping the volume of such a tone is affected, and no title was
+  tested.
+- Save states: new states use schema 3 (flat) or 4 (MegaCart) and are 8 bytes
+  larger. Schema 1 and 2 states still load; after such a load at most the first
+  audio sample differs from an uninterrupted run. Cores before 0.8.0 refuse
+  new states. One 0.7.0 state from a blank cartridge was loaded once, before
+  averaged audio was added.
+- The two buttons follow the MAME and Gearcoleco models and are not measured on
+  hardware. See the [native API](docs/native-api.md#two-standard-controller-snapshots).
+
 ## 0.7.0-preview.1 — 2026-12-16
 
 - Core `0.7.0`.

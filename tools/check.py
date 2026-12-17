@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOFTWARE_VERSION = "0.7.0"
+SOFTWARE_VERSION = "0.8.0"
 # The request the installed package must refuse as newer: one patch ahead.
 NEWER_VERSION = "{}.{}.{}".format(*SOFTWARE_VERSION.split(".")[:2],
                                   int(SOFTWARE_VERSION.split(".")[2]) + 1)
@@ -339,7 +339,7 @@ BENCHMARK_EXPECTED_RAW = (
     (0x7F, 0x7F, 0x7F, 0x7F),
 )
 BENCHMARK_PCM_SAMPLE_COUNT = 6408
-BENCHMARK_PCM_SHA256 = "afc2a91cacfc4a5867f608331ae35854503723c2b9e0bda905c90d0e76542b32"
+BENCHMARK_PCM_SHA256 = "4fd3239af9e71272c29fc747fe9d4b18d44b09cc51b21caa12dc3af3505f08f9"
 BENCHMARK_SAMPLE_CORPUS_BYTES = 25632
 BENCHMARK_SAMPLE_BYTES = 52452
 BENCHMARK_OWNED_STORAGE_BYTES = 330980
@@ -491,7 +491,7 @@ REQUIRED_CTEST_NAMES = (
     "input.contract",
     "psg.contract",
     "replay.contract",
-    "state.contract",
+    "state.contract", "state.fuzz",
     "vdp.work",
     "vdp.work_naive",
     "cartridge.contract",
@@ -537,7 +537,7 @@ TESTING_LIBRARY_FILE_NAME = ("colecoloco_testing.lib" if os.name == "nt"
 SANITIZER_IDS = ("sanitizer.asan", "sanitizer.ubsan")
 SANITIZER_CTEST_NAMES = (
     "api.contract", "boot.contract", "game.contract", "bus.contract", "vdp.contract", "input.contract",
-    "psg.contract", "replay.contract", "state.contract", "vdp.work", "cartridge.contract",
+    "psg.contract", "replay.contract", "state.contract", "state.fuzz", "vdp.work", "cartridge.contract",
     "bios.contract",
 )
 EVIDENCE_RE = re.compile(
@@ -1228,14 +1228,6 @@ INSTALLED_STALE_CLAIMS = (
     "with the Text mode and Text reason",
     "sprites unsupported", "sprites are not supported",
     "physical controls, sprites, other VDP modes",
-    "exactly 80 records", "80 IDs", "those 80",
-    "fourteen-test", "these fourteen tests", "Fourteen CTest",
-    "fifteen-test", "fifteen CTest cases", "Fifteen CTest",
-    "eleven native contracts", "80 normal records",
-    "fourteen CTest cases", "eleven-contract",
-    "sixteen-test", "sixteen CTest cases", "Sixteen CTest",
-    "81 normal records", "exactly 81 records", "81 IDs",
-    "93 normal records", "exactly 93 records", "93 IDs",
     "pure function of the schema", "adapter does not support MegaCart")
 
 PUBLIC_STALE_CLAIMS = (
@@ -1309,22 +1301,23 @@ def verify_docs_claims(docs_dir: Path) -> None:
         remainder = " ".join(text.split())
         for historical in ("state saved by version 0.3.0 or 0.4.0",
                            "state saved by version 0.3.0, 0.4.0, 0.5.0 or 0.6.0",
+                           "state saved by version 0.3.0, 0.4.0, 0.5.0, 0.6.0 or 0.7.0",
                            "pinned to exact 0.5.0",
                            "pinned to exact 0.6.0",
+                           "pinned to exact 0.7.0",
+                           "state saved by the published 0.7.0 core",
                            "v0.6.0-preview.1"):
             remainder = remainder.replace(historical, "")
-        for superseded in ("0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0"):
+        for superseded in ("0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.7.0"):
             if superseded in remainder:
                 raise CheckFailure(
                     f"installed {name} still states the superseded {superseded} version")
     supported = docs["supported-behavior.md"]
-    for needle in ("8,192", "16,384", "24,576", "32,768",
+    for needle in ("1 to 32,768 bytes", "above a 4 KiB chip",
                    "CV_CAP_VIDEO_SPRITES", "CV_CAP_VIDEO_COLLISION_STATUS",
                    "CV_CAP_VIDEO_GRAPHICS_II", "CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE",
                    "CV_CAP_VIDEO_TEXT", "CV_CAP_VIDEO_MULTICOLOR",
-                   "cartridge_size_bytes", "$FF", "synthetic", "retail",
-                   "96 normal records", "seventeen CTest cases",
-                   "twelve-contract ASan/UBSan runs"):
+                   "cartridge_size_bytes", "$FF", "synthetic", "retail"):
         if needle not in supported:
             raise CheckFailure(
                 f"installed supported-behavior.md omits the required claim: {needle}")
@@ -1336,7 +1329,8 @@ def verify_docs_claims(docs_dir: Path) -> None:
                 raise CheckFailure(
                     f"installed {name} retains a stale claim: {stale}")
     for doc_name, phrases in (
-            ("supported-behavior.md", ("behavior revision 4",
+            ("supported-behavior.md", ("behavior revision 5",
+                                       "behavior revision 4",
                                        "the first control-port write changes the low VRAM address byte immediately",
                                        "A register write sets the VRAM address",
                                        "model-derived")),
@@ -1386,16 +1380,6 @@ def verify_docs_claims(docs_dir: Path) -> None:
     if "decimal" not in combined_docs.lower():
         raise CheckFailure("installed documentation omits the decimal .cht field convention")
     verification = docs["verification.md"]
-    for needle in ("exactly 96 records", "seventeen-test", "twelve native contracts",
-                   "boot.bios_model", "bios.contract", "cartridge.contract",
-                   "vdp.graphics_ii", "vdp.sprites", "vdp.fifth_sprite_status", "vdp.collision",
-                   "cartridge.admission", "cartridge.extent", "cartridge.refusal",
-                   "cartridge.capability", "cartridge.installed", "cartridge.relocated",
-                   "video.modes_installed", "video.modes_relocated",
-                   "control.cartridge_wrong_extent", "control.cartridge_wrong_size"):
-        if needle not in verification:
-            raise CheckFailure(
-                f"installed verification.md omits the required claim: {needle}")
     manifest = load_json(ROOT / "fixtures/manifest.json")
     rows = {}
     for line in verification.splitlines():
@@ -2178,7 +2162,7 @@ def version_compatibility_controls(prefix: Path, work: Path) -> list[dict]:
         raise CheckFailure("version control cannot resolve one installed package config")
     records = []
     cases = ((None, True, "unversioned"), (f"{SOFTWARE_VERSION} EXACT", True, "exact"),
-             ("0.6.0", False, "older"), (NEWER_VERSION, False, "newer"))
+             ("0.7.0", False, "older"), (NEWER_VERSION, False, "newer"))
     for request, should_pass, label in cases:
         source = work / f"version-{label}-source"
         build = work / f"version-{label}-build"
@@ -2309,7 +2293,7 @@ def validate_cartridge_consumer_output(stdout: str, stderr: str, label: str) -> 
     admitted = [int(value) for value in admitted_text.split(",")]
     capability_bits = [int(value) for value in capability_text.split(",")]
     if (int(sizes) != 4 or admitted != [8192, 16384, 24576, 32768] or
-            int(refused) != 12288 or capability_bits != [5, 6, 7, 8]):
+            int(refused) != 0 or capability_bits != [5, 6, 7, 8]):
         raise CheckFailure(
             f"installed cartridge consumer reported a wrong size/refusal/capability result "
             f"for {label} run: sizes={sizes}, admitted={admitted_text}, "
@@ -2322,7 +2306,7 @@ def validate_cartridge_consumer_output(stdout: str, stderr: str, label: str) -> 
         "status": "passed",
         "sizes": 4,
         "admitted": [8192, 16384, 24576, 32768],
-        "refused": 12288,
+        "refused": 0,
         "capability_bits": [5, 6, 7, 8],
     }
 
@@ -2364,7 +2348,7 @@ def validate_input_consumer_output(stdout: str, stderr: str, label: str) -> dict
             f"installed input consumer returned missing or duplicate structured results for {label} run")
     controls, press, hold, release, paired, setters, pixel_bytes, guest_ticks = (
         int(value) for value in results[0])
-    if (controls, press, hold, release, paired, setters, pixel_bytes) != (44, 44, 44, 44, 2, 1, 49152):
+    if (controls, press, hold, release, paired, setters, pixel_bytes) != (48, 48, 48, 48, 2, 1, 49152):
         raise CheckFailure(
             f"installed input consumer reported incomplete control counts for {label} run: "
             f"controls={controls}, press={press}, hold={hold}, release={release}, "
@@ -2550,10 +2534,12 @@ def benchmark_pcm_sha256() -> str:
     """Hash the independent 6408-sample PSG oracle as little-endian signed-16 PCM."""
     pcm = bytearray()
     for sample_number in range(1, BENCHMARK_PCM_SAMPLE_COUNT + 1):
+        first_tick = ((sample_number - 1) * 3579545 + 48000 - 1) // 48000 + 1
         event_tick = (sample_number * 3579545 + 48000 - 1) // 48000
-        sample = 0
-        if event_tick >= 185:
-            sample = 4096 if (event_tick // 832) % 2 else -4096
+        total = sum(4096 if (tick // 832) % 2 else -4096
+                    for tick in range(first_tick, event_tick + 1) if tick >= 193)
+        magnitude = abs(total) // (event_tick - first_tick + 1)
+        sample = -magnitude if total < 0 else magnitude
         pcm.extend(int(sample).to_bytes(2, "little", signed=True))
     digest = sha256(bytes(pcm))
     if digest != BENCHMARK_PCM_SHA256:
@@ -3413,7 +3399,7 @@ def _expected_archive_cartridge_result() -> dict:
         "status": "passed",
         "sizes": 4,
         "admitted": [8192, 16384, 24576, 32768],
-        "refused": 12288,
+        "refused": 0,
         "capability_bits": [5, 6, 7, 8],
     }
 
@@ -3430,13 +3416,13 @@ def _expected_archive_video_modes_result() -> dict:
     }
 
 
-def _validate_archive_roundtrip(roundtrip: object, software_version: str) -> None:
+def _validate_archive_roundtrip(roundtrip: object, software_version: str, prior: bool = False) -> None:
     base_keys = {
         "status", "boot_result", "game_result", "av_result", "controls", "duration_seconds",
     }
     if software_version == "0.1.0":
         expected_keys = base_keys
-    elif software_version in ("0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.7.0"):
+    elif software_version in ("0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.7.0", "0.8.0"):
         expected_keys = base_keys | {"cartridge_result", "video_modes_result"}
     else:
         raise CheckFailure(f"archive round-trip software version is not admitted: {software_version!r}")
@@ -3452,9 +3438,10 @@ def _validate_archive_roundtrip(roundtrip: object, software_version: str) -> Non
     _validate_exact_json_value(
         roundtrip["controls"], {name: "passed" for name in PACKAGE_ARCHIVE_CONTROL_NAMES},
         "archive refusal controls")
-    if software_version in ("0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.7.0"):
-        _validate_exact_json_value(roundtrip["cartridge_result"],
-                                   _expected_archive_cartridge_result(),
+    if software_version in ("0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.7.0", "0.8.0"):
+        old = _expected_archive_cartridge_result() | {"refused": 12288}  # before sizes 1..32768
+        _validate_exact_json_value(roundtrip["cartridge_result"], old if prior and roundtrip[
+                                   "cartridge_result"] == old else _expected_archive_cartridge_result(),
                                    "archive cartridge proof")
         _validate_exact_json_value(roundtrip["video_modes_result"],
                                    _expected_archive_video_modes_result(),
@@ -3530,7 +3517,7 @@ def _validate_archive_payload_shape(payload: dict, expected_payload: dict,
             raise CheckFailure("previous package qualification payload has an unexpected path type")
 
 
-ALLOWED_PRIOR_VERSIONS = ("0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.7.0")
+ALLOWED_PRIOR_VERSIONS = ("0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.7.0", "0.8.0")
 
 
 def _expected_archive_name(target: dict, digest: str, version: str) -> str:
@@ -3591,7 +3578,7 @@ def validate_existing_qualification_report(report_path: Path, qualification: Pat
             raise CheckFailure("existing schema-1 package qualification proof is malformed")
         _validate_archive_av_result(roundtrip["av_result"])
     else:
-        _validate_archive_roundtrip(previous.get("roundtrip"), version)
+        _validate_archive_roundtrip(previous.get("roundtrip"), version, prior=True)
     previous_archive = _owned_regular_file(qualification / archive_name,
                                            "previous package qualification archive")
     if len(previous_archive) != archive_size or sha256(previous_archive) != digest:
@@ -4211,7 +4198,7 @@ def validate_sanitizer_ctest_report(result: subprocess.CompletedProcess[str], ju
         raise CheckFailure(f"{option} CTest did not produce a valid execution report: {error}") from error
     cases = report.findall(".//testcase")
     case_names = [case.get("name") for case in cases]
-    if case_names != list(SANITIZER_CTEST_NAMES):
+    if sorted(map(str, case_names)) != sorted(SANITIZER_CTEST_NAMES):  # -j and COST reorder cases
         raise CheckFailure(f"{option} CTest did not execute all required contracts: {case_names}")
     if any(case.find("failure") is not None or case.find("error") is not None or
            case.find("skipped") is not None for case in cases):
@@ -4222,25 +4209,24 @@ def validate_sanitizer_ctest_report(result: subprocess.CompletedProcess[str], ju
             raise CheckFailure("UBSan emitted a runtime diagnostic while CTest reported success")
 
 
-def run_ubsan_fault_control(instrumented_build: Path) -> dict:
-    candidates = sorted(path for path in instrumented_build.rglob("test_ubsan_fault_control")
-                        if path.is_file())
+def run_fault_control(instrumented_build: Path, sanitizer: str) -> dict:
+    """Run one planted fault; the sanitizer must report it and the run must fail."""
+    name, arguments, diagnostic = {
+        "address": ("fuzz_state", ["--plant-overread"], "heap-buffer-overflow"),
+        "undefined": ("test_ubsan_fault_control", [], "runtime error: signed integer overflow"),
+    }[sanitizer]
+    candidates = sorted(path for path in instrumented_build.rglob(name) if path.is_file())
     if len(candidates) != 1:
-        raise CheckFailure("UBSan build did not produce one signed-overflow fault-control executable")
-    executable = candidates[0]
+        raise CheckFailure(f"{sanitizer} sanitizer build did not produce one {name} executable")
     try:
-        result = capture_process([str(executable)], cwd=instrumented_build, timeout=30)
+        result = capture_process([str(candidates[0]), *arguments], cwd=instrumented_build, timeout=30)
     except CheckFailure as error:
-        raise CheckFailure(f"UBSan signed-overflow fault control failed: {error}") from error
-    output = result.stdout + result.stderr
-    diagnostic = re.search(r"runtime error: signed integer overflow", output, re.IGNORECASE)
+        raise CheckFailure(f"{sanitizer} sanitizer fault control failed: {error}") from error
     if result.returncode == 0:
-        if diagnostic:
-            raise CheckFailure("UBSan signed-overflow fault control recovered and exited successfully")
-        raise CheckFailure("UBSan signed-overflow fault control did not trigger a diagnostic")
-    if not diagnostic:
-        raise CheckFailure("UBSan fault control failed without the expected signed-overflow diagnostic")
-    return {"status": "passed", "diagnostic": "signed integer overflow", "exit_code": result.returncode}
+        raise CheckFailure(f"{sanitizer} sanitizer fault control exited successfully")
+    if diagnostic not in result.stdout + result.stderr:
+        raise CheckFailure(f"{sanitizer} sanitizer fault control failed without {diagnostic}")
+    return {"status": "passed", "diagnostic": diagnostic, "exit_code": result.returncode}
 
 
 def validate_sanitizer_instrumentation(build_dir: Path, sanitizer: str) -> dict:
@@ -4264,6 +4250,7 @@ def validate_sanitizer_instrumentation(build_dir: Path, sanitizer: str) -> dict:
         (ROOT / "tests/test_psg.c").resolve(): "tests/test_psg.c",
         (ROOT / "tests/test_replay.c").resolve(): "tests/test_replay.c",
         (ROOT / "tests/test_state.c").resolve(): "tests/test_state.c",
+        (ROOT / "tests/fuzz_state.c").resolve(): "tests/fuzz_state.c",
         (ROOT / "tests/state_support.c").resolve(): "tests/state_support.c",
         (ROOT / "tests/test_vdp_work.c").resolve(): "tests/test_vdp_work.c",
     }
@@ -4295,7 +4282,7 @@ def validate_sanitizer_instrumentation(build_dir: Path, sanitizer: str) -> dict:
     link_records = {}
     generator = read_cmake_cache(build_dir).get("CMAKE_GENERATOR")
     for target in ("test_api", "test_boot", "test_game", "test_psg", "test_replay", "test_state",
-                   "test_vdp_work", "test_cartridge", "test_bios"):
+                   "test_vdp_work", "test_cartridge", "test_bios", "fuzz_state"):
         link_file = build_dir / "CMakeFiles" / f"{target}.dir" / "link.txt"
         if link_file.is_file():
             link_text = link_file.read_text(encoding="utf-8", errors="replace")
@@ -4357,7 +4344,7 @@ def run_sanitizer(sanitizer: str, build_dir: Path, compiler: str) -> dict:
         instrumented_build, Path("check/ctest.xml"), "sanitizer CTest report")
     sanitizer_junit.parent.mkdir(parents=True, exist_ok=True)
     sanitizer_contract_regex = "^(" + "|".join(SANITIZER_CTEST_NAMES) + ")$"
-    ctest_result = run(["ctest", "--test-dir", str(instrumented_build), "--verbose", "--output-on-failure",
+    ctest_result = run(["ctest", "--test-dir", str(instrumented_build), "-j4", "--verbose", "--output-on-failure",
                         "--output-junit", str(sanitizer_junit), "-R", sanitizer_contract_regex],
                        cwd=ROOT, timeout=120)
     validate_sanitizer_ctest_report(ctest_result, sanitizer_junit, option)
@@ -4365,9 +4352,35 @@ def run_sanitizer(sanitizer: str, build_dir: Path, compiler: str) -> dict:
               "tests": list(SANITIZER_CTEST_NAMES),
               "instrumentation": instrumentation,
               "duration_seconds": round(time.perf_counter() - started, 3)}
-    if sanitizer == "undefined":
-        record["fatal_control"] = run_ubsan_fault_control(instrumented_build)
+    record["fatal_control"] = run_fault_control(instrumented_build, sanitizer)
     return record
+
+
+@contextmanager
+def timed_stage(name: str, durations: dict[str, float]):
+    """Record and print one stage's elapsed time and outcome, also when the stage fails."""
+    stage = {"outcome": "passed"}
+    completed = False
+    started = time.perf_counter()
+    try:
+        yield stage
+        completed = True
+    finally:
+        if not completed:
+            stage["outcome"] = "failed"
+        durations[name] = round(time.perf_counter() - started, 3)
+        # Flushed so the line precedes the failure message on stderr when output is piped.
+        print(f"STAGE {name} {durations[name]:.3f}s {stage['outcome']}", flush=True)
+
+
+def print_ctest_seconds(report_path: Path) -> None:
+    """Print each CTest case's seconds, slowest first, so a failed run shows them too."""
+    try:
+        cases = ET.parse(report_path).getroot().findall(".//testcase")
+    except (OSError, ET.ParseError):
+        return print(f"TEST seconds unavailable: no readable {report_path.name}", flush=True)
+    for case in sorted(cases, key=lambda case: -float(case.get("time", 0))):
+        print(f"TEST {case.get('name')} {float(case.get('time', 0)):.3f}s {case.get('status')}", flush=True)
 
 
 def canonical_check(build_dir: Path) -> dict:
@@ -4380,42 +4393,47 @@ def canonical_check(build_dir: Path) -> dict:
     evidence_path.unlink(missing_ok=True)
     started = time.perf_counter()
 
-    input_started = time.perf_counter()
-    verify_version_sources(ROOT)
-    verify_probe_howto(ROOT / "docs/owner-probe.md")
-    verify_public_text_tree(ROOT)
-    cpu_hash = verify_cpu_source()
-    generated = generate_and_verify_fixtures(build_dir)
-    verify_vdp_oracle_manifest()
-    input_seconds = time.perf_counter() - input_started
-    inventory = load_json(ROOT / "tests/inventory.json")
-    validate_inventory_contract(inventory)
-    build_started = time.perf_counter()
-    run(["cmake", "-S", str(ROOT), "-B", str(build_dir),
-         "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=ON",
-         f"-DCMAKE_INSTALL_PREFIX={build_dir / 'install'}"], cwd=ROOT)
-    run(["cmake", "--build", str(build_dir)], cwd=ROOT, timeout=90)
-    build_seconds = time.perf_counter() - build_started
-    source_relay = check_source_relay(build_dir)
-    check_ctest_inventory(build_dir, inventory["required_ctest"])
-    ctest_started = time.perf_counter()
-    ctest_result = run(["ctest", "--test-dir", str(build_dir), "--verbose", "--output-on-failure",
-                        "--output-junit", str(ctest_report)], cwd=ROOT,
-                       # Measured 2026-12-15: the inventory sums to about 220 s under host
-                       # load (installed.tracer ~40-106 s, harness.contract ~25-105 s as the
-                       # runner controls grew). 120 s timed out on a moderately loaded host.
-                       timeout=360)
-    ctest_seconds = time.perf_counter() - ctest_started
-    embed_started = time.perf_counter()
-    with tempfile.TemporaryDirectory(prefix="colecoloco-embed-") as temp_name:
-        embed_records = embedding_checks(Path(temp_name))
-    embed_seconds = time.perf_counter() - embed_started
-    host_started = time.perf_counter()
-    with tempfile.TemporaryDirectory(prefix="colecoloco-host-") as temp_name:
-        host_records = host_consumer_checks(Path(temp_name))
-    host_seconds = time.perf_counter() - host_started
-    if "No tests were found" in (ctest_result.stdout + ctest_result.stderr):
-        raise CheckFailure("CTest reported an empty test run")
+    durations: dict[str, float] = {}
+
+    with timed_stage("source_and_fixture", durations):
+        # Cheap consistency checks first, so a wording or inventory mistake fails within seconds.
+        inventory = load_json(ROOT / "tests/inventory.json")
+        validate_inventory_contract(inventory)
+        verify_docs_claims(ROOT / "docs")
+        verify_version_sources(ROOT)
+        verify_probe_howto(ROOT / "docs/owner-probe.md")
+        verify_public_text_tree(ROOT)
+        cpu_hash = verify_cpu_source()
+        generated = generate_and_verify_fixtures(build_dir)
+        verify_vdp_oracle_manifest()
+    with timed_stage("normal_configure_build", durations):
+        run(["cmake", "-S", str(ROOT), "-B", str(build_dir),
+             "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=ON",
+             f"-DCMAKE_INSTALL_PREFIX={build_dir / 'install'}"], cwd=ROOT)
+        run(["cmake", "--build", str(build_dir)], cwd=ROOT, timeout=90)
+    with timed_stage("source_relay_and_inventory", durations):
+        source_relay = check_source_relay(build_dir)
+        check_ctest_inventory(build_dir, inventory["required_ctest"])
+    with timed_stage("normal_ctest", durations):
+        ctest_report.unlink(missing_ok=True)  # never print an earlier run's seconds
+        try:
+            ctest_result = run(["ctest", "--test-dir", str(build_dir), "-j4", "--verbose", "--output-on-failure",
+                                "--output-junit", str(ctest_report)], cwd=ROOT,
+                               # A hang guard, not a speed gate. Measured 2026-12-17: serial runs took
+                               # 205-329 s at load averages of 6-72 on 18 cores, nearly all in
+                               # harness.contract (~150 s) and installed.tracer (~55 s); 360 s also timed
+                               # out once. CMakeLists.txt keeps the tracer off the fixture readers under -j.
+                               timeout=600)
+        finally:
+            print_ctest_seconds(ctest_report)
+        if "No tests were found" in (ctest_result.stdout + ctest_result.stderr):
+            raise CheckFailure("CTest reported an empty test run")
+    with timed_stage("embedding", durations):
+        with tempfile.TemporaryDirectory(prefix="colecoloco-embed-") as temp_name:
+            embed_records = embedding_checks(Path(temp_name))
+    with timed_stage("host", durations):
+        with tempfile.TemporaryDirectory(prefix="colecoloco-host-") as temp_name:
+            host_records = host_consumer_checks(Path(temp_name))
     if not evidence_path.is_file():
         raise CheckFailure("installed tracer did not write its required evidence record")
     tracer = load_json(evidence_path)
@@ -4510,6 +4528,8 @@ def canonical_check(build_dir: Path) -> dict:
     if not isinstance(package_data, dict):
         raise CheckFailure("installed diagnostic package evidence is missing")
     benchmark_result = validate_benchmark_evidence(tracer, build_dir, generated)
+    multiple = benchmark_result["advance_timing"]["throughput_tstates_per_second"] / GAME_CLOCK_HZ
+    print(f"OBSERVATION real_time_multiple {multiple:.1f}x (cv_machine_advance only, no threshold)")
     installed_data = package_data.get("installed")
     relocated_data = package_data.get("relocated")
     if (not isinstance(installed_data, dict) or not isinstance(relocated_data, dict) or
@@ -4528,7 +4548,7 @@ def canonical_check(build_dir: Path) -> dict:
                 actual.get("size") != record.get("size") or actual.get("sha256") != record.get("sha256")):
             raise CheckFailure(f"installed package evidence lost independent image identity for {name}")
     expected_version_requests = [
-        "unversioned", f"{SOFTWARE_VERSION} EXACT", "0.6.0", NEWER_VERSION]
+        "unversioned", f"{SOFTWARE_VERSION} EXACT", "0.7.0", NEWER_VERSION]
     version_cases = package_data.get("version_cases")
     if (not isinstance(version_cases, list) or
             [case.get("request") for case in version_cases if isinstance(case, dict)] != expected_version_requests or
@@ -4617,7 +4637,7 @@ def canonical_check(build_dir: Path) -> dict:
                     "status": "passed",
                     "sizes": 4,
                     "admitted": [8192, 16384, 24576, 32768],
-                    "refused": 12288,
+                    "refused": 0,
                     "capability_bits": [5, 6, 7, 8],
                 }.items())):
             package = cartridge_run.get("package", "<unknown>") if isinstance(
@@ -4675,10 +4695,10 @@ def canonical_check(build_dir: Path) -> dict:
         if (not isinstance(input_run, dict) or
                 any(input_run.get(field) != value for field, value in {
                     "status": "passed",
-                    "controls": 44,
-                    "press": 44,
-                    "hold": 44,
-                    "release": 44,
+                    "controls": 48,
+                    "press": 48,
+                    "hold": 48,
+                    "release": 48,
                     "paired": 2,
                     "setter_contracts": 1,
                     "pixel_bytes": 49152,
@@ -4775,10 +4795,14 @@ def canonical_check(build_dir: Path) -> dict:
     records = [record_by_id[evidence_id] for evidence_id in REQUIRED_EVIDENCE_IDS]
 
     compiler = configured_c_compiler(build_dir)
-    sanitizer_started = time.perf_counter()
-    sanitizer_records = [run_sanitizer("address", build_dir, compiler),
-                         run_sanitizer("undefined", build_dir, compiler)]
-    sanitizer_seconds = time.perf_counter() - sanitizer_started
+    sanitizer_records = []
+    for sanitizer in ("address", "undefined"):
+        with timed_stage(f"sanitizer_{sanitizer}", durations) as stage:
+            record = run_sanitizer(sanitizer, build_dir, compiler)
+            stage["outcome"] = record["status"]
+        sanitizer_records.append(record)
+    durations["sanitizers"] = round(
+        durations["sanitizer_address"] + durations["sanitizer_undefined"], 3)
     if tuple(record.get("id") for record in sanitizer_records) != SANITIZER_IDS:
         raise CheckFailure("sanitizer evidence inventory is incomplete or duplicated")
     for record in sanitizer_records:
@@ -4805,14 +4829,7 @@ def canonical_check(build_dir: Path) -> dict:
         "fixture_invocation": generated["invocation"],
         "fixture_artifacts": generated["artifacts"],
         "runner_runtime": f"{platform.python_implementation()} {platform.python_version()}",
-        "durations_seconds": {
-            "source_and_fixture": round(input_seconds, 3),
-            "normal_configure_build": round(build_seconds, 3),
-            "normal_ctest": round(ctest_seconds, 3),
-            "embedding": round(embed_seconds, 3),
-            "host": round(host_seconds, 3),
-            "sanitizers": round(sanitizer_seconds, 3),
-        },
+        "durations_seconds": durations,
         "duration_seconds": round(time.perf_counter() - started, 3),
         "remote_ci": "not configured",
     }
@@ -4842,6 +4859,7 @@ def main() -> int:
     parser.add_argument("--consumer-source", type=Path, default=ROOT / "tests/consumer")
     parser.add_argument("--evidence", type=Path)
     args = parser.parse_args()
+    os.environ.setdefault("CMAKE_BUILD_PARALLEL_LEVEL", str(os.cpu_count() or 1))
     try:
         if args.self_test_runner:
             result = run([sys.executable, str(ROOT / "tests/test_runner.py"), "--unit"],

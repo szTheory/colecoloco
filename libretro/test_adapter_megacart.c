@@ -1,7 +1,7 @@
 /*
  * Headless libretro adapter MegaCart test. It proves size-selected loading,
- * refusals, bank switching, reset, replay after a state restore and cross-kind
- * state refusal with the project's original replacement firmware, fixtures and
+ * refusals, bank switching, reset, replay after a state restore, cross-kind
+ * state refusal and legacy-length state loading with the project's original replacement firmware, fixtures and
  * synthetic images, without RetroArch, a window or an audio device.
  *
  * Copyright 2026 ColecoLoco contributors
@@ -20,8 +20,8 @@
 #define RAM_SIZE 1024u
 #define BANK_SIZE 16384u
 #define IMAGE_CAPACITY 2097152u
-#define STATE_SIZE_FLAT 143782u
-#define STATE_SIZE_MEGACART 143787u
+#define STATE_SIZE_FLAT 143790u
+#define STATE_SIZE_MEGACART 143795u
 #define REPLAY_FIELDS 2u
 
 struct field {
@@ -268,7 +268,7 @@ static int check_sizes(void) {
 }
 
 static int check_refusals(void) {
-    static const size_t sizes[] = {32769, 40960, 65535, 65537, 98304, 1048577, 2097152};
+    static const size_t sizes[] = {0, 32769, 40960, 65535, 65537, 98304, 1048577, 2097152};
     size_t i;
     int route;
 
@@ -344,6 +344,68 @@ static int check_replay(size_t size) {
     return 0;
 }
 
+static void put_u32(uint8_t *bytes, uint32_t value) {
+    unsigned i;
+    for (i = 0; i < 4u; i++)
+        bytes[i] = (uint8_t)(value >> (8u * i));
+}
+
+static uint32_t crc32_add(uint32_t crc, const uint8_t *bytes, size_t size) {
+    size_t i;
+    int bit;
+    for (i = 0; i < size; i++) {
+        crc ^= bytes[i];
+        for (bit = 0; bit < 8; bit++)
+            crc = (crc >> 1) ^ (UINT32_C(0xEDB88320) & (0u - (crc & 1u)));
+    }
+    return crc;
+}
+
+/* A state from a core before 0.8.0 is a current one without its last 8 bytes,
+ * under the legacy schema. Header fields: schema at 8, payload length at 16,
+ * CRC-32 at 32 over everything but itself; the header is 36 bytes. The loaded
+ * state must continue like the current one; only the first audio sample may
+ * differ. */
+static int check_legacy_state(uint8_t *state, size_t size, uint32_t schema) {
+    const size_t legacy_size = size - 8u;
+    uint32_t crc;
+
+    run_fields(3);
+    if (!retro_serialize(state, size) || !capture(&recorded[0]))
+        return fail("legacy case had no current state");
+    put_u32(state + 8, schema);
+    put_u32(state + 16, (uint32_t)(legacy_size - 36u));
+    crc = crc32_add(UINT32_MAX, state, 32u);
+    crc = crc32_add(crc, state + 36, legacy_size - 36u);
+    put_u32(state + 32, ~crc);
+    run_fields(1);
+    if (!retro_unserialize(state, legacy_size))
+        return fail("adapter refused a legacy-length state");
+    if (!capture(&current) || current.audio_count != recorded[0].audio_count ||
+        current.audio_count < 4u)
+        return fail("legacy state gave no comparable field");
+    /* Interleaved stereo: the first sample is the first two values. */
+    current.audio[0] = recorded[0].audio[0];
+    current.audio[1] = recorded[0].audio[1];
+    if (!same_field(&current, &recorded[0]))
+        return fail("legacy state continued differently");
+    retro_unload_game();
+    return 0;
+}
+
+static int check_legacy_states(void) {
+    char path[4096];
+
+    if (!fixture_path(path, sizeof(path), "gem-grid.bin") || !load_path(path))
+        return fail("flat legacy cartridge was not loaded");
+    if (check_legacy_state(flat_state, sizeof(flat_state), 1u))
+        return 1;
+    build_image(65536);
+    if (!load_data(65536))
+        return fail("MegaCart legacy image was not loaded");
+    return check_legacy_state(mega_state, sizeof(mega_state), 2u);
+}
+
 /* In the loaded session, offering the other kind's state must change nothing. */
 static int refuses_state(uint8_t *own, size_t own_size,
                          const uint8_t *other, size_t other_size) {
@@ -404,6 +466,122 @@ static int check_flat(void) {
     return 0;
 }
 
+static size_t emit_copy(size_t offset, uint16_t from, uint16_t to) {
+    image[offset++] = 0x3A;
+    image[offset++] = (uint8_t)from;
+    image[offset++] = (uint8_t)(from >> 8);
+    image[offset++] = 0x32;
+    image[offset++] = (uint8_t)to;
+    image[offset++] = (uint8_t)(to >> 8);
+    return offset;
+}
+
+/* A header at $8000 and, at $8010, a program that copies the last image byte,
+ * the first byte past it and $FFFF to $6081-$6083, then keeps changing the
+ * backdrop and the tone from a counter at $6090. */
+static void build_flat_guest(size_t size) {
+    static const uint8_t display_on[] = {
+        0xF3, 0x31, 0xFF, 0x7F, 0x3E, 0xC0, 0xD3, 0xA1, 0x3E, 0x81, 0xD3, 0xA1
+    };
+    static const uint8_t body[] = {
+        0x34,                                     /* loop: INC (HL) */
+        0x3A, 0x81, 0x60, 0x86, 0xE6, 0x0F, 0xD3, 0xA1, /* VDP register 7 */
+        0x3E, 0x87, 0xD3, 0xA1,
+        0x3A, 0x81, 0x60, 0x86, 0xE6, 0x0F, 0xF6, 0x80, 0xD3, 0xFF, /* tone low */
+        0x3A, 0x81, 0x60, 0x86, 0xE6, 0x3F, 0xD3, 0xFF,             /* tone high */
+        0x7E, 0xE6, 0x07, 0xF6, 0x90, 0xD3, 0xFF                    /* volume */
+    };
+    size_t offset = 0x10;
+    size_t loop;
+
+    memset(image, 0x11, size);
+    image[0] = 0x55;
+    image[1] = 0xAA;
+    image[2] = 0xC3;
+    image[3] = 0x10;
+    image[4] = 0x80;
+    image[0x0A] = 0x10;
+    image[0x0B] = 0x80;
+    image[size - 1u] = 0x5C;
+    memcpy(image + offset, display_on, sizeof(display_on));
+    offset += sizeof(display_on);
+    offset = emit_copy(offset, (uint16_t)(0x8000u + size - 1u), 0x6081u);
+    offset = emit_copy(offset, (uint16_t)(0x8000u + size), 0x6082u);
+    offset = emit_copy(offset, 0xFFFFu, 0x6083u);
+    image[offset++] = 0x3E; /* LD A,$A5; LD ($60FF),A */
+    image[offset++] = 0xA5;
+    image[offset++] = 0x32;
+    image[offset++] = 0xFF;
+    image[offset++] = 0x60;
+    image[offset++] = 0x21; /* LD HL,$6090 */
+    image[offset++] = 0x90;
+    image[offset++] = 0x60;
+    loop = 0x8000u + offset;
+    memcpy(image + offset, body, sizeof(body));
+    offset += sizeof(body);
+    image[offset++] = 0xC3; /* JP loop */
+    image[offset++] = (uint8_t)loop;
+    image[offset] = (uint8_t)(loop >> 8);
+}
+
+static int fail_flat(size_t size, const char *what) {
+    printf("FAIL: flat %zu-byte guest %s\n", size, what);
+    return 1;
+}
+
+static int check_flat_guest(size_t size) {
+    int route;
+
+    for (route = 0; route < 2; route++) {
+        const uint8_t *ram;
+        unsigned i;
+
+        build_flat_guest(size);
+        if ((route ? load_file(size) : load_data(size)) != 1)
+            return fail_flat(size, route ? "by path was not loaded" : "by data was not loaded");
+        if (loaded_line[0] == '\0' || strstr(loaded_line, "MegaCart") != NULL ||
+            retro_serialize_size() != STATE_SIZE_FLAT)
+            return fail_flat(size, "did not load as a flat cartridge");
+        run_fields(3);
+        ram = system_ram();
+        if (!ram || ram[0x81] != 0x5Cu || ram[0x82] != 0xFFu || ram[0x83] != 0xFFu ||
+            ram[0xFF] != 0xA5u)
+            return fail_flat(size, "read the wrong bytes");
+        if (!retro_serialize(flat_state, sizeof(flat_state)))
+            return fail_flat(size, "did not save");
+        for (i = 0; i < REPLAY_FIELDS; i++) {
+            if (!capture(&recorded[i]))
+                return fail_flat(size, "has no RAM span");
+        }
+        if (memcmp(recorded[0].ram, recorded[1].ram, RAM_SIZE) == 0)
+            return fail_flat(size, "recorded an empty comparison");
+        retro_unload_game();
+        if ((route ? load_file(size) : load_data(size)) != 1)
+            return fail_flat(size, "was not reloaded");
+        if (!retro_unserialize(flat_state, sizeof(flat_state)))
+            return fail_flat(size, "refused its own state");
+        for (i = 0; i < REPLAY_FIELDS; i++) {
+            if (!capture(&current) || !same_field(&current, &recorded[i]))
+                return fail_flat(size, "diverged after restore");
+        }
+        retro_unload_game();
+    }
+    return 0;
+}
+
+static int check_flat_sizes(void) {
+    static const size_t sizes[] = {1, 8448, 17408, 32767};
+    size_t i;
+
+    memset(image, 0x76, 32767u);
+    for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        if (!load_data(sizes[i]) || retro_serialize_size() != STATE_SIZE_FLAT)
+            return fail_flat(sizes[i], "by data was not loaded");
+        retro_unload_game();
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) {
         fprintf(stderr, "usage: %s FIXTURE_DIR\n", argv[0]);
@@ -422,7 +600,8 @@ int main(int argc, char **argv) {
 
     if (check_fixture() || check_sizes() || check_refusals() || check_reset() ||
         check_replay(65536) || check_replay(1048576) || check_cross_kind() ||
-        check_flat())
+        check_flat() || check_flat_guest(12288) || check_flat_guest(20480) ||
+        check_flat_sizes() || check_legacy_states())
         return 1;
 
     retro_deinit();
