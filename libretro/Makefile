@@ -5,19 +5,32 @@ CC ?= cc
 CFLAGS ?= -O2 -fPIC -std=c11 -Wall -Wextra -I../include -I../third_party/chips -I.
 SRC := libretro.c ../src/core.c ../src/cpu_bus.c ../src/vdp.c ../src/input.c ../src/psg.c ../src/state.c
 CORE_SRC := ../src/core.c ../src/cpu_bus.c ../src/vdp.c ../src/input.c ../src/psg.c ../src/state.c
+# A MinGW-w64 compiler builds for Windows, native or cross. GCC reports
+# *-mingw32 and LLVM MinGW reports *-windows-gnu.
+ifneq ($(filter %mingw32 %windows-gnu,$(shell $(CC) -dumpmachine)),)
+MINGW := 1
+EXE := .exe
+TARGET := colecoloco_libretro.dll
+else
+EXE :=
 TARGET := colecoloco_libretro.so
-TEST := test_adapter
-TEST_INPUT := test_adapter_input
-TEST_DIAGNOSTICS := test_adapter_diagnostics
-TEST_STATE := test_adapter_state
-TEST_MEGACART := test_adapter_megacart
-PROBE := colecoloco_probe
+endif
+TEST := test_adapter$(EXE)
+TEST_INPUT := test_adapter_input$(EXE)
+TEST_DIAGNOSTICS := test_adapter_diagnostics$(EXE)
+TEST_STATE := test_adapter_state$(EXE)
+TEST_MEGACART := test_adapter_megacart$(EXE)
+PROBE := colecoloco_probe$(EXE)
+# Prefix for the test programs, such as RUN=wine for a cross build.
+RUN ?=
 SHIM := shim.inc
 FIXTURE_DIR := build-fixtures
 STATE_DEFS := -Dmalloc=adapter_test_malloc -Dfree=adapter_test_free -Dcalloc=adapter_test_calloc -Drealloc=adapter_test_realloc
 
 UNAME_S := $(shell uname -s)
-ifeq ($(UNAME_S),Darwin)
+ifdef MINGW
+LDFLAGS ?= -shared -static-libgcc
+else ifeq ($(UNAME_S),Darwin)
 LDFLAGS ?= -dynamiclib -undefined dynamic_lookup
 else
 LDFLAGS ?= -shared
@@ -56,11 +69,11 @@ $(PROBE): $(CORE_SRC) colecoloco_probe.c ../include/colecoloco.h $(SHIM)
 probe: $(PROBE)
 
 test: $(TEST) $(TEST_INPUT) $(TEST_DIAGNOSTICS) $(TEST_STATE) $(TEST_MEGACART)
-	./$(TEST) $(FIXTURE_DIR) $(FIXTURE_DIR)/gem-grid.bin
-	./$(TEST_INPUT) $(FIXTURE_DIR) $(FIXTURE_DIR)/adapter-input.bin
-	./$(TEST_DIAGNOSTICS) $(FIXTURE_DIR) Makefile
-	./$(TEST_STATE) $(FIXTURE_DIR) $(FIXTURE_DIR)/gem-grid.bin $(FIXTURE_DIR)/adapter-input.bin
-	./$(TEST_MEGACART) $(FIXTURE_DIR)
+	$(RUN) ./$(TEST) $(FIXTURE_DIR) $(FIXTURE_DIR)/gem-grid.bin
+	$(RUN) ./$(TEST_INPUT) $(FIXTURE_DIR) $(FIXTURE_DIR)/adapter-input.bin
+	$(RUN) ./$(TEST_DIAGNOSTICS) $(FIXTURE_DIR)
+	$(RUN) ./$(TEST_STATE) $(FIXTURE_DIR) $(FIXTURE_DIR)/gem-grid.bin $(FIXTURE_DIR)/adapter-input.bin
+	$(RUN) ./$(TEST_MEGACART) $(FIXTURE_DIR)
 
 clean:
 	rm -f $(TARGET) $(TEST) $(TEST_INPUT) $(TEST_DIAGNOSTICS) $(TEST_STATE) $(TEST_MEGACART) $(PROBE) $(SHIM)

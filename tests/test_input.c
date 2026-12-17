@@ -129,6 +129,98 @@ static int same_cpu_state(const z80_t *left, const z80_t *right) {
            left->iff2 == right->iff2;
 }
 
+/* The extra-button bytes follow the MAME and Gearcoleco models, not hardware. */
+static int test_extra_fire_buttons(void) {
+    static const uint8_t held[3] = {CV_FIRE_BLUE, CV_FIRE_PURPLE,
+                                    CV_FIRE_PURPLE | CV_FIRE_BLUE};
+    static const char *const labels[3] = {
+        "blue keypad composition",
+        "purple keypad composition",
+        "both extra buttons keypad composition"
+    };
+    /* none, 0..9, star, hash */
+    static const uint8_t expected[3][13] = {
+        {0x74, 0x70, 0x74, 0x74, 0x74, 0x70, 0x70, 0x74, 0x74, 0x70, 0x70, 0x70, 0x74},
+        {0x78, 0x78, 0x78, 0x70, 0x78, 0x70, 0x70, 0x78, 0x70, 0x70, 0x78, 0x78, 0x70},
+        {0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x70, 0x70}
+    };
+    static const uint8_t keypad_by_fires[16] = {
+        0x7F, 0x7F, 0x3F, 0x3F, 0x78, 0x78, 0x38, 0x38,
+        0x74, 0x74, 0x34, 0x34, 0x70, 0x70, 0x30, 0x30
+    };
+    const uint8_t all_fires = CV_FIRE_LEFT | CV_FIRE_RIGHT | CV_FIRE_PURPLE | CV_FIRE_BLUE;
+    int result = 0;
+    cv_machine *machine = NULL;
+    unsigned int row;
+    unsigned int key;
+    unsigned int port;
+    unsigned int fires;
+
+    if (!create_test_machine(&machine)) {
+        fprintf(stderr, "input contract failure: could not create extra button machine\n");
+        return 0;
+    }
+    if (CV_FIRE_PURPLE != 4 || CV_FIRE_BLUE != 8 ||
+        !set_controller_pair(machine, 0, all_fires, 0, 0, all_fires, 0)) {
+        fprintf(stderr, "input contract failure: extra fire button snapshot refused\n");
+        goto cleanup;
+    }
+
+    (void)input_service_io(machine, UINT16_C(0x0080), true, 0, false);
+    for (row = 0; row < 3; ++row) {
+        for (key = 0; key < 13; ++key) {
+            const uint16_t keys = key == 0 ? 0 : (uint16_t)(UINT16_C(1) << (key - 1u));
+            for (port = 0; port < 2; ++port) {
+                if (!set_controller_pair(machine,
+                                         0, port == 0 ? held[row] : 0, port == 0 ? keys : 0,
+                                         0, port == 1 ? held[row] : 0, port == 1 ? keys : 0) ||
+                    !expect_port_byte(machine, UINT16_C(0x00E0),
+                                      port == 0 ? expected[row][key] : UINT8_C(0x7F),
+                                      labels[row]) ||
+                    !expect_port_byte(machine, UINT16_C(0x00E2),
+                                      port == 1 ? expected[row][key] : UINT8_C(0x7F),
+                                      labels[row])) {
+                    goto cleanup;
+                }
+            }
+        }
+    }
+
+    if (!set_controller_pair(machine, 0, CV_FIRE_BLUE | CV_FIRE_RIGHT, 0,
+                             0, CV_FIRE_PURPLE | CV_FIRE_RIGHT, 0) ||
+        !expect_port_byte(machine, UINT16_C(0x00E0), UINT8_C(0x34), "blue with right fire") ||
+        !expect_port_byte(machine, UINT16_C(0x00E2), UINT8_C(0x38), "purple with right fire")) {
+        goto cleanup;
+    }
+
+    for (fires = 0; fires < 16; ++fires) {
+        const uint8_t joystick_expected = (fires & CV_FIRE_LEFT) != 0 ? 0x3F : 0x7F;
+        if (!set_controller_pair(machine, 0, (uint8_t)fires, 0, 0, (uint8_t)fires, 0)) {
+            fprintf(stderr, "input contract failure: fire value %u was refused\n", fires);
+            goto cleanup;
+        }
+        (void)input_service_io(machine, UINT16_C(0x00C0), true, 0, false);
+        if (!expect_port_byte(machine, UINT16_C(0x00E0), joystick_expected,
+                              "all fire values joystick policy") ||
+            !expect_port_byte(machine, UINT16_C(0x00E2), joystick_expected,
+                              "all fire values joystick policy on P2")) {
+            goto cleanup;
+        }
+        (void)input_service_io(machine, UINT16_C(0x0080), true, 0, false);
+        if (!expect_port_byte(machine, UINT16_C(0x00E0), keypad_by_fires[fires],
+                              "all fire values keypad policy") ||
+            !expect_port_byte(machine, UINT16_C(0x00E2), keypad_by_fires[fires],
+                              "all fire values keypad policy on P2")) {
+            goto cleanup;
+        }
+    }
+    result = 1;
+
+cleanup:
+    cv_machine_destroy(machine);
+    return result;
+}
+
 static int test_snapshot_masks_and_encodings(void) {
     int result = 0;
     cv_machine *machine = NULL;
@@ -257,7 +349,6 @@ static int test_invalid_snapshots_are_atomic(void) {
     static const cv_controller_state invalid_states[] = {
         {UINT8_C(0x10), 0, 0}, {UINT8_C(0x20), 0, 0},
         {UINT8_C(0x40), 0, 0}, {UINT8_C(0x80), 0, 0},
-        {0, UINT8_C(0x04), 0}, {0, UINT8_C(0x08), 0},
         {0, UINT8_C(0x10), 0}, {0, UINT8_C(0x20), 0},
         {0, UINT8_C(0x40), 0}, {0, UINT8_C(0x80), 0},
         {0, 0, UINT16_C(0x1000)}, {0, 0, UINT16_C(0x2000)},
@@ -769,6 +860,7 @@ int main(int argc, char **argv) {
         return EXIT_FAILURE;
     }
     if (!test_neutral_real_cpu_scan()) return EXIT_FAILURE;
+    if (!test_extra_fire_buttons()) return EXIT_FAILURE;
     if (!test_snapshot_masks_and_encodings()) return EXIT_FAILURE;
     if (!test_invalid_snapshots_are_atomic()) return EXIT_FAILURE;
     if (!test_io_aliases_and_read_transactions()) return EXIT_FAILURE;

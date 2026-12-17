@@ -486,16 +486,23 @@ int main(int argc, char **argv) {
     REQUIRE(verify_megacart_cartridge(data_dir), "megacart bank-switching proof failed");
     puts("MEGACART_PROOF bank-switching-state-and-reset:passed");
 
-    status = cv_machine_load_flat_cartridge(machine, (cv_byte_span){cartridge, UINT32_C(12288)});
+    status = cv_machine_load_flat_cartridge(machine, (cv_byte_span){cartridge, 0});
     REQUIRE(status == CV_STATUS_CONTENT_INVALID,
-            "12288-byte load was not refused as CONTENT_INVALID");
+            "0-byte load was not refused as CONTENT_INVALID");
     REQUIRE(cv_machine_get_profile_info(machine, &info) == CV_STATUS_OK &&
                 info.cartridge_size_bytes == UINT32_C(32768),
-            "refused 12288-byte load changed the live profile size");
+            "refused 0-byte load changed the live profile size");
     REQUIRE(read_ram(machine, UINT16_C(0x6080), UINT8_C(0x37)),
-            "refused 12288-byte load changed the live RAM marker");
+            "refused 0-byte load changed the live RAM marker");
 
-    puts("CARTRIDGE_RESULT sizes=4 admitted=8192,16384,24576,32768 refused=12288 capability_bits=5,6,7,8");
+    /* A size outside the four sized fixtures, which the earlier admission rule refused. */
+    REQUIRE(cv_machine_load_flat_cartridge(
+                second_machine, (cv_byte_span){cartridge, 12288}) == CV_STATUS_OK &&
+                cv_machine_get_profile_info(second_machine, &info) == CV_STATUS_OK &&
+                info.cartridge_size_bytes == UINT32_C(12288),
+            "12288-byte cartridge was not admitted");
+
+    puts("CARTRIDGE_RESULT sizes=4 admitted=8192,16384,24576,32768 refused=0 capability_bits=5,6,7,8");
     puts("installed consumer: passed synthetic reset, literal RAM oracle, exact budget and HALT continuation");
     puts("installed consumer: passed public reset and two-machine isolation");
     exit_status = EXIT_SUCCESS;

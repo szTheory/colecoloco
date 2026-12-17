@@ -10,9 +10,9 @@ extern "C" {
 
 /* Library version; the installed package accepts exactly this version. */
 #define CV_VERSION_MAJOR 0
-#define CV_VERSION_MINOR 7
+#define CV_VERSION_MINOR 8
 #define CV_VERSION_PATCH 0
-#define CV_VERSION_STRING "0.7.0"
+#define CV_VERSION_STRING "0.8.0"
 
 typedef struct cv_machine cv_machine;
 
@@ -150,7 +150,9 @@ enum cv_controller_direction_bit {
 
 enum cv_controller_fire_bit {
     CV_FIRE_LEFT = 1u << 0,
-    CV_FIRE_RIGHT = 1u << 1
+    CV_FIRE_RIGHT = 1u << 1,
+    CV_FIRE_PURPLE = 1u << 2,
+    CV_FIRE_BLUE = 1u << 3
 };
 
 enum cv_controller_key_bit {
@@ -181,8 +183,8 @@ typedef struct cv_controller_inputs {
 /* Normal-route firmware admission uses this exact extent. */
 enum { CV_FIRMWARE_SIZE_BYTES = 8192 };
 
-/* Flat cartridge admission uses exactly these four extents; CV_CARTRIDGE_SIZE_BYTES
-   is the 32 KiB member of the contract, not the only admitted size. */
+/* The flat loader takes 1 to CV_CARTRIDGE_SIZE_BYTES bytes. The 8K, 16K and 24K
+   constants name common sizes and remain for source compatibility. */
 enum {
     CV_CARTRIDGE_SIZE_8K_BYTES = 8192,
     CV_CARTRIDGE_SIZE_16K_BYTES = 16384,
@@ -219,12 +221,15 @@ enum {
     CV_NTSC_MAX_FIELD_AUDIO_SAMPLES = 802
 };
 
-/* Schema written by cv_machine_save_state for a flat or empty session. */
-#define CV_STATE_SCHEMA_VERSION 1
-/* Schema written for a MegaCart session: schema 1 plus the selected bank. */
-#define CV_STATE_SCHEMA_VERSION_MEGACART 2
+/* Schema written by cv_machine_save_state for a flat or empty session. It is
+   schema 1 plus the unfinished audio sample's partial sum at the end. Schema 1
+   states still load and are never written. */
+#define CV_STATE_SCHEMA_VERSION 3
+/* Schema written for a MegaCart session: the same plus the selected bank, which
+   precedes the partial sum. Schema 2 states still load and are never written. */
+#define CV_STATE_SCHEMA_VERSION_MEGACART 4
 /* Rises when guest-visible output for the same content and inputs changes. */
-#define CV_BEHAVIOR_REVISION 4
+#define CV_BEHAVIOR_REVISION 5
 
 /* The nominal palette has one R, G, B triple per color index. */
 enum {
@@ -266,6 +271,9 @@ typedef struct cv_video_status_info {
     uint64_t completed_at_tick;
 } cv_video_status_info;
 
+/* Sample k is the average of the PSG mix over the CPU ticks after boundary k up
+   to and including boundary k+1 (74 or 75 ticks), truncated toward zero.
+   Boundary n is tick ceil(n * 3579545 / 48000) after reset. */
 typedef struct cv_audio_block_info {
     uint32_t sample_rate_hz;
     uint32_t format;
@@ -283,9 +291,9 @@ cv_status cv_machine_reset(cv_machine *machine);
 /* Copies a qualified two-port snapshot; refused updates leave machine state unchanged. */
 cv_status cv_machine_set_controller_inputs(cv_machine *machine,
                                            const cv_controller_inputs *inputs);
-/* On success, copies exactly the admitted 8192/16384/24576/32768 non-NULL
-   input bytes into a fresh session, stores that extent, and returns $FF for
-   every guest read at or above $8000 + extent. */
+/* Takes 1 to CV_CARTRIDGE_SIZE_BYTES non-NULL bytes. On success, copies exactly
+   those bytes into a fresh session, stores that size, and returns $FF for every
+   guest read at or above $8000 + size. */
 cv_status cv_machine_load_flat_cartridge(cv_machine *machine, cv_byte_span image);
 /* Loads a MegaCart image of exactly 65536, 131072, 262144, 524288 or 1048576
    bytes and starts a fresh session, like the flat loader. A refusal leaves the

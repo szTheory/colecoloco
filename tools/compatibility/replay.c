@@ -9,6 +9,18 @@
 enum { FIELD_COUNT = 10, FIRST_FIRE_FIELD = 5, CHECKPOINT_FIELD = 8 };
 enum replay_mode { REPLAY, SAVE, SAVE_NEUTRAL, RESUME, REFUSE };
 
+/* A checkpoint keeps the length its producer wrote; older state schemas are
+ * shorter than the current one, and the core decides which lengths it accepts. */
+static size_t read_checkpoint(const char *name, uint8_t *bytes, size_t capacity) {
+    FILE *file = fopen(name, "rb");
+    size_t length;
+    int ok;
+    if (file == NULL) return 0;
+    length = fread(bytes, 1, capacity, file);
+    ok = fgetc(file) == EOF && !ferror(file);
+    return fclose(file) == 0 && ok ? length : 0;
+}
+
 static int read_fixture(const char *name, uint8_t *bytes, size_t size) {
     FILE *file = fopen(name, "rb");
     int ok;
@@ -106,14 +118,15 @@ static int write_state(cv_machine *machine, const char *path) {
 }
 
 static int import_state(cv_machine *machine, const char *path, enum replay_mode mode) {
-    size_t size, written;
+    size_t size, written, length = 0;
     uint8_t *bytes = NULL, *before = NULL, *after = NULL;
     cv_status status;
     int ok = 0;
 
     if (cv_machine_get_state_size(machine, &size) != CV_STATUS_OK) goto cleanup;
     bytes = malloc(size);
-    if (bytes == NULL || !read_fixture(path, bytes, size)) {
+    if (bytes != NULL) length = read_checkpoint(path, bytes, size);
+    if (length == 0) {
         fprintf(stderr, "checkpoint missing or invalid extent\n");
         goto cleanup;
     }
@@ -124,7 +137,7 @@ static int import_state(cv_machine *machine, const char *path, enum replay_mode 
             cv_machine_save_state(machine, before, size, &written) != CV_STATUS_OK ||
             written != size) goto cleanup;
     }
-    status = cv_machine_load_state(machine, bytes, size);
+    status = cv_machine_load_state(machine, bytes, length);
     if (mode == REFUSE) {
         ok = status == CV_STATUS_STATE_MISMATCH &&
             cv_machine_save_state(machine, after, size, &written) == CV_STATUS_OK &&

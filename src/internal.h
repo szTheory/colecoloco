@@ -22,7 +22,7 @@ _Static_assert(sizeof(CV_VDP_STATE_MAGIC) - 1 == CV_VDP_STATE_MAGIC_SIZE,
 /* The single production machine envelope. The header is fixed width and
    little-endian: magic, schema, block count, payload length, flags, guest tick
    and CRC-32. The payload is the identity block plus six state blocks; MegaCart sessions
-   (schema 2) append the selected bank as a seventh. */
+   (schemas 2 and 4) append the selected bank as a seventh. */
 enum {
     CV_MACHINE_STATE_MAGIC_SIZE = 8,
     CV_MACHINE_STATE_SCHEMA_VERSION = CV_STATE_SCHEMA_VERSION,
@@ -199,6 +199,8 @@ typedef struct cv_psg_state {
     uint8_t ready_busy_edges;
     uint32_t sample_phase;
     uint64_t sample_index;
+    /* Sum of the mix over the ticks of the unfinished sample interval. */
+    int32_t sample_sum;
     int16_t audio_samples[CV_AUDIO_MAX_SAMPLES_PER_ADVANCE];
     uint32_t block_sample_count;
     uint64_t block_first_sample_index;
@@ -271,6 +273,11 @@ typedef struct cv_psg_state {
     X(u64, block_guest_tick_begin, 1) \
     X(u64, block_guest_tick_end, 1) \
     X(b,   block_available, 1)
+
+/* Appended after every other field (and after the MegaCart bank), so the
+   layout without it is a strict prefix of the current one. */
+#define CV_MACHINE_SAMPLE_SUM_FIELDS(X) \
+    X(u32, sample_sum, 1)
 
 #define CV_MACHINE_INPUT_FIELDS(X) \
     X(u8,  controller_ports[0].directions, 1) \

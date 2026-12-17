@@ -2334,7 +2334,7 @@ static int test_reset_and_replacement_lifecycle(void) {
         const cv_video_frame_info old_info = info;
         const uint8_t old_first_pixel = pixels[0];
         const cv_status refused = cv_machine_load_flat_cartridge(
-            machine, (cv_byte_span){cart, CV_CARTRIDGE_SIZE_BYTES - 1u});
+            machine, (cv_byte_span){cart, 0u});
         REQUIRE(refused == CV_STATUS_CONTENT_INVALID && machine->guest_ticks == UINT64_C(59736) &&
                     machine->vdp.vram[UINT16_C(0x1234)] == UINT8_C(0xA5),
                 "refused short cartridge replacement altered live machine or VRAM");

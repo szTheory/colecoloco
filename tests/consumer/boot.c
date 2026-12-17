@@ -463,7 +463,7 @@ static int refused_replacements_preserve_session(cv_machine *machine, cv_machine
         cv_byte_span span;
         cv_status expected;
     } cases[] = {
-        {{short_image, CV_CARTRIDGE_SIZE_BYTES - 1}, CV_STATUS_CONTENT_INVALID},
+        {{short_image, 0}, CV_STATUS_CONTENT_INVALID},
         {{oversized_image, CV_CARTRIDGE_SIZE_BYTES + 1}, CV_STATUS_CONTENT_TOO_LARGE},
         {{NULL, 1}, CV_STATUS_INVALID_ARGUMENT}
     };

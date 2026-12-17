@@ -13,7 +13,7 @@ enum {
     INPUT_RAM_PROGRESS_HIGH = 0x6085,
     INPUT_PROBE_MARKER = 0x6100,
     INPUT_PROBE_RESULT = 0x6080,
-    INPUT_CONTROL_COUNT = 44,
+    INPUT_CONTROL_COUNT = 48,
     INPUT_MAX_GUEST_TICKS = 25000000,
     INPUT_PROBE_NOP_COUNT = 2048
 };
@@ -349,6 +349,10 @@ static int build_controls(input_control controls[INPUT_CONTROL_COUNT]) {
                     controller_state(0, CV_FIRE_LEFT, 0), 0x3F, 0x7F);
         add_control(controls, &count, "right-fire", port,
                     controller_state(0, CV_FIRE_RIGHT, 0), 0x7F, 0x3F);
+        add_control(controls, &count, "purple-fire", port,
+                    controller_state(0, CV_FIRE_PURPLE, 0), 0x7F, 0x78);
+        add_control(controls, &count, "blue-fire", port,
+                    controller_state(0, CV_FIRE_BLUE, 0), 0x7F, 0x74);
         for (index = 0; index < 12; ++index) {
             add_control(controls, &count, key_names[index], port,
                         controller_state(0, 0, key_masks[index]), 0x7F,
@@ -356,7 +360,7 @@ static int build_controls(input_control controls[INPUT_CONTROL_COUNT]) {
         }
     }
     if (count != INPUT_CONTROL_COUNT) {
-        report_failure("control table did not contain exactly 44 named inputs");
+        report_failure("control table did not contain exactly 48 named inputs");
         return 0;
     }
     return 1;
@@ -713,6 +717,80 @@ cleanup:
     return result;
 }
 
+static int compare_saved_extra_fire_restore(const uint8_t *fixture,
+                                            work_counter *work) {
+    cv_machine *source = NULL;
+    cv_machine *restored = NULL;
+    cv_controller_inputs inputs;
+    const uint8_t expected[4] = {0x3F, 0x7F, 0x38, 0x70};
+    uint8_t *source_pixels = NULL;
+    uint8_t *restored_pixels = NULL;
+    uint8_t *state = NULL;
+    cv_video_frame_info source_info;
+    cv_video_frame_info restored_info;
+    size_t state_size = 0;
+    size_t written = 0;
+    uint16_t saved_progress = 0;
+    uint16_t source_progress;
+    uint16_t restored_progress;
+    int result = 0;
+
+    source_pixels = (uint8_t *)malloc(CV_VIDEO_PIXEL_BYTES);
+    restored_pixels = (uint8_t *)malloc(CV_VIDEO_PIXEL_BYTES);
+    if (source_pixels == NULL || restored_pixels == NULL) {
+        report_failure("could not allocate restored-button pixels");
+        goto cleanup;
+    }
+    if (!make_machine(fixture, &source) || !make_machine(fixture, &restored)) goto cleanup;
+    neutral_inputs(&inputs);
+    inputs.ports[0] = controller_state(
+        0, CV_FIRE_PURPLE | CV_FIRE_LEFT | CV_FIRE_RIGHT, 0);
+    inputs.ports[1] = controller_state(0, CV_FIRE_BLUE, CV_KEYPAD_0);
+    if (!set_inputs(source, &inputs, "extra fire buttons before save") ||
+        !advance_fields(source, 2, work, "extra-button prefix") ||
+        !advance_ticks(source, UINT64_C(20000), work, "extra-button mid-scan") ||
+        !check_observation(source, expected, &saved_progress, 1, 1,
+                           source_pixels, &source_info)) {
+        goto cleanup;
+    }
+    if (cv_machine_get_state_size(source, &state_size) != CV_STATUS_OK || state_size == 0 ||
+        (state = (uint8_t *)malloc(state_size)) == NULL ||
+        cv_machine_save_state(source, state, state_size, &written) != CV_STATUS_OK ||
+        written != state_size) {
+        report_failure("could not save the extra-button state");
+        goto cleanup;
+    }
+    /* No input call on this handle: the buttons must come from the state. */
+    if (cv_machine_load_state(restored, state, written) != CV_STATUS_OK) {
+        report_failure("could not restore the extra-button state into a second machine");
+        goto cleanup;
+    }
+    source_progress = saved_progress;
+    restored_progress = saved_progress;
+    if (!advance_fields(source, 2, work, "extra-button source suffix") ||
+        !advance_fields(restored, 2, work, "extra-button restored suffix") ||
+        !check_observation(source, expected, &source_progress, 1, 1,
+                           source_pixels, &source_info) ||
+        !check_observation(restored, expected, &restored_progress, 1, 1,
+                           restored_pixels, &restored_info)) {
+        goto cleanup;
+    }
+    if (source_progress != restored_progress ||
+        memcmp(source_pixels, restored_pixels, CV_VIDEO_PIXEL_BYTES) != 0) {
+        report_failure("restored extra-button machine diverged from the saved one");
+        goto cleanup;
+    }
+    result = 1;
+
+cleanup:
+    free(state);
+    free(restored_pixels);
+    free(source_pixels);
+    cv_machine_destroy(restored);
+    cv_machine_destroy(source);
+    return result;
+}
+
 static void make_selector_probe(uint8_t *cartridge) {
     static const uint8_t prefix[] = {
         0x3A, 0x00, 0x61,       /* LD A,($6100) */
@@ -809,7 +887,7 @@ static int run_lifecycle_and_selector_probes(const uint8_t *fixture,
     if (!set_inputs(machine, &inputs, "input update while keypad selector is held")) goto cleanup;
 
     status = cv_machine_load_flat_cartridge(
-        machine, (cv_byte_span){fixture, CV_CARTRIDGE_SIZE_BYTES - 1u});
+        machine, (cv_byte_span){fixture, 0u});
     if (status != CV_STATUS_CONTENT_INVALID) {
         fprintf(stderr,
                 "input consumer assertion failed: short replacement expected CONTENT_INVALID, got %d\n",
@@ -959,6 +1037,7 @@ static int run_contracts(const uint8_t *fixture, cv_machine *matrix_machine,
                                                pixels, info) ||
         !compare_noop_setter_handles(fixture, work) ||
         !compare_two_machine_isolation(fixture, work) ||
+        !compare_saved_extra_fire_restore(fixture, work) ||
         !run_lifecycle_and_selector_probes(fixture, work) ||
         !check_preset_before_content(fixture, work, pixels, info)) {
         return 0;
@@ -1021,8 +1100,8 @@ int main(int argc, char **argv) {
         goto cleanup;
     }
 
-    if (counts.controls != INPUT_CONTROL_COUNT || counts.press != 44u ||
-        counts.hold != 44u || counts.release != 44u || counts.paired != 2u ||
+    if (counts.controls != INPUT_CONTROL_COUNT || counts.press != 48u ||
+        counts.hold != 48u || counts.release != 48u || counts.paired != 2u ||
         work.guest_ticks == 0 || work.guest_ticks > INPUT_MAX_GUEST_TICKS) {
         report_failure("completed input evidence did not satisfy exact phase/work totals");
         goto cleanup;

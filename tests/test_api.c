@@ -315,7 +315,7 @@ static int test_normal_firmware_lifecycle(const char *fixture) {
             cv_byte_span image;
             cv_status status;
         } cases[] = {
-            {{short_image, CV_CARTRIDGE_SIZE_BYTES - 1}, CV_STATUS_CONTENT_INVALID},
+            {{short_image, 0}, CV_STATUS_CONTENT_INVALID},
             {{oversized_image, CV_CARTRIDGE_SIZE_BYTES + 1}, CV_STATUS_CONTENT_TOO_LARGE},
             {{NULL, 1}, CV_STATUS_INVALID_ARGUMENT}
         };
@@ -511,7 +511,7 @@ static int test_identities_and_independent_fresh_ram(const char *fixture) {
             "appended capabilities must not change the prior capability bits");
     REQUIRE(CV_CAP_VIDEO_TEXT == UINT64_C(2048) && CV_CAP_VIDEO_MULTICOLOR == UINT64_C(4096),
             "Text and Multicolor capabilities must be bits 11 and 12");
-    REQUIRE(CV_BEHAVIOR_REVISION == 4, "behavior revision must be 4");
+    REQUIRE(CV_BEHAVIOR_REVISION == 5, "behavior revision must be 5");
     without_cartridge = capabilities;
     REQUIRE(load_fixture(left, fixture) && run_to_marker(left),
             "left guest failed to run independently");
@@ -790,7 +790,7 @@ static int test_refusal_transactionality(const char *fixture) {
     cv_machine *control = NULL;
     uint8_t tiny[2] = {UINT8_C(0xA1), UINT8_C(0xB2)};
     static const size_t extents[] = {
-        0, 1, 32767, 32769, SIZE_MAX
+        0, 32769, 65535, SIZE_MAX
     };
     cv_profile_info profile;
     uint8_t profile_before[sizeof(profile)];

@@ -2,12 +2,15 @@
 
 ColecoLoco is a portable C11 ColecoVision emulator core with a deterministic,
 bounded machine. It is experimental. This repository contains the core, its
-native tests, the original fixture generator, and a Linux x86_64 libretro
-adapter for RetroArch and ES-DE.
+native tests, the original fixture generator, and a libretro adapter for
+RetroArch and ES-DE. Released binaries are Linux x86_64.
 
-**Preview status:** the libretro adapter is `0.7.0-preview.1`. It is not a
+**Not released yet:** this page describes `0.8.0-preview.1`, which has no
+download. The newest release is `0.7.0-preview.1`.
+
+**Preview status:** the libretro adapter is `0.8.0-preview.1`. It is not a
 compatibility claim, not a public ABI promise, and not a retail-software
-qualification. The core software version is `0.7.0`.
+qualification. The core software version is `0.8.0`.
 
 To embed the core in another host, see
 [docs/native-api.md](docs/native-api.md). For a LibFuturo profile, which does
@@ -24,9 +27,11 @@ not exist yet, see [docs/libfuturo-onboarding.md](docs/libfuturo-onboarding.md).
 - The full sprite Y range: `$00–$DF` is a normal screen coordinate and only
   `$E0–$FF` is a negative top bleed-in.
 - A declared 3-tone plus noise PSG model at 48 kHz mono PCM.
-- Two standard logical controllers with directions, fire and keypad.
-- Flat cartridges of exactly 8,192, 16,384, 24,576 or 32,768 bytes; reads at or
-  above `$8000 + size` return `$FF`.
+- Two standard logical controllers with directions, fire and keypad, plus the
+  two extra Super Action fire buttons (purple and blue).
+- Flat cartridges of any size from 1 to 32,768 bytes; reads at or above
+  `$8000 + size` return `$FF`. This follows MAME's model and is not measured on
+  hardware; what a real board returns above a 4 KiB chip is unverified.
 - MegaCart cartridges of 64, 128, 256, 512 or 1024 KiB.
 - Installed, relocated and archive-extracted native package proof.
 
@@ -56,9 +61,9 @@ result.
    in RetroArch's `system/` directory. **No BIOS is included.** You must supply
    a lawful copy. The adapter also tries `coleco.rom`, `bios.bin`,
    `coleco/bios.bin` and `firmware.bin`.
-5. Load a cartridge (`.bin`, `.rom`, `.col` or `.cv`): a flat image of exactly
-   8,192, 16,384, 24,576 or 32,768 bytes, or a MegaCart image of 64, 128, 256,
-   512 or 1024 KiB.
+5. Load a cartridge (`.bin`, `.rom`, `.col` or `.cv`): a flat image of 1 to
+   32,768 bytes, or a MegaCart image of 64, 128, 256, 512 or 1024 KiB. A
+   truncated flat dump loads too.
 
 The core name is `ColecoLoco`; the libretro core file is
 `colecoloco_libretro.so`.
@@ -67,10 +72,15 @@ The core name is `ColecoLoco`; the libretro core file is
 
 | ColecoVision input | Controller | Keyboard (Port 1 only) |
 | --- | --- | --- |
-| P1/P2 directions | D-pad or left stick | Arrow keys or WASD |
-| Left fire | B | `Z` or Left Ctrl |
-| Right fire | A | `X` or Right Ctrl |
+| P1/P2 directions | D-pad or left stick | No adapter binding |
+| Left fire | B | No adapter binding |
+| Right fire | A | No adapter binding |
+| Purple fire, blue fire (Super Action) | L, R, while the keypad modifier is not held | No adapter binding |
 | Keypad 0–9, `*`, `#` | Hold **L3**, then A/B/X/Y/L/R/L2/R2/D-pad | `0`–`9`, `*`, `#`, `-` or keypad multiply for `*`, and `=` for `#` |
+
+The adapter reads the keyboard only for the keypad. Directions and fire come
+from the RetroArch pad, so a keyboard reaches them only through RetroArch's own
+keyboard-to-pad bindings.
 
 Keypad 1 is **hold L3 + B** by default. The adapter normalizes opposite
 directions and multiple keypad keys before calling the core, because the core
@@ -78,6 +88,11 @@ refuses those combinations. The keyboard keypad is the faithful path and is
 **Port 1 only**; the L3 gamepad mapping is a convenience for Steam Deck and
 other controllers. Physical controller wiring and multi-key keypad behavior are
 not qualified.
+
+L presses purple fire and R presses blue fire only while the keypad modifier is
+not held; under the modifier they are keypad keys. The two buttons follow the
+MAME and Gearcoleco models, are not measured on hardware, and are described in
+[docs/native-api.md](docs/native-api.md).
 
 #### Keypad options
 
@@ -139,6 +154,10 @@ returns `false` on a NULL buffer, a wrong length, a different content identity o
 any core refusal. A loaded state publishes fresh output, so the next field and
 audio block are not stale.
 
+New states are 8 bytes larger than states from 0.7.0. States saved by 0.7.0
+are expected to load; this was not tried in a frontend. Older cores refuse new
+states.
+
 RetroArch owns the rewind buffer and calls serialize/unserialize; the core keeps
 no rewind ring. The state is roughly 140 KiB, so RetroArch's default 20 MiB
 rewind buffer holds roughly 140 states, or about two to three seconds at 59.92
@@ -167,7 +186,7 @@ claim; `.info` declares `savestate_features = "serialized"`, not
 
 - BIOS: exactly 8,192 bytes; supplied by you; never included in this repository
   or in a release artifact.
-- Cartridges: flat 8/16/24/32 KiB and MegaCart 64/128/256/512/1024 KiB. SGM,
+- Cartridges: flat 1 to 32,768 bytes and MegaCart 64/128/256/512/1024 KiB. SGM,
   ADAM, Atari expansion and other mappers are not supported.
 - No protected BIOS, game or save bytes are committed or redistributed.
 
@@ -177,17 +196,25 @@ claim; `.info` declares `savestate_features = "serialized"`, not
   physical-hardware, analog-audio or A/V-sync claim.
 - No netplay or runahead determinism claim; the serialized state is host-local
   and not portable across schema versions or content changes.
+- Flat sizes follow MAME's model and are not measured on hardware; behavior
+  above a 4 KiB chip on a real board is unverified.
 - External video and mixed mode fields are refused; the R1 bit 7 4/16K selector
   is accepted and the core models 16 KiB VRAM.
 - Text and Multicolor output is not measured on hardware, and drawing a mode
   does not show that any game runs.
-- The libretro adapter is Linux x86_64 only in this preview.
+- Released binaries are Linux x86_64 only in this preview.
 - The libretro adapter loads MegaCart images of 64, 128, 256, 512 or 1024 KiB,
   chosen by size alone. A 1 MiB file loads as MegaCart, although MAME treats a
   loose 1 MiB file as an X-in-1 multicart, which is not supported. A truncated
   dump whose length is one of the MegaCart sizes loads with the wrong fixed
   bank. No MegaCart game has been run and no MegaCart hardware measurement has
   been made. MegaCart behavior follows MAME and is not measured on hardware.
+- Behavior revision 5 makes each PCM sample the average of the sound mix over
+  its interval. It is a model of the digital output, not of analog sound, and
+  is not measured on hardware. By computation from this rule, a period-1 tone
+  is about 19 dB quieter than with one value per sample, but not silent;
+  software that plays samples by stepping the volume of such a tone is
+  affected, and no title was tested.
 - Behavior revision 4 makes the first control-port write change the low VRAM
   address byte immediately.
 - Behavior revision 3 changes two VDP behaviors: a register write sets the
@@ -233,6 +260,21 @@ Libretro adapter:
 make -C libretro
 make -C libretro test
 ```
+
+Windows support uses MinGW-w64. The core and adapter build and pass the adapter
+tests on GitHub's Windows runner. They have **not been tried in a Windows
+frontend**. Build from an MSYS2 UCRT64
+shell, with these prerequisites:
+
+```sh
+pacman -Syu
+pacman -S --needed make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-python
+make -C libretro CC=gcc        # colecoloco_libretro.dll
+make -C libretro CC=gcc test   # adapter tests
+```
+
+No Windows binary is published, MSVC is not supported, and `tools/check.py` needs
+POSIX.
 
 The adapter test uses the original replacement firmware and Gem Grid fixture
 generated by `fixtures/emit.py`; it needs no RetroArch, window or audio device.

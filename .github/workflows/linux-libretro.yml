@@ -13,6 +13,13 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels that pull request's older run. Every
+# other run, including a release gate that calls this workflow, gets a group of
+# its own and is never cancelled or queued.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   full-check:
     runs-on: ubuntu-24.04
@@ -49,28 +56,10 @@ jobs:
           (cd dist && sha256sum -c SHA256SUMS)
           cd unpacked/*/
           sha256sum -c SHA256SUMS
-          python3 -I - <<'PY'
-          import ctypes, re
-
-          class Info(ctypes.Structure):
-              _fields_ = [("name", ctypes.c_char_p), ("version", ctypes.c_char_p),
-                          ("extensions", ctypes.c_char_p),
-                          ("need_fullpath", ctypes.c_bool),
-                          ("block_extract", ctypes.c_bool)]
-
-          core = ctypes.CDLL("./colecoloco_libretro.so")
-          assert core.retro_api_version() == 1
-          info = Info()
-          core.retro_get_system_info(ctypes.byref(info))
-          wanted = re.search(r'^display_version = "(.*)"$',
-                             open("colecoloco_libretro.info").read(), re.M)[1]
-          found = info.version.decode()
-          assert wanted.startswith(found), (wanted, found)
-          print("loaded", info.name.decode(), found)
-          PY
+          python3 -I "$GITHUB_WORKSPACE/scripts/load-core.py" ./colecoloco_libretro.so
       - name: Upload artifact
-        # actions/upload-artifact v4.6.2 (verified commit pin)
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        # actions/upload-artifact v7.0.2 (verified commit pin)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: colecoloco-libretro-linux-x86_64
           path: dist/*

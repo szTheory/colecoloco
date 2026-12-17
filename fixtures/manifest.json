@@ -3,7 +3,7 @@
   "fixture": "base-ntsc-synthetic-diagnostic-v1",
   "source": {
     "path": "fixtures/emit.py",
-    "sha256": "1016705a1eedf2b7358e4ea548a3efcbd67fdce5f5b0471ee27d4aa89c07f84f",
+    "sha256": "6ae78401b47c44ba8bd798b07f84213afec32644110de8fdcff5fbbed5fc98db",
     "ownership": "Original project-authored source; no external assets or code."
   },
   "emitter": {
@@ -524,12 +524,12 @@
         "90"
       ],
       "accepted_guest_ticks": [
-        38,
-        87,
-        136,
-        185
+        40,
+        91,
+        142,
+        193
       ],
-      "schedule_basis": "Count the synthetic reset JP as 11 T-states (10 opcode cycles plus the established one-M1 wait), LD SP,nn as 11, LD A,n as 8, and OUT (n),A through its first I/O write request as 8. Each PSG-accepted write starts its 32-edge busy interval on that acceptance T-state; 31 following CPU samples are held before READY is observed high. Therefore the straight-line write acceptances are 38, 87, 136 and 185. This literal source-derived schedule is frozen before comparison with runtime traces.",
+      "schedule_basis": "Count the synthetic reset JP as 11 T-states (10 opcode cycles plus the established one-M1 wait), LD SP,nn as 11, LD A,n as 8, and OUT (n),A through its first I/O write request as 10 (opcode fetch with its wait 5, operand read 3, second I/O clock 2). Each PSG-accepted write starts its 32-edge busy interval on that acceptance T-state; 31 following CPU samples are held before READY is observed high, and the OUT then has 2 I/O T-states left. Therefore the straight-line write acceptances are 40, 91, 142 and 193. An earlier schedule of 38, 87, 136 and 185 did not agree with the bus trace; these figures were checked against it.",
       "resulting_tone0_period": 52,
       "resulting_tone0_attenuation": 0,
       "first_period52_toggle_tick": 832,
@@ -552,6 +552,7 @@
       "expected_samples_at_listed_ticks": [
         0,
         0,
+        -1771,
         -4096,
         -4096,
         -4096,
@@ -560,11 +561,10 @@
         -4096,
         -4096,
         -4096,
-        -4096,
-        4096,
+        2988,
         4096
       ],
-      "expectation_basis": "Volume remains disabled for the first two sample boundaries, 75 and 150. At 185 it is enabled while the reset-origin tone output remains low; the period reaches its first terminal edge at tick 832. Samples 224 through 821 are therefore -4096 and samples 895/970 are +4096. Values are the declared integer diagnostic model, not an analog or physical-board measurement."
+      "expectation_basis": "Each sample is the average of the mix over the ticks after the previous boundary up to and including its own, truncated toward zero. Volume is disabled through sample ticks 75 and 150 and enabled at 193, so the sample at 224 is -1771 (32 of 74 ticks at -4096). The period reaches its first terminal edge at tick 832, so the sample at 895 is 2988 and the sample at 970 is +4096; samples 299 through 821 are -4096. Values are the declared integer diagnostic model, not an analog or physical-board measurement."
     },
     "nmi": {
       "status_port": "a1",
@@ -630,16 +630,16 @@
     "test_evidence": {
       "consumer_source": {
         "path": "tests/consumer/av.c",
-        "sha256": "47ff7c018d89584e0b8d4b43a42ceec915b071c1dafbff05d9f683378a6e6420",
-        "rights": "Original project-authored test code; no external assets or protected firmware/game bytes; Apache-2.0."
+        "rights": "Original project-authored test code; no external assets or protected firmware/game bytes; Apache-2.0.",
+        "sha256": "dd1095ecbdb8edecf12f07072987d8dc45b68d055a3770f536c3d1e6aff0337a"
       },
       "probes": {
         "boot_tone": {
           "accepted_guest_ticks": [
-            38,
-            87,
-            136,
-            185
+            40,
+            91,
+            142,
+            193
           ],
           "expected_sample_ticks": [
             75,
@@ -659,6 +659,7 @@
           "expected_samples": [
             0,
             0,
+            -1771,
             -4096,
             -4096,
             -4096,
@@ -667,11 +668,10 @@
             -4096,
             -4096,
             -4096,
-            -4096,
-            4096,
+            2988,
             4096
           ],
-          "formula": "For sample tick t, output zero before 185; afterward output -4096 while floor(t/832) is even and +4096 while odd.",
+          "formula": "Level at tick t: zero before 193; afterward -4096 while floor(t/832) is even and +4096 while odd. Each sample averages the level over its interval, truncated toward zero.",
           "image": {
             "artifact": "av.bin",
             "sha256": "9367408e3948eaaf04e8b15c83324e6e9bea85be19d077318bd4e41455360bbd",
@@ -688,11 +688,11 @@
         },
         "continuation_tone": {
           "accepted_guest_ticks": [
-            38,
-            87,
-            136,
-            185,
-            234
+            40,
+            91,
+            142,
+            193,
+            244
           ],
           "advance_ticks": 16600,
           "expected_pcm": {
@@ -700,11 +700,11 @@
               0,
               0,
               0,
+              -3058,
               -4096,
               -4096,
               -4096,
-              -4096,
-              4096,
+              -1660,
               4096
             ],
             "anchor_ticks": [
@@ -718,7 +718,7 @@
               597,
               672
             ],
-            "formula": "For sample k at t=ceil(k*3579545/48000), output 0 before t=234; then -4096 while floor(t/576) is even and +4096 while odd. The 0x02 continuation precedes the 0x90 volume latch, producing period 36 without resetting the /16 divider phase."
+            "formula": "Level at tick t: 0 before t=244; then -4096 while floor(t/576) is even and +4096 while odd. Sample k averages the level over the ticks after ceil((k-1)*3579545/48000) through ceil(k*3579545/48000), truncated toward zero. The 0x02 continuation precedes the 0x90 volume latch, producing period 36 without resetting the /16 divider phase."
           },
           "image": {
             "sha256": "2e4ab0f4892bc40baf64a1b989dc4d14bd5eb15c10d4fa585e5f1e549df4c9be",
@@ -751,13 +751,13 @@
         },
         "periodic_noise": {
           "accepted_guest_ticks": [
-            38,
-            87
+            40,
+            91
           ],
           "advance_ticks": 16600,
           "expected_pcm": {
             "first_32_output_bits": "00000000000000100000000000000100",
-            "formula": "At sample tick t, remain zero before accepted volume write 87; then output +4096 when the newest 512-clock LFSR output bit is 1, otherwise -4096. Count shifts from accepted control write 38 using floor((t-38+1)/512).",
+            "formula": "Level at tick t: zero before accepted volume write 91; then +4096 when the newest 512-clock LFSR output bit is 1, otherwise -4096. Count shifts from accepted control write 40 using floor((t-40+1)/512). Each sample averages the level over its interval, truncated toward zero.",
             "shift_period_clocks": 512
           },
           "image": {
@@ -829,19 +829,19 @@
         },
         "tone_mute": {
           "accepted_guest_ticks": [
-            38,
-            87,
-            136,
-            185,
-            234
+            40,
+            91,
+            142,
+            193,
+            244
           ],
           "advance_ticks": 2000,
           "expected_pcm": {
             "anchor_samples": [
               0,
               0,
-              -4096,
-              0,
+              -1771,
+              -1037,
               0
             ],
             "anchor_ticks": [
@@ -851,7 +851,7 @@
               299,
               373
             ],
-            "formula": "For sample tick t, output -4096 only when 185<=t<234; output zero otherwise. The tone's first period-52 toggle is at 832, after the mute write."
+            "formula": "Level at tick t: -4096 when 193<=t<244, zero otherwise. Each sample averages the level over its interval, truncated toward zero. The tone's first period-52 toggle is at 832, after the mute write."
           },
           "image": {
             "sha256": "469241f9e19aaf53c2b2a70accf87e751b61a793e7144cfdc8a0b051534ddb38",
@@ -884,13 +884,13 @@
         },
         "white_noise": {
           "accepted_guest_ticks": [
-            38,
-            87
+            40,
+            91
           ],
           "advance_ticks": 16600,
           "expected_pcm": {
             "first_32_output_bits": "00000000000000100000000000001100",
-            "formula": "At sample tick t, remain zero before accepted volume write 87; then output +4096 when the newest 512-clock LFSR output bit is 1, otherwise -4096. Count shifts from accepted control write 38 using floor((t-38+1)/512).",
+            "formula": "Level at tick t: zero before accepted volume write 91; then +4096 when the newest 512-clock LFSR output bit is 1, otherwise -4096. Count shifts from accepted control write 40 using floor((t-40+1)/512). Each sample averages the level over its interval, truncated toward zero.",
             "shift_period_clocks": 512
           },
           "image": {
@@ -930,10 +930,10 @@
             "90"
           ],
           "accepted_guest_ticks": [
-            38,
-            87,
-            136,
-            185
+            40,
+            91,
+            142,
+            193
           ],
           "amplitude": [
             -4096,
@@ -944,7 +944,7 @@
           "expectation_use": "Compare each indexed sample in every run; hashes or cross-run agreement supplement, but do not replace, this literal formula.",
           "first_sample_index": 0,
           "first_toggle_tick": 832,
-          "formula": "For sample event tick t, output zero before 185; afterward output -4096 while floor(t/832) is even and +4096 while odd.",
+          "formula": "Level at tick t: zero before 193; afterward -4096 while floor(t/832) is even and +4096 while odd. Sample k averages the level over the ticks after ceil((k-1)*3579545/48000) through ceil(k*3579545/48000), truncated toward zero.",
           "period": 52,
           "rate_hz": 48000,
           "sample_count": 6408,
@@ -1129,7 +1129,7 @@
     "consumer_source": {
       "path": "tests/consumer/boot.c",
       "role": "Installed-only public API boot and literal guest oracle.",
-      "sha256": "3897529f4da65ee19f866b002fb4b826380f1e29be26bfc035d132bbfcddc415"
+      "sha256": "09ef95d163297a05c69bdbcfc383bb70e73e0133a911902838efe7cb6023e034"
     },
     "entry_targets": {
       "boot-a.bin": "8120",
@@ -1267,7 +1267,7 @@
     "consumer_source": {
       "path": "tests/consumer/game.c",
       "role": "Installed-only public normal-firmware game consumer and independent TITLE/play oracle.",
-      "sha256": "55a33307ea4a5d6b3bebb83501fb5c95c23c302a1ca2f2d897f24bb76c607079"
+      "sha256": "3641a5a28124df31860661459b8d3e3c0c20e13225bf084a851c9fcee8d48649"
     },
     "counter_rollover": {
       "field2_poll_count": "fffe",
@@ -1360,7 +1360,7 @@
     "rights_and_limits": "Original asset-free Apache-2.0 qualification; no stock firmware, retail-title, physical-console, or analog-audio claim.",
     "rules": {
       "path": "docs/gem-grid.md",
-      "sha256": "ad19b58dae34bb826ad19a33c67e6491f2c2d265ba5834da9bd8b4d0ed0f70dd"
+      "sha256": "ebefcdfab70e2e5fbac0b31009b6febf5444e6e6194fc554cca6f36eacc0690d"
     },
     "scenario_names": [
       "start",
@@ -1584,8 +1584,8 @@
     "rights": "Original Apache-2.0 source, glyphs, rules, oracle and generated bytes, including redistribution.",
     "expectation_origin": "Written match rules, original glyph rows, Text cell layout, and reset-origin PSG divider/sample formulas.",
     "expectation_sources": {
-      "docs/signal-relay.md": "d419342afddc88ff9b55f2c992c6fc561ff5871a681e04a17d1d46e43eab126f",
-      "tests/consumer/relay.c": "f11e3655de846f4e9164575540da72a9507bb53253a6dccaf11870c50cd367be"
+      "docs/signal-relay.md": "82ce1fe9b4b85f7544ca6a261496eede70ddbded67459e2e185ce4a9ebe2d17c",
+      "tests/consumer/relay.c": "5c1a81431ff8c3993e1df2a080d1d3e742774d89fc8336516b30d45f449000c2"
     }
   }
 }

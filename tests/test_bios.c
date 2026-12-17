@@ -36,7 +36,7 @@ enum {
     SMALL_STACK_BYTES = 65536,
     /* The SKIP_RETURN_CODE of the small-stack CTest case. */
     EXIT_SKIPPED = 77,
-    /* Schema 1 envelope offsets: the CRC-32 and the two output-availability
+    /* Envelope offsets: the CRC-32 and the two output-availability
        flags, VDP has_completed_field and PSG block_available. */
     STATE_CRC_OFFSET = 32,
     STATE_PAYLOAD_OFFSET = 36,
@@ -54,14 +54,17 @@ enum {
 };
 
 /* FNV-1a 64 of the save taken after STATE_SAVE_TICKS of av.bin with the inputs
-   below. A change here means saved states changed. */
-#define STATE_SAVE_DIGEST UINT64_C(0x4145D6C2F6082179)
+   below. A change here means saved states changed. Derived from the bytes the
+   pre-averaging core wrote for this save ($4145D6C2F6082179): the saved samples
+   replaced by interval averages, the partial sum appended, schema 3, and the
+   payload length and CRC recomputed. */
+#define STATE_SAVE_DIGEST UINT64_C(0xA427CABAD5DB7F02)
 
-/* Frame and PCM of the field after loading that save, as produced by the public
-   0.3.0 release (tag v0.3.0-preview.1). Never update these from a newer
-   library's output. */
+/* Frame of the field after loading that save, as the public 0.3.0 release
+   (tag v0.3.0-preview.1) produced it. Never update it from a newer library's
+   output. That field's PCM is computed here, not pinned: see
+   matches_period_52_tone. */
 #define STATE_NEXT_FRAME_DIGEST UINT64_C(0x1A5B7D34C8DFB3A5)
-#define STATE_NEXT_PCM_DIGEST UINT64_C(0xF7A4C10AAC4F347D)
 
 static void report_failure(const char *message) {
     fprintf(stderr, "bios model failure: %s\n", message);
@@ -636,7 +639,29 @@ static int save_good_state(const uint8_t *cartridge, uint8_t **out_state,
     return 1;
 }
 
-/* Advances one field and requires the output the 0.3.0 source produced. */
+/* Each PCM sample of the block is the mean, truncated toward zero, of the
+   period-52 tone at full volume over the ticks of its 48 kHz interval. */
+static int matches_period_52_tone(const int16_t *samples,
+                                  const cv_audio_block_info *block) {
+    uint32_t i;
+    for (i = 0; i < block->sample_count; ++i) {
+        const uint64_t index = block->first_sample_index + i;
+        const uint64_t first =
+            (index * UINT64_C(3579545) + UINT64_C(47999)) / UINT64_C(48000) + 1;
+        const uint64_t last =
+            ((index + 1) * UINT64_C(3579545) + UINT64_C(47999)) / UINT64_C(48000);
+        int32_t sum = 0;
+        uint64_t tick;
+        for (tick = first; tick <= last; ++tick) {
+            sum += ((tick / UINT64_C(832)) & 1) != 0 ? 4096 : -4096;
+        }
+        if (samples[i] != sum / (int32_t)(last - first + 1)) return 0;
+    }
+    /* A field holds 801 or 802 samples. */
+    return block->sample_count >= 801;
+}
+
+/* Advances one field and requires the pinned frame and the computed PCM. */
 static int reaches_pinned_field(cv_machine *machine) {
     uint8_t *pixels = (uint8_t *)malloc(CV_VIDEO_PIXEL_BYTES);
     int16_t *samples =
@@ -650,9 +675,7 @@ static int reaches_pinned_field(cv_machine *machine) {
         cv_machine_copy_audio_block(machine, samples, CV_AUDIO_MAX_SAMPLES_PER_ADVANCE,
                                     &block) == CV_STATUS_OK) {
         result = fnv1a64(pixels, CV_VIDEO_PIXEL_BYTES) == STATE_NEXT_FRAME_DIGEST &&
-                 fnv1a64((const uint8_t *)samples,
-                         (size_t)block.sample_count * sizeof(int16_t)) ==
-                     STATE_NEXT_PCM_DIGEST;
+                 matches_period_52_tone(samples, &block);
     }
     free(pixels);
     free(samples);
@@ -754,7 +777,7 @@ static int test_small_stack_load(const char *directory) {
         goto cleanup;
     }
     if (status != CV_STATUS_OK || !reaches_pinned_field(restored)) {
-        report_failure("small stack: load was refused or did not continue as 0.3.0");
+        report_failure("small stack: load was refused or did not reach the pinned field");
         goto cleanup;
     }
     result = 1;
@@ -1040,7 +1063,7 @@ static int test_state_round_trip(const char *directory) {
     }
     if (cv_machine_load_state(continued, state, size) != CV_STATUS_OK ||
         !reaches_pinned_field(continued)) {
-        report_failure("state round trip: continuation differs from 0.3.0");
+        report_failure("state round trip: continuation differs from the pinned field");
         goto cleanup;
     }
     /* Controls: one altered byte misses the pin, and a machine that never loaded

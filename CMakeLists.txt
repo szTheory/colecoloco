@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(ColecoLoco VERSION 0.7.0 LANGUAGES C)
+project(ColecoLoco VERSION 0.8.0 LANGUAGES C)
 
 # Tests, tools, install rules and packaging belong to a top-level build only. A
 # parent that adds this directory gets the library and nothing else.
@@ -36,7 +36,9 @@ if(COLECO_ENABLE_ASAN OR COLECO_ENABLE_UBSAN)
         list(APPEND COLECO_SANITIZER_COMPILE_OPTIONS -fsanitize=undefined -fno-sanitize-recover=undefined)
         list(APPEND COLECO_SANITIZER_LINK_OPTIONS -fsanitize=undefined -fno-sanitize-recover=undefined)
     endif()
-    list(APPEND COLECO_SANITIZER_COMPILE_OPTIONS -fno-omit-frame-pointer)
+    # -O1 keeps the instrumented game workload short; a later -O wins over the
+    # build type's flags. Both planted-fault controls must still fail.
+    list(APPEND COLECO_SANITIZER_COMPILE_OPTIONS -fno-omit-frame-pointer -O1)
 endif()
 
 if(COLECOLOCO_TOP_LEVEL AND CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
@@ -471,6 +473,23 @@ if(COLECOLOCO_DIAGNOSTICS AND BUILD_TESTING)
         C_EXTENSIONS NO)
     add_test(NAME state.contract COMMAND test_state "${COLECO_AV_BIN}")
 
+    add_executable(fuzz_state tests/fuzz_state.c)
+    target_link_libraries(fuzz_state PRIVATE ColecoLoco::core)
+    target_include_directories(fuzz_state PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/chips")
+    if(COLECO_SANITIZER_COMPILE_OPTIONS)
+        target_compile_options(fuzz_state PRIVATE ${COLECO_SANITIZER_COMPILE_OPTIONS})
+        target_link_options(fuzz_state PRIVATE ${COLECO_SANITIZER_LINK_OPTIONS})
+    endif()
+    set_target_properties(fuzz_state PROPERTIES
+        C_STANDARD 11
+        C_STANDARD_REQUIRED YES
+        C_EXTENSIONS NO)
+    add_test(NAME state.fuzz COMMAND fuzz_state)
+    # A state that is wrongly accepted can hang the CPU decoder.
+    set_tests_properties(state.fuzz PROPERTIES TIMEOUT 120)
+
     add_executable(test_vdp_work tests/test_vdp_work.c)
     target_link_libraries(test_vdp_work PRIVATE colecoloco_core_testing)
     target_include_directories(test_vdp_work PRIVATE
@@ -524,6 +543,25 @@ if(COLECOLOCO_DIAGNOSTICS AND BUILD_TESTING)
         COMMAND colecoloco_probe --contract "${COLECO_FIXTURE_DIR}")
     set_tests_properties(probe.contract PROPERTIES
         PASS_REGULAR_EXPRESSION "contract=passed")
+
+    # The canonical check runs CTest with -j. installed.tracer moves
+    # generated/fixtures aside while it runs, so it shares a lock with every test
+    # that reads them. COST starts the long harness first and the tracer last, so
+    # the quick contracts report early.
+    set_tests_properties(
+        installed.tracer api.contract boot.contract game.contract vdp.contract
+        input.contract replay.contract state.contract cartridge.contract
+        bios.contract bios.small_stack probe.contract
+        PROPERTIES RESOURCE_LOCK generated_fixtures)
+    set_tests_properties(harness.contract PROPERTIES COST 100)
+    set_tests_properties(game.contract PROPERTIES COST 20)
+    set_tests_properties(
+        api.contract boot.contract bus.contract vdp.contract input.contract
+        psg.contract replay.contract state.contract state.fuzz vdp.work
+        vdp.work_naive cartridge.contract bios.contract bios.small_stack
+        probe.contract
+        PROPERTIES COST 10)
+    set_tests_properties(installed.tracer PROPERTIES COST 1)
 
     if(COLECO_ENABLE_UBSAN)
         add_executable(test_ubsan_fault_control tests/test_ubsan_fault_control.c)

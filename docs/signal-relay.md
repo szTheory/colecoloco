@@ -45,10 +45,12 @@ index is 15 and the background index is 4.
 
 The score cue unmutes tone channel zero for eight field polls. Its period
 128 is written before the first toggle, which occurs at guest tick 2,048.
-The named PCM event window is the second field of a scoring epoch. For each
-copied sample at tick `ceil(k * 3579545 / 48000)` using one-based sample
-number `k`, expect +4096 on odd 2,048-tick half-periods and -4096 on even
-half-periods. The title, restart and expired-cue windows expect silence.
+The named PCM event window is the second field of a scoring epoch. The tone is
++4096 on odd 2,048-tick half-periods and -4096 on even half-periods. Each
+copied sample `k`, counted from one, is the average of that level over the
+ticks after `ceil((k - 1) * 3579545 / 48000)` up to and including
+`ceil(k * 3579545 / 48000)`, truncated toward zero. The title, restart and
+expired-cue windows expect silence.
 Checks compare every sample of each selected block and its metadata.
 These expectations describe the emulator's indexed and digital outputs.
 

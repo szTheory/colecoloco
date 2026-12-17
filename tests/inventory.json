@@ -110,6 +110,7 @@
     "psg.contract",
     "replay.contract",
     "state.contract",
+    "state.fuzz",
     "vdp.work",
     "vdp.work_naive",
     "cartridge.contract",

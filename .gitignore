@@ -5,6 +5,8 @@ __pycache__/
 
 # Generated libretro build outputs.
 libretro/*.so
+libretro/*.dll
+libretro/*.exe
 libretro/test_adapter
 libretro/test_adapter_input
 libretro/test_adapter_diagnostics

@@ -88,10 +88,6 @@ cv_status cv_machine_reset(cv_machine *machine) {
     return CV_STATUS_OK;
 }
 
-static bool cv_cartridge_size_is_admitted(size_t size) {
-    return size == 8192u || size == 16384u || size == 24576u || size == 32768u;
-}
-
 /* Shared by both loaders after admission. The replacement is allocated before
    the old image is freed, so a failure leaves the session unchanged. */
 static cv_status cv_machine_install_cartridge(cv_machine *machine, cv_byte_span image,
@@ -128,7 +124,7 @@ cv_status cv_machine_load_flat_cartridge(cv_machine *machine, cv_byte_span image
     if (image.size > CV_CART_SIZE) {
         return CV_STATUS_CONTENT_TOO_LARGE;
     }
-    if (!cv_cartridge_size_is_admitted(image.size) || image.data == NULL) {
+    if (image.size == 0u || image.data == NULL) {
         return CV_STATUS_CONTENT_INVALID;
     }
     return cv_machine_install_cartridge(machine, image, CV_CARTRIDGE_FLAT_ROM);
@@ -268,11 +264,19 @@ cv_status cv_machine_advance(cv_machine *machine, uint64_t tick_budget,
         machine->pins = cv_cpu_tick(machine);
         cv_vdp_advance_tick(machine, completed_tick);
         cv_psg_advance_tick(machine);
+        /* At most 75 ticks of +/-16384, so the sum cannot overflow. */
+        psg->sample_sum += cv_psg_mix(machine);
         phase = (uint64_t)psg->sample_phase +
                 (uint64_t)CV_AUDIO_SAMPLE_RATE_HZ;
         if (phase >= (uint64_t)CV_NTSC_CPU_CLOCK_HZ) {
+            /* The interval held 74 or 75 ticks: the average of the mix over
+               them, truncated toward zero. */
+            const int32_t ticks =
+                (int32_t)(phase / (uint64_t)CV_AUDIO_SAMPLE_RATE_HZ);
             phase -= (uint64_t)CV_NTSC_CPU_CLOCK_HZ;
-            psg->audio_samples[emitted_samples++] = cv_psg_mix(machine);
+            psg->audio_samples[emitted_samples++] =
+                (int16_t)(psg->sample_sum / ticks);
+            psg->sample_sum = 0;
             ++psg->sample_index;
         }
         psg->sample_phase = (uint32_t)phase;

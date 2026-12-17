@@ -102,10 +102,7 @@ static int megacart_cartridge_size(size_t size) {
 
 static int admitted_cartridge_size(size_t size) {
     return megacart_cartridge_size(size) ||
-           size == (size_t)CV_CARTRIDGE_SIZE_8K_BYTES ||
-           size == (size_t)CV_CARTRIDGE_SIZE_16K_BYTES ||
-           size == (size_t)CV_CARTRIDGE_SIZE_24K_BYTES ||
-           size == (size_t)CV_CARTRIDGE_SIZE_BYTES;
+           (size >= 1u && size <= (size_t)CV_CARTRIDGE_SIZE_BYTES);
 }
 
 /* Palette index 0 is never drawn and index 1 is black, so only a larger index
@@ -354,7 +351,7 @@ static int probe_run(const char *bios_path, const char *cart_path, unsigned fram
         goto cleanup;
     }
     if (!read_admitted_cartridge(cart_path, &cartridge, &cart_size)) {
-        fprintf(stderr, "probe: cartridge must be 8192, 16384, 24576, 32768, 65536, "
+        fprintf(stderr, "probe: cartridge must be 1 to 32768 bytes, or 65536, "
                         "131072, 262144, 524288 or 1048576 bytes\n");
         goto cleanup;
     }
@@ -516,7 +513,7 @@ typedef struct scan_entry {
 
 typedef struct scan_row {
     unsigned ordinal;
-    const char *size_class;
+    unsigned size_kib;
     const char *result;
     unsigned frames;
     const char *mode;
@@ -531,20 +528,6 @@ typedef struct scan_counts {
     unsigned skipped_size, skipped_other, not_run;
 } scan_counts;
 
-static const char *size_class_name(size_t size) {
-    switch (size) {
-        case CV_CARTRIDGE_SIZE_8K_BYTES: return "8K";
-        case CV_CARTRIDGE_SIZE_16K_BYTES: return "16K";
-        case CV_CARTRIDGE_SIZE_24K_BYTES: return "24K";
-        case CV_MEGACART_SIZE_64K_BYTES: return "64K";
-        case CV_MEGACART_SIZE_128K_BYTES: return "128K";
-        case CV_MEGACART_SIZE_256K_BYTES: return "256K";
-        case CV_MEGACART_SIZE_512K_BYTES: return "512K";
-        case CV_MEGACART_SIZE_1024K_BYTES: return "1024K";
-        default: return "32K";
-    }
-}
-
 static int compare_entries(const void *left, const void *right) {
     const scan_entry *a = (const scan_entry *)left;
     const scan_entry *b = (const scan_entry *)right;
@@ -553,11 +536,11 @@ static int compare_entries(const void *left, const void *right) {
 
 static void print_scan_row(const scan_row *row) {
     if (strcmp(row->result, "error") == 0) {
-        printf("row ordinal=%u size=%s result=error stage=%s\n",
-               row->ordinal, row->size_class, row->stage);
+        printf("row ordinal=%u size=%uK result=error stage=%s\n",
+               row->ordinal, row->size_kib, row->stage);
     } else {
-        printf("row ordinal=%u size=%s result=%s frames=%u mode=%s first_drawn=",
-               row->ordinal, row->size_class, row->result, row->frames, row->mode);
+        printf("row ordinal=%u size=%uK result=%s frames=%u mode=%s first_drawn=",
+               row->ordinal, row->size_kib, row->result, row->frames, row->mode);
         if (row->have_first_drawn)
             printf("%llu", (unsigned long long)row->first_drawn);
         else
@@ -718,7 +701,9 @@ static int run_scan(const char *folder, const char *bios_path, unsigned frames) 
         scan_entry *entry = &entries[index];
 
         entry->kind = KIND_OTHER;
-        if (fstatat(dirfd, entry->name, &info, SCAN_STAT_FLAGS) != 0 || !S_ISREG(info.st_mode)) {
+        /* Hidden metadata (.DS_Store, ._name) is never run; it keeps its ordinal. */
+        if (entry->name[0] == '.' ||
+            fstatat(dirfd, entry->name, &info, SCAN_STAT_FLAGS) != 0 || !S_ISREG(info.st_mode)) {
             ++counts.skipped_other;
             continue;
         }
@@ -793,7 +778,7 @@ static int run_scan(const char *folder, const char *bios_path, unsigned frames) 
         ++counts.run;
         memset(&row, 0, sizeof(row));
         row.ordinal = (unsigned)index + 1u;
-        row.size_class = size_class_name(entry->size);
+        row.size_kib = (unsigned)((entry->size + 1023u) / 1024u);
         row.result = "error";
         if (!read_candidate(dirfd, entry->name, entry->size, &cartridge)) {
             row.stage = "read";

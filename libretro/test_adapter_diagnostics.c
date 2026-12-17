@@ -387,8 +387,8 @@ int main(int argc, char **argv) {
     };
     size_t mode_index;
 
-    if (argc != 3) {
-        fprintf(stderr, "usage: %s <system-dir> <wrong-size-cartridge>\n", argv[0]);
+    if (argc != 2) {
+        fprintf(stderr, "usage: %s <system-dir>\n", argv[0]);
         return 2;
     }
     if (snprintf(refused_cart, sizeof(refused_cart), "%s/adapter-refused.bin", argv[1]) >=
@@ -533,17 +533,28 @@ int main(int argc, char **argv) {
     system_dir = argv[1];
     reset_logs();
     {
+        static const uint8_t oversized[32769];
         struct retro_game_info game;
+        FILE *file = fopen(mode_cart, "wb");
+        size_t written = file ? fwrite(oversized, 1, sizeof(oversized), file) : 0;
+        bool accepted;
+
+        if (file == NULL || fclose(file) != 0 || written != sizeof(oversized)) {
+            fprintf(stderr, "the wrong-size cartridge could not be written\n");
+            return 1;
+        }
         memset(&game, 0, sizeof(game));
-        game.path = argv[2];
-        if (retro_load_game(&game)) {
+        game.path = mode_cart;
+        accepted = retro_load_game(&game);
+        remove(mode_cart);
+        if (accepted) {
             fprintf(stderr, "wrong-size cartridge was accepted\n");
             return 1;
         }
     }
-    if (count_lines("cartridge refused (5)") != 1 ||
-        !line_has_all(find_line("cartridge refused (5)"),
-                      (const char *const[]){"8192, 16384, 24576 or 32768 bytes"}, 1)) {
+    if (count_lines("cartridge refused (6)") != 1 ||
+        !line_has_all(find_line("cartridge refused (6)"),
+                      (const char *const[]){"1 to 32768 bytes"}, 1)) {
         fprintf(stderr, "wrong-size cartridge message was not the fixed, path-free message\n");
         return 1;
     }

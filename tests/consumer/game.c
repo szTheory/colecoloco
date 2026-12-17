@@ -176,10 +176,19 @@ static int check_audio_block(cv_machine *machine, uint64_t begin, uint64_t ticks
         const size_t window = info.sample_count < 256u ? info.sample_count : 256u;
         for (index = info.sample_count - window; index < info.sample_count; ++index) {
             const uint64_t sample_number = info.first_sample_index + (uint64_t)index + 1u;
+            /* The mean of the square wave over the sample's ticks. */
+            const uint64_t first_tick =
+                ((sample_number - 1u) * GAME_CLOCK_HZ + GAME_SAMPLE_RATE - 1u) /
+                    GAME_SAMPLE_RATE + 1u;
             const uint64_t event_tick =
                 (sample_number * GAME_CLOCK_HZ + GAME_SAMPLE_RATE - 1u) / GAME_SAMPLE_RATE;
-            const int16_t expected = (event_tick / 832u) % 2u == 0u
-                ? (int16_t)-late_gain : (int16_t)late_gain;
+            int32_t sum = 0;
+            int16_t expected;
+            uint64_t tick;
+            for (tick = first_tick; tick <= event_tick; ++tick) {
+                sum += (tick / 832u) % 2u == 0u ? -late_gain : late_gain;
+            }
+            expected = (int16_t)(sum / (int32_t)(event_tick - first_tick + 1u));
             if (samples[index] != expected) {
                 fprintf(stderr,
                         "game PCM sample %llu expected %d got %d for gain %d\n",
@@ -668,10 +677,19 @@ static int game_replay_advance(cv_machine *machine, game_replay_capture *capture
         size_t index;
         for (index = info.sample_count - window; index < info.sample_count; ++index) {
             const uint64_t sample_number = info.first_sample_index + (uint64_t)index + 1u;
+            /* The mean of the square wave over the sample's ticks. */
+            const uint64_t first_tick =
+                ((sample_number - 1u) * GAME_CLOCK_HZ + GAME_SAMPLE_RATE - 1u) /
+                    GAME_SAMPLE_RATE + 1u;
             const uint64_t event_tick =
                 (sample_number * GAME_CLOCK_HZ + GAME_SAMPLE_RATE - 1u) / GAME_SAMPLE_RATE;
-            const int16_t expected = (event_tick / 832u) % 2u == 0u
-                ? (int16_t)-late_gain : (int16_t)late_gain;
+            int32_t sum = 0;
+            int16_t expected;
+            uint64_t tick;
+            for (tick = first_tick; tick <= event_tick; ++tick) {
+                sum += (tick / 832u) % 2u == 0u ? -late_gain : late_gain;
+            }
+            expected = (int16_t)(sum / (int32_t)(event_tick - first_tick + 1u));
             if (capture->latest_samples[index] != expected) {
                 fprintf(stderr,
                         "game PCM sample %llu expected %d got %d for gain %d\n",

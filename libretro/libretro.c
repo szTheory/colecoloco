@@ -18,6 +18,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <wchar.h>
+#endif
+
 #define FRAME_WIDTH CV_VIDEO_WIDTH
 #define FRAME_HEIGHT CV_VIDEO_HEIGHT
 #define FRAME_PITCH (FRAME_WIDTH * (unsigned)sizeof(uint16_t))
@@ -81,7 +87,9 @@ static struct retro_core_option_v2_definition core_options[] = {
         "Keypad Modifier",
         NULL,
         "Hold this button to turn the face, D-pad and shoulder buttons into the "
-        "12-key keypad. Use R3 or Disabled if a frontend hotkey intercepts L3.",
+        "12-key keypad. Use R3 or Disabled if a frontend hotkey intercepts L3. "
+        "When the modifier is not held, L and R are the two extra Super Action "
+        "fire buttons (purple and blue).",
         NULL,
         NULL,
         {
@@ -180,13 +188,33 @@ static const char *video_refusal_name(uint32_t reason) {
     }
 }
 
+/* Frontend paths are UTF-8. Windows fopen reads them in the ANSI code page, so
+ * open by the wide name there. A path that is not UTF-8 or does not fit is
+ * refused. _wfopen normally also fails from MAX_PATH (260 units) unless the
+ * host process is long-path aware. */
+static FILE *open_for_read(const char *path) {
+#ifdef _WIN32
+    wchar_t wide[4096];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide,
+                             (int)(sizeof(wide) / sizeof(wide[0])))) {
+        log_msg(RETRO_LOG_ERROR,
+                "ColecoLoco: path refused: not valid UTF-8, or 4096 UTF-16 "
+                "units or longer\n");
+        return NULL;
+    }
+    return _wfopen(wide, L"rb");
+#else
+    return fopen(path, "rb");
+#endif
+}
+
 static int read_file_exact(const char *path, uint8_t **out, size_t expected) {
     FILE *file;
     long size;
     uint8_t *bytes;
 
     *out = NULL;
-    file = fopen(path, "rb");
+    file = open_for_read(path);
     if (!file)
         return 0;
     if (fseek(file, 0, SEEK_END) != 0) {
@@ -225,7 +253,7 @@ static int read_file_bounded(const char *path, uint8_t **out, size_t *out_size,
 
     *out = NULL;
     *out_size = 0;
-    file = fopen(path, "rb");
+    file = open_for_read(path);
     if (!file)
         return 0;
     if (fseek(file, 0, SEEK_END) != 0) {
@@ -280,45 +308,34 @@ static int load_bios(const char *system_dir, uint8_t **out) {
 
 /* Controls-screen metadata for the default Shoulder layout. Descriptors label
  * the controls; they do not remap them. The option values change the runtime
- * mapping, while this list reflects the default. The modifier is described on
- * each keypad entry so the chord is discoverable. */
+ * mapping, while this list reflects the default. A frontend keeps one label per
+ * port and button, so each button has one entry that names both its plain use
+ * and its keypad chord. */
 static struct retro_input_descriptor input_descriptors[] = {
-    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "D-pad Up"},
-    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "D-pad Down"},
-    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "D-pad Left"},
-    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "D-pad Right"},
-    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "Left Fire"},
-    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Right Fire"},
-    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Keypad 0 (hold L3)"},
-    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "Keypad 1 (hold L3)"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "D-pad Up / Keypad 8 (hold L3)"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "D-pad Down / Keypad 9 (hold L3)"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "D-pad Left / Keypad * (hold L3)"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "D-pad Right / Keypad # (hold L3)"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "Left Fire / Keypad 1 (hold L3)"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Right Fire / Keypad 0 (hold L3)"},
     {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X, "Keypad 2 (hold L3)"},
     {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y, "Keypad 3 (hold L3)"},
-    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L, "Keypad 4 (hold L3)"},
-    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R, "Keypad 5 (hold L3)"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L, "Purple Fire / Keypad 4 (hold L3)"},
+    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R, "Blue Fire / Keypad 5 (hold L3)"},
     {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "Keypad 6 (hold L3)"},
     {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "Keypad 7 (hold L3)"},
-    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "Keypad 8 (hold L3)"},
-    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "Keypad 9 (hold L3)"},
-    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "Keypad * (hold L3)"},
-    {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Keypad # (hold L3)"},
-    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "D-pad Up"},
-    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "D-pad Down"},
-    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "D-pad Left"},
-    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "D-pad Right"},
-    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "Left Fire"},
-    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Right Fire"},
-    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Keypad 0 (hold L3)"},
-    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "Keypad 1 (hold L3)"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "D-pad Up / Keypad 8 (hold L3)"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "D-pad Down / Keypad 9 (hold L3)"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "D-pad Left / Keypad * (hold L3)"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "D-pad Right / Keypad # (hold L3)"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "Left Fire / Keypad 1 (hold L3)"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Right Fire / Keypad 0 (hold L3)"},
     {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X, "Keypad 2 (hold L3)"},
     {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y, "Keypad 3 (hold L3)"},
-    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L, "Keypad 4 (hold L3)"},
-    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R, "Keypad 5 (hold L3)"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L, "Purple Fire / Keypad 4 (hold L3)"},
+    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R, "Blue Fire / Keypad 5 (hold L3)"},
     {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "Keypad 6 (hold L3)"},
     {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "Keypad 7 (hold L3)"},
-    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "Keypad 8 (hold L3)"},
-    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "Keypad 9 (hold L3)"},
-    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "Keypad * (hold L3)"},
-    {1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Keypad # (hold L3)"},
     {0, 0, 0, 0, NULL}
 };
 
@@ -590,6 +607,14 @@ static void update_inputs(void) {
             fire |= CV_FIRE_LEFT;
         if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A))
             fire |= CV_FIRE_RIGHT;
+        /* Under the modifier L and R are keypad keys, with suppression On or
+         * Off, so they add no extra fire button then. */
+        if (!modifier_pressed(port)) {
+            if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L))
+                fire |= CV_FIRE_PURPLE;
+            if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R))
+                fire |= CV_FIRE_BLUE;
+        }
 
         /* Read the keyboard keypad first (Port 1 only); then the gamepad chord.
          * Only the gamepad chord suppresses directions and fire, so a keyboard
@@ -711,6 +736,7 @@ static void present_audio(void) {
     cv_audio_block_info info;
     cv_status status;
     uint32_t i;
+    size_t done, got;
 
     if (!audio_batch_cb)
         return;
@@ -730,7 +756,12 @@ static void present_audio(void) {
         stereo[i * 2u] = mono[i];
         stereo[i * 2u + 1u] = mono[i];
     }
-    audio_batch_cb(stereo, info.sample_count);
+    /* The frontend may accept part of a batch; 0 or more than asked ends it. */
+    for (done = 0; done < info.sample_count; done += got) {
+        got = audio_batch_cb(stereo + done * 2u, info.sample_count - done);
+        if (got == 0 || got > info.sample_count - done)
+            break;
+    }
 }
 
 void retro_set_environment(retro_environment_t cb) { environ_cb = cb; }
@@ -745,7 +776,7 @@ unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 void retro_get_system_info(struct retro_system_info *info) {
     memset(info, 0, sizeof(*info));
     info->library_name = "ColecoLoco";
-    info->library_version = "0.7.0-preview.1";
+    info->library_version = "0.8.0-preview.1";
     info->valid_extensions = "bin|rom|col|cv";
     info->need_fullpath = true;
     info->block_extract = false;
@@ -852,7 +883,8 @@ bool retro_load_game(const struct retro_game_info *game) {
         return false;
     }
 
-    /* Size alone chooses the loader; the core admits only its exact sizes. */
+    /* Size alone chooses the loader; the core admits 1 to 32768 bytes flat and
+       the exact MegaCart sizes. */
     megacart = cartridge_size >= CV_MEGACART_SIZE_64K_BYTES;
     status = (megacart ? cv_machine_load_megacart : cv_machine_load_flat_cartridge)(
         machine, (cv_byte_span){cartridge_data, cartridge_size});
@@ -861,9 +893,9 @@ bool retro_load_game(const struct retro_game_info *game) {
         cv_machine_destroy(machine);
         machine = NULL;
         log_msg(RETRO_LOG_ERROR,
-                "ColecoLoco: cartridge refused (%d). Flat 8192, 16384, 24576 or "
-                "32768 bytes, or MegaCart 65536, 131072, 262144, 524288 or "
-                "1048576 bytes only; other mappers and sizes are unsupported\n",
+                "ColecoLoco: cartridge refused (%d). Flat 1 to 32768 bytes, or "
+                "MegaCart 65536, 131072, 262144, 524288 or 1048576 bytes only; "
+                "other mappers and sizes are unsupported\n",
                 (int)status);
         return false;
     }

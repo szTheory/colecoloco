@@ -730,7 +730,7 @@ static int verify_reset_and_replacement(cv_machine *machine, const uint8_t *vide
     memcpy(frame1_snapshot, pixels, sizeof(frame1_snapshot));
 
     status = cv_machine_load_flat_cartridge(
-        machine, (cv_byte_span){video_fixture, CV_CARTRIDGE_SIZE_BYTES - 1u});
+        machine, (cv_byte_span){video_fixture, 0u});
     if (status != CV_STATUS_CONTENT_INVALID) {
         fprintf(stderr,
                 "video consumer assertion failed: short replacement should return CONTENT_INVALID, got %d\n",
@@ -1006,8 +1006,8 @@ int main(int argc, char **argv) {
             "installed package does not advertise copied indexed frames");
     REQUIRE((capabilities & (CV_CAP_VIDEO_TEXT | CV_CAP_VIDEO_MULTICOLOR)) ==
                     (CV_CAP_VIDEO_TEXT | CV_CAP_VIDEO_MULTICOLOR) &&
-                CV_BEHAVIOR_REVISION == 4,
-            "installed package does not advertise Text and Multicolor at behavior revision 4");
+                CV_BEHAVIOR_REVISION == 5,
+            "installed package does not advertise Text and Multicolor at behavior revision 5");
     REQUIRE(expect_not_ready(split_machine, pixels, &info, "before guest progress"),
             "video must not be available before the first completed field");
 
