@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.0-preview.1 — unreleased
+## 0.8.0-preview.1 — 2026-12-17
 
 - Core `0.8.0`. A host pinned to an exact version must change its request.
 - Adds a MinGW-w64 build of the core and libretro adapter for Windows. A release
