@@ -320,9 +320,11 @@ cv_status cv_machine_copy_audio_block(const cv_machine *machine, int16_t *sample
     if (sample_count != 0 && samples == NULL) return CV_STATUS_INVALID_ARGUMENT;
     if (sample_capacity < sample_count) return CV_STATUS_AUDIO_BUFFER_TOO_SMALL;
     if (sample_count != 0) {
+#if SIZE_MAX / 2u < UINT32_MAX /* only a narrow size_t can overflow */
         if ((uintmax_t)sample_count > (uintmax_t)(SIZE_MAX / sizeof(*samples))) {
             return CV_STATUS_INVALID_ARGUMENT;
         }
+#endif
         copied_bytes = (size_t)sample_count * sizeof(*samples);
         if (cv_audio_ranges_overlap(samples, copied_bytes, out_info, sizeof(*out_info))) {
             return CV_STATUS_INVALID_ARGUMENT;
