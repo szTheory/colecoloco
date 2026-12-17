@@ -23,7 +23,7 @@ This profile is written for version 0.8.0. Version 0.7.0 is published at tag
 `v0.7.0-preview.1` and does not have the two extra fire buttons. Pin the tag
 below; while that line is blank, 0.8.0 is not published.
 
-Source tag to pin: (blank until the owner approves publication)
+Source tag to pin: `v0.8.0-preview.1`
 
 To pin by commit instead, run `git rev-list -n 1` on that tag and use the hash
 it prints.

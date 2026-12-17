@@ -5,9 +5,6 @@ bounded machine. It is experimental. This repository contains the core, its
 native tests, the original fixture generator, and a libretro adapter for
 RetroArch and ES-DE. Released binaries are Linux x86_64.
 
-**Not released yet:** this page describes `0.8.0-preview.1`, which has no
-download. The newest release is `0.7.0-preview.1`.
-
 **Preview status:** the libretro adapter is `0.8.0-preview.1`. It is not a
 compatibility claim, not a public ABI promise, and not a retail-software
 qualification. The core software version is `0.8.0`.
