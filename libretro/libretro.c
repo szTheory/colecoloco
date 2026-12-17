@@ -745,7 +745,7 @@ unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 void retro_get_system_info(struct retro_system_info *info) {
     memset(info, 0, sizeof(*info));
     info->library_name = "ColecoLoco";
-    info->library_version = "0.6.0-preview.1";
+    info->library_version = "0.7.0-preview.1";
     info->valid_extensions = "bin|rom|col|cv";
     info->need_fullpath = true;
     info->block_extract = false;
@@ -798,10 +798,13 @@ bool retro_load_game(const struct retro_game_info *game) {
     uint8_t *cartridge = NULL;
     const uint8_t *cartridge_data = NULL;
     size_t cartridge_size = 0;
+    bool megacart;
     cv_machine_config config;
     cv_status status;
     enum retro_pixel_format format = RETRO_PIXEL_FORMAT_RGB565;
 
+    /* Every refusal below leaves no game loaded. */
+    retro_unload_game();
     if (!game || (!game->path && (!game->data || game->size == 0))) {
         log_msg(RETRO_LOG_ERROR,
                 "ColecoLoco: no usable cartridge supplied; provide a path or "
@@ -827,11 +830,11 @@ bool retro_load_game(const struct retro_game_info *game) {
         cartridge_data = (const uint8_t *)game->data;
         cartridge_size = game->size;
     } else if (!read_file_bounded(game->path, &cartridge, &cartridge_size,
-                                  CV_CARTRIDGE_SIZE_BYTES)) {
+                                  CV_MEGACART_SIZE_1024K_BYTES)) {
         free(bios);
         log_msg(RETRO_LOG_ERROR,
-                "ColecoLoco: cartridge image is missing or too large; a flat "
-                "8192, 16384, 24576 or 32768-byte image is required\n");
+                "ColecoLoco: cartridge image is missing, unreadable or over the "
+                "1048576-byte limit\n");
         return false;
     } else {
         cartridge_data = cartridge;
@@ -849,7 +852,9 @@ bool retro_load_game(const struct retro_game_info *game) {
         return false;
     }
 
-    status = cv_machine_load_flat_cartridge(
+    /* Size alone chooses the loader; the core admits only its exact sizes. */
+    megacart = cartridge_size >= CV_MEGACART_SIZE_64K_BYTES;
+    status = (megacart ? cv_machine_load_megacart : cv_machine_load_flat_cartridge)(
         machine, (cv_byte_span){cartridge_data, cartridge_size});
     free(cartridge);
     if (status != CV_STATUS_OK) {
@@ -857,7 +862,8 @@ bool retro_load_game(const struct retro_game_info *game) {
         machine = NULL;
         log_msg(RETRO_LOG_ERROR,
                 "ColecoLoco: cartridge refused (%d). Flat 8192, 16384, 24576 or "
-                "32768 bytes only; mappers and non-admitted sizes are unsupported\n",
+                "32768 bytes, or MegaCart 65536, 131072, 262144, 524288 or "
+                "1048576 bytes only; other mappers and sizes are unsupported\n",
                 (int)status);
         return false;
     }
@@ -881,9 +887,9 @@ bool retro_load_game(const struct retro_game_info *game) {
     logged_keypad_chord = 0;
     cheat_warning_logged = 0;
     log_msg(RETRO_LOG_INFO,
-            "ColecoLoco: loaded %zu-byte cartridge with the normal firmware route; "
+            "ColecoLoco: loaded %zu-byte %scartridge with the normal firmware route; "
             "one field = 59736 ticks, 59.9227 fields per second, 48 kHz mono PCM\n",
-            cartridge_size);
+            cartridge_size, megacart ? "MegaCart " : "");
     refresh_options();
     if (!logged_input_options) {
         log_msg(RETRO_LOG_INFO,

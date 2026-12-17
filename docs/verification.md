@@ -58,6 +58,37 @@ native inventory, including installed and relocated public consumers. The
 canonical check remains required for fixture provenance, package evidence and
 sanitizer runs.
 
+### PSG WAIT and VDP NMI order
+
+`replay.contract` uses a project-authored cartridge assembled in memory by
+the C11 replay test. It boots with the original diagnostic shim, enables VDP
+interrupts, writes to the PSG, and reads VDP status in its RAM handler. The
+source and generated guest bytes are Apache-2.0. The test requires no
+assembler, external ROM, or BIOS image.
+
+The emitter zero-fills a 32 KiB cartridge and writes 76 bytes starting at
+`$8000`. The SHA-256 of the resulting bytes is
+`244134dfd433367778704d6ba1ab0edf326022414829928aaaed004f8cc0a0f8`.
+Build the `test_replay` and `colecoloco_fixtures` targets and run
+`ctest --test-dir build -R '^replay\.contract$' --output-on-failure` from the
+source root to reproduce the check.
+
+The expected trace follows OUT at `$8044` through one PSG dispatch, CPU
+WAIT, NMI entry after the instruction, the pushed return address, the status
+read, and the resumed store at `$8046`. After RETN the store writes the
+handler's status byte `$80` to `$60FE`. Saving and restoring with the CPU's
+NMI already latched during WAIT reproduces the continuation. A test-only
+control defers the pending NMI until after the store writes `$FF`, causing
+the stacked return address check to reject `$8049`.
+
+The Zilog, Coleco and TI manuals
+establish the CPU and device ordering. Guest-tick alignment is specific to
+the base-NTSC model. It provides no measurement of the physical board's
+signal timing or the VDP assertion dot.
+[Zilog Z80 CPU User’s Manual](https://sm0vpo.com/_pdf/Z/Z80_cpu.pdf) ·
+[ColecoVision Technical Manual](https://www.colecovisionaddict.com/manuals/Colecovision_Technical_Manual.pdf#page=4) ·
+[TI VDP Data Manual](https://www.bitsavers.org/components/ti/TMS9900/TMS9918A_TMS9928A_TMS9929A_Video_Display_Processors_Data_Manual_Nov82.pdf)
+
 ## Claim ladder
 
 The evidence in this document supports exactly three tiers of claim.
@@ -65,10 +96,14 @@ The evidence in this document supports exactly three tiers of claim.
 **What the synthetic/model and canonical evidence proves.** The machine is a
 deterministic, bounded C11 core: the same inputs and advance schedule reproduce
 the same outputs. It admits flat cartridges of exactly 8,192, 16,384, 24,576 or
-32,768 bytes, renders Graphics I, Graphics II, Text, Multicolor and sprites, saves and restores
+32,768 bytes and MegaCart images of 64, 128, 256, 512 or 1024 KiB, renders Graphics I,
+Graphics II, Text, Multicolor and sprites, saves and restores
 state with deterministic rewind, exposes exactly the 1 KiB system-RAM map to a
 host, and works through both an installed and a relocated consumer package. The
-causal must-fail controls show the oracles can fail for their named reasons. Sound and timing items are model-derived or cited as stated, and the noise cross-check changed nothing.
+causal must-fail controls show the oracles can fail for their named reasons. Sound and timing items are model-derived or cited as stated, and the noise cross-check changed nothing. The installed and relocated
+consumers exercise a 64 KiB MegaCart image only, including one mid-run save
+restored into a fresh machine; the other MegaCart sizes and the rest of the
+MegaCart save-state behavior are covered by source-level tests only.
 
 **What it cannot prove.** The evidence cannot prove stock BIOS boot, retail
 cartridge behavior, physical controller behavior, hardware accuracy, analog
@@ -76,9 +111,18 @@ audio, or broad ColecoVision compatibility. Text and Multicolor are checked
 against literals derived from TI documentation, with original test inputs only.
 It is model-derived digital evidence, not a recording or measurement from a
 physical console.
+MegaCart behavior follows MAME and is not measured on hardware. The libretro
+adapter loads MegaCart images of 64, 128, 256, 512 or 1024 KiB, chosen by size
+alone. A 1 MiB file loads as MegaCart, although MAME treats a loose 1 MiB file
+as an X-in-1 multicart, which is not supported. A truncated dump whose length
+is one of the MegaCart sizes loads with the wrong fixed bank. No MegaCart game
+has been run and no MegaCart hardware measurement has been made. The public
+repository's `libretro/test_adapter_megacart.c`, which is not a CTest case,
+checks the five sizes, refusals, reset, replay after restore and cross-kind
+refusal through the adapter, with synthetic images above 64 KiB.
 
 **Over-claim boundary.** No result extends into a retail-compatibility claim, a
-netplay or runahead determinism claim, a mappers/SGM/ADAM/PAL claim, or a claim
+netplay or runahead determinism claim, a claim about other mappers, SGM, ADAM or PAL, or a claim
 that a full LibFuturo adapter exists. The LibFuturo onboarding document in the
 source tree (`docs/libfuturo-onboarding.md`) makes proposals and selects no
 adapter.
@@ -102,7 +146,7 @@ registration order: `installed.tracer`, `api.contract`, `boot.contract`,
 | `package.relocated` | Same consumer after moving the install prefix |
 | `package.data_installed` | Six diagnostic consumers use admitted data from the installed prefix |
 | `package.data_relocated` | The six consumers repeat after the prefix moves and package data is rediscovered |
-| `package.version_exact` | Unversioned and exact 0.6.0 discovery succeeds; an older and a newer versioned request are refused |
+| `package.version_exact` | Unversioned and exact 0.7.0 discovery succeeds; an older and a newer versioned request are refused |
 | `package.provenance` | Installed source records, notices, build identity and data match checked expectations |
 | `control.package_integrity` | Each of 12 named package corruptions, including a boot image digest and boot consumer source, is refused before guest execution |
 | `package.archive_roundtrip` | The exact qualified prefix archive passes bounded preflight and byte/hash checks, six extracted refusal controls, and actual boot/game/A/V proof |
@@ -171,9 +215,9 @@ registration order: `installed.tracer`, `api.contract`, `boot.contract`,
 | `cartridge.admission` | Exactly 8,192, 16,384, 24,576 and 32,768 bytes are admitted; every other size is refused |
 | `cartridge.extent` | Reads at or above `$8000 + size` return `$FF`, including the 24 KiB `$E000`/`$FFFF` boundaries |
 | `cartridge.refusal` | A refused replacement preserves RAM, ticks, VDP, PSG, controller and profile state |
-| `cartridge.capability` | Bits 5–8 and the trailing `cartridge_size_bytes` are reported without changing bits 0–4 |
-| `cartridge.installed` | Installed consumer proves four-size admission, extent and refusal through the public API |
-| `cartridge.relocated` | Relocated package independently proves the same four-size cartridge contract |
+| `cartridge.capability` | Bits 5–8 and the trailing `cartridge_size_bytes` are reported without changing bits 0–4; MegaCart admission, banking, reset and refused loads behave as documented |
+| `cartridge.installed` | Installed consumer proves four-size admission, extent and refusal, plus MegaCart bank switching, a mid-run save and restore, and reset, through the public API |
+| `cartridge.relocated` | Relocated package independently proves the same four-size cartridge contract and MegaCart bank-switching and restore proof |
 | `video.modes_installed` | Installed video consumer proves sprite 5S/C status and six Graphics II row literals |
 | `video.modes_relocated` | Relocated package independently proves the same sprite and Graphics II scenes |
 | `control.cartridge_wrong_extent` | Mutated above-extent expectation fails at the named cartridge extent comparison |
@@ -247,7 +291,8 @@ machine. The fixed-width envelope binds content by FNV-1a profile/route/
 cartridge/firmware identity and CRC-32 integrity, serializes the CPU, RAM, bus,
 VDP, PSG and input blocks with a canonical PSG sample block, and loads in two
 passes (validate, then commit), so every refusal leaves the guest state and
-saved bytes unchanged. `state.contract` exercises the complete hostile-import
+saved bytes unchanged. A flat or empty session uses schema 1; a MegaCart session
+uses schema 2, which adds the selected bank, so its state size is larger. `state.contract` exercises the complete hostile-import
 matrix
 (truncated, oversized, bad magic, schema/identity mismatch, per-field and range
 errors, boolean and input-mask errors, bad CRC, aliased buffers and short/exact
@@ -548,12 +593,13 @@ manifests are test-only, so they are not part of the installed payload.
 
 | Artifact | Size | SHA-256 |
 | --- | ---: | --- |
-| `fixtures/emit.py` | Source | `8b65c2f07918c3c47737d53d97746553b7694611f698660ef4bd1f7b4181e77a` |
+| `fixtures/emit.py` | Source | `1016705a1eedf2b7358e4ea548a3efcbd67fdce5f5b0471ee27d4aa89c07f84f` |
 | `shim.bin` | 8192 bytes | `b7ae87171c8c3170545301326e0ab2296ac1c9a3250fe1151038dd2c24f8753f` |
 | `cartridge.bin` | 32768 bytes | `eaae50dd35642fe2fec25bbdb09fb257608785a0241c672d505d485abb550cc8` |
 | `cartridge-8k.bin` | 8192 bytes | `6f49d6a11cf1441a5d8d4adb98dbde1e933999217590347b419ff4154aaacea1` |
 | `cartridge-16k.bin` | 16384 bytes | `bde2e5a776c30905a6b765fb5f1673789b9f05f8122388df56837b7ab3e4a567` |
 | `cartridge-24k.bin` | 24576 bytes | `10aa796447658ec8f6161d15ed16522e45c143d88a03078aedecdc3bc1395cc5` |
+| `cartridge-megacart-64k.bin` | 65536 bytes | `a4b8b8c29dd303ae25f533449d1a839c98092c5c1bcbbd1a71502bc41bfde7d7` |
 | `video.bin` | 32768 bytes | `ce54d978ad24a5bb0ab6bc14c967aa853a5d961437410c2a90f6016a4f792528` |
 | `video-sprites.bin` | 32768 bytes | `cc9fc598d15953248bc85c76fd731fae4c86f04b0d3e527a3219253999edae5a` |
 | `video-graphics-ii.bin` | 32768 bytes | `43256b8fad25532efc7c68ea2c44c4fbbf49734e9fec9f4a63f0f081110b2f4c` |
@@ -567,6 +613,7 @@ manifests are test-only, so they are not part of the installed payload.
 | `bios-like-no-nmi-firmware.bin` | 8192 bytes | `d97fc6d4a7347241af408d8700d630dc26f92744b9a0eafdbc9944058248371a` |
 | `bios-like-no-nmi-cart.bin` | 32768 bytes | `8fbccfc0e0759f51840adfa4dea638d1a13ccfbcac862eecf7172d2cf5b6cb28` |
 | `av.bin` | 32768 bytes | `9367408e3948eaaf04e8b15c83324e6e9bea85be19d077318bd4e41455360bbd` |
+| `signal-relay.bin` | 8192 bytes | `a284006a7f30e51e459802db706aaf808505a050e1a1066def0350b3e9cba010` |
 | `gem-grid.bin` | 32768 bytes | `c926aaac8c3b75651e9352c3817457115bc786a0b6cf15387289393a53f05a47` |
 | `gem-grid-counter-wrap.bin` | 32768 bytes | `152c1d22a0351673f68ff803b30c042ea41b9f30230541c8b5882c208fcf0c0f` |
 | `firmware.bin` | 8192 bytes | `efd161ed96b5fe1a789452a447d5ccb6b994da098dde414e82a397ddc538a9c3` |
@@ -714,9 +761,9 @@ the measured test guest's active-raster data OUT was serviced at tick 21899.
 F occurs at tick 43776 and then every 59736 ticks; full fields publish at
 59736, 119472 and later field boundaries. These are source-supported nominal
 counts and deterministic project phase/order policies, not measurements of
-board-level fetch arbitration or reset phase. F is set at the end of the last active line (tick 43776, line 192 dot 0) per the TI manual and Sean Young. MAME sets F one line later and the horizontal dot is not pinned by any source read; both are open unknowns, as are sprite Y `$E0`, FS on display-off or Text lines and a half-written control pair followed by a data-port access. A guest-observed oracle polls with a window of 43787 to 43835 ticks for the first observed F and an NMI counter 51 to 64 ticks after F, derived from Zilog instruction timings; it passes against the unchanged F position.
+board-level fetch arbitration or reset phase. F is set at the end of the last active line (tick 43776, line 192 dot 0) per the TI manual and Sean Young. MAME sets F one line later and the horizontal dot is not pinned by any source read; both are open unknowns, as are sprite Y `$E0` and FS on display-off or Text lines. A guest-observed oracle polls with a window of 43787 to 43835 ticks for the first observed F and an NMI counter 51 to 64 ticks after F, derived from Zilog instruction timings; it passes against the unchanged F position.
 
-Sound and timing items are model-derived or cited as stated: a VDP register write sets the VRAM address and FS tracks the last visited sprite entry, both model-derived (behavior revision 3). No replay or PCM golden was re-emitted for this revision. The four VDP oracle manifests were re-emitted once: vdp-oracle-v1.json and graphics-ii-oracle-v1.json because status facts were added, the other two only because the oracle's source digest changed, with no pixel or counter change.
+Sound and timing items are model-derived or cited as stated: a VDP register write sets the VRAM address and FS tracks the last visited sprite entry, both model-derived (behavior revision 3). No replay or PCM golden was re-emitted for this revision. For behavior revision 3 the four VDP oracle manifests were re-emitted: vdp-oracle-v1.json and graphics-ii-oracle-v1.json because status facts were added, the other two only because the oracle's source digest changed, with no pixel or counter change.
 
 Qualified video is Graphics I, Graphics II, Text or Multicolor with external
 video off when display is enabled. Graphics I, Graphics II and Multicolor
@@ -732,3 +779,133 @@ tests qualify only the declared integer digital PSG model. The isolated CPU
 NMI tests continue to use a private injection seam; installed video evidence
 separately observes a real VDP F/IE level, CPU `$0066` handler and status
 acknowledgement.
+
+## VDP control-port qualification
+
+Behavior revision 4 applies the first control byte to the low VRAM address
+immediately. The [TMS-family hardware report](https://mametesters.org/view.php?id=2729)
+grounds this model behavior. ColecoVision board timing and retail software
+impact remain outside this qualification.
+
+The installed video consumer builds an original zero-padded 32 KiB cartridge
+in C11 and starts its Z80 program at `$8000` through the base NTSC diagnostic
+shim. The fixture code and generated bytes are project-authored and available
+under Apache-2.0. The 32,768-byte buffer has SHA-256
+`cc7aada8bc53eee72318fda9471a696905ea468980c10d1b69aea3d5b0f844ba`.
+To reproduce it, compile this wrapper as C11 with the repository root on
+the include path and link it to the installed `ColecoLoco::core`. Hash the
+wrapper's standard output.
+
+```c
+#define main video_consumer_main
+#include "tests/consumer/video.c"
+#undef main
+
+int main(void) {
+    uint8_t *cartridge = NULL;
+    if (!make_vdp_control_guest(&cartridge)) return 1;
+    size_t written = fwrite(cartridge, 1, CV_CARTRIDGE_SIZE_BYTES, stdout);
+    free(cartridge);
+    return written == CV_CARTRIDGE_SIZE_BYTES ? 0 : 1;
+}
+```
+
+The guest seeds distinct bytes at `$2A10`, `$2A11` and
+`$2AC3`, sets up a buffered read of `$2A10`, then sends only `$C3` to the
+control port. Two data reads return the original prefetch `$A6` followed by
+`$D7` from `$2AC3`. The former behavior returns `$39` from `$2A11` on the
+second read. Literal destination data distinguishes the two behaviors.
+
+The installed consumer checks continuation from a save taken between the
+control write and data transfer. The native state contract constructs the
+previous schema 1 pending-command representation and verifies its load under
+revision 4. It also checks that refusal preserves the live machine. The
+canonical command, `python3 tools/check.py`, runs the video consumer from both
+the installed and relocated package.
+
+## Compare native preview sources
+
+From a ColecoLoco checkout with Python 3.10+, Git, tar, CMake and a C compiler,
+supply local Git repositories containing the two annotated preview tags. A
+single repository with both tags works for both arguments.
+
+```sh
+python3 tools/check_compatibility.py --old path/to/old-clone --new path/to/new-clone --controls
+```
+
+The command verifies the peeled preview commits and builds isolated CMake
+installs from those Git trees. It generates and checks one set of original
+firmware and Gem Grid bytes and publishes the source and workload identities in
+its JSON result. It collects all ten complete indexed fields and each complete
+PCM block in the Gem Grid start schedule. The report includes output
+availability and counts. Exit 0 means agreement, 1 means a difference (with
+the first differing metadata value, pixel coordinates or absolute PCM sample
+index), and 2 means the run was invalid or incomplete. `--controls` also checks
+that changed video, changed PCM and truncated output are detected. Temporary
+installs and capture data are removed after the run.
+
+The result applies to this guest schedule on the installed native source
+builds. Released binaries, frontend behavior and physical hardware require
+evidence at their own boundaries.
+
+### Resume a historical checkpoint
+
+```sh
+python3 tools/check_compatibility.py --old path/to/old-clone --state
+```
+
+The installed core built from the source pinned to exact 0.5.0 saves Gem Grid
+in play at field 8. Its
+uninterrupted fields 9–10 provide the expected indexed video and PCM. The
+current installed core starts at the title, loads the checkpoint, and must
+match that output and the literal end-of-scenario guest RAM expectations.
+The result identifies the producer, the current installed library and the
+generated checkpoint. The command also checks a missing checkpoint, a
+same-tick title checkpoint, and an identity mismatch with alternate original
+firmware. It verifies byte-for-byte preservation of the live state on the
+identity refusal. All checkpoint bytes stay in temporary storage. This
+qualifies the named forward case with the original fixtures.
+
+See [Signal Relay](signal-relay.md) for the full two-player match, Text frame
+and PSG checks in the source, installed and relocated diagnostic runs.
+
+## Headless libretro Gem Grid replay
+
+On macOS arm64, provide a local Git clone of the public ColecoLoco release
+source at `v0.6.0-preview.1`. The opt-in check builds the shared library and
+existing adapter tests in an isolated temporary source tree, compiles a small
+C frontend against the release's `libretro.h`, then opens the built library
+through its exported C ABI.
+
+```sh
+python3 tools/check_libretro_replay.py \
+  --source-repo path/to/public-checkout \
+  --evidence path/to/49-EVIDENCE.json
+```
+
+After reviewing another source revision, the same check accepts an explicit
+full commit ID with `--commit` and records that choice in its report.
+Run `python3 tools/check_libretro_replay.py --self-test-supervision` to verify
+that a timed-out frontend subprocess also terminates its child process group.
+
+The check admits the generated original replacement firmware and Gem Grid
+image against the fixture manifest. It runs an 18-field input schedule from a
+fresh process, repeats it in another process, and restores the four-field
+gameplay suffix from a field-14 save. It reads the ten game markers at system
+RAM offset `0x100`, verifies title and gem-cell RGB565 landmarks derived from
+the written board rules, and compares every video frame, stereo PCM sample,
+and callback boundary across the repeat and restored suffix.
+The expected PCM frame count comes from the absolute 59,736-tick field
+boundaries at 3,579,545 ticks per second and the 48 kHz output rate. An input
+perturbation leaves the player at `(2,1)` with no gem at the field-16 epoch
+checkpoint. A separately changed late right-channel PCM sample must be
+reported at its exact field, frame and channel. Truncated capture data is
+rejected before comparison.
+
+The report includes the source commit, shared-library digest, fixture identity,
+target, callback counts and build/replay durations. Checkpoint state and raw
+captures are removed with the temporary run. The result qualifies the named
+macOS arm64 source-built adapter boundary. It does not exercise RetroArch's
+presentation, the published Linux archive, stock firmware, retail games or
+physical hardware. The frontend callbacks, frame cadence, serialization and
+input flow follow the [Libretro core development contract](https://docs.libretro.com/development/cores/developing-cores/).

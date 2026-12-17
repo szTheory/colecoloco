@@ -414,6 +414,328 @@ static int test_capability(void) {
     return 1;
 }
 
+static const size_t megacart_sizes[] = {
+    CV_MEGACART_SIZE_64K_BYTES, CV_MEGACART_SIZE_128K_BYTES, CV_MEGACART_SIZE_256K_BYTES,
+    CV_MEGACART_SIZE_512K_BYTES, CV_MEGACART_SIZE_1024K_BYTES
+};
+
+/* Differs between offsets and, at one offset, between all 64 possible banks. */
+static uint8_t bank_byte(size_t bank, size_t offset) {
+    return (uint8_t)((offset * 37u + (offset >> 8) * 11u + bank * 5u + 0x11u) & 0xFFu);
+}
+
+/* A patterned image with `program` at the start of the fixed (last) bank. */
+static uint8_t *make_megacart_image(size_t size, const uint8_t *program, size_t length) {
+    uint8_t *image = (uint8_t *)malloc(size);
+    size_t index;
+    if (image == NULL) return NULL;
+    for (index = 0; index < size; ++index) {
+        image[index] = bank_byte(index / CV_MEGACART_BANK_SIZE_BYTES,
+                                 index % CV_MEGACART_BANK_SIZE_BYTES);
+    }
+    if (length != 0) memcpy(image + size - CV_MEGACART_BANK_SIZE_BYTES, program, length);
+    return image;
+}
+
+static size_t emit_prologue(uint8_t *program) {
+    program[0] = UINT8_C(0xF3); /* DI */
+    program[1] = UINT8_C(0x31); /* LD SP,$7FFF */
+    program[2] = UINT8_C(0xFF);
+    program[3] = UINT8_C(0x7F);
+    return 4;
+}
+
+static size_t emit_copy(uint8_t *program, size_t offset, uint16_t from, uint16_t to) {
+    offset = emit_ld_a_from(program, offset, from);
+    return emit_store_a(program, offset, to);
+}
+
+/* LD A,$A5; LD ($60FF),A; HALT. */
+static size_t emit_done(uint8_t *program, size_t offset) {
+    program[offset++] = UINT8_C(0x3E);
+    program[offset++] = UINT8_C(0xA5);
+    offset = emit_store_a(program, offset, UINT16_C(0x60FF));
+    program[offset++] = UINT8_C(0x76);
+    return offset;
+}
+
+static uint8_t peek(const cv_machine *machine, uint16_t address) {
+    uint8_t value = 0;
+    (void)cv_machine_peek_ram(machine, address, &value);
+    return value;
+}
+
+static int load_megacart_machine(const uint8_t *image, size_t size, cv_machine **out) {
+    const cv_machine_config config = synthetic_config();
+    *out = NULL;
+    return cv_machine_create(&config, out) == CV_STATUS_OK &&
+           cv_machine_load_megacart(*out, (cv_byte_span){image, size}) == CV_STATUS_OK;
+}
+
+static int test_megacart_admission(void) {
+    size_t index;
+
+    REQUIRE(CV_CAP_MEGACART == (UINT64_C(1) << 13), "the MegaCart capability must be bit 13");
+    for (index = 0; index < sizeof(megacart_sizes) / sizeof(megacart_sizes[0]); ++index) {
+        const size_t size = megacart_sizes[index];
+        cv_machine *machine = NULL;
+        cv_profile_info profile;
+        cv_capability_mask capabilities = 0;
+        uint8_t *image = make_megacart_image(size, NULL, 0);
+        REQUIRE(image != NULL, "could not allocate an admitted MegaCart image");
+        REQUIRE(load_megacart_machine(image, size, &machine),
+                "an admitted MegaCart size was refused");
+        REQUIRE(cv_machine_get_profile_info(machine, &profile) == CV_STATUS_OK &&
+                    profile.cartridge == CV_CARTRIDGE_MEGACART &&
+                    profile.cartridge_size_bytes == (uint32_t)size,
+                "the profile did not report the MegaCart kind and size");
+        REQUIRE(cv_machine_get_capabilities(machine, &capabilities) == CV_STATUS_OK &&
+                    (capabilities & CV_CAP_MEGACART) != 0,
+                "the MegaCart capability bit is not set");
+        free(image);
+        cv_machine_destroy(machine);
+    }
+    return 1;
+}
+
+static int test_megacart_banking_size(size_t size) {
+    static uint8_t program[1024];
+    const size_t banks = size / CV_MEGACART_BANK_SIZE_BYTES;
+    cv_machine *machine = NULL;
+    uint8_t *image;
+    size_t length;
+    size_t index;
+
+    length = emit_prologue(program);
+    length = emit_copy(program, length, UINT16_C(0x8000), UINT16_C(0x6200));
+    length = emit_copy(program, length, UINT16_C(0xF000), UINT16_C(0x6201));
+    for (index = 0; index < 64u; ++index) {
+        length = emit_copy(program, length, (uint16_t)(0xFFC0u + index),
+                           (uint16_t)(0x6100u + 2u * index));
+        length = emit_copy(program, length, UINT16_C(0xF000),
+                           (uint16_t)(0x6101u + 2u * index));
+    }
+    /* Park in bank 2 and pin the window edges and the last non-selector byte. */
+    length = emit_ld_a_from(program, length, UINT16_C(0xFFC2));
+    length = emit_copy(program, length, UINT16_C(0xBFFF), UINT16_C(0x6202));
+    length = emit_copy(program, length, UINT16_C(0xC000), UINT16_C(0x6203));
+    length = emit_copy(program, length, UINT16_C(0xFFBF), UINT16_C(0x6204));
+    length = emit_copy(program, length, UINT16_C(0xF000), UINT16_C(0x6205));
+    /* A write to a selector address (A is not the bank's byte there). */
+    length = emit_store_a(program, length, UINT16_C(0xFFC1));
+    length = emit_copy(program, length, UINT16_C(0xF000), UINT16_C(0x6206));
+    length = emit_done(program, length);
+
+    image = make_megacart_image(size, program, length);
+    REQUIRE(image != NULL, "could not allocate a banking image");
+    REQUIRE(load_megacart_machine(image, size, &machine), "a banking image did not load");
+    REQUIRE(run_ticks(machine, 20000), "a banking guest did not consume its budget");
+    REQUIRE(peek(machine, UINT16_C(0x60FF)) == UINT8_C(0xA5),
+            "a banking guest did not complete");
+    REQUIRE(peek(machine, UINT16_C(0x6200)) == program[0],
+            "$8000 did not show the last bank after load");
+    REQUIRE(peek(machine, UINT16_C(0x6201)) == bank_byte(0, 0x3000u),
+            "$F000 did not show bank 0 after load");
+    for (index = 0; index < 64u; ++index) {
+        const size_t bank = (0xFFC0u + index) & (banks - 1u);
+        REQUIRE(peek(machine, (uint16_t)(0x6100u + 2u * index)) ==
+                        bank_byte(bank, 0x3FC0u + index) &&
+                    peek(machine, (uint16_t)(0x6101u + 2u * index)) ==
+                        bank_byte(bank, 0x3000u),
+                "megacart selector read did not switch banks");
+    }
+    REQUIRE(peek(machine, UINT16_C(0x6202)) == bank_byte(banks - 1u, 0x3FFFu),
+            "$BFFF did not stay on the last bank");
+    REQUIRE(peek(machine, UINT16_C(0x6203)) == bank_byte(2, 0) &&
+                peek(machine, UINT16_C(0x6204)) == bank_byte(2, 0x3FBFu) &&
+                peek(machine, UINT16_C(0x6205)) == bank_byte(2, 0x3000u),
+            "megacart selector read did not switch banks");
+    REQUIRE(peek(machine, UINT16_C(0x6206)) == bank_byte(2, 0x3000u),
+            "a write to a selector address changed the bank");
+    REQUIRE(memcmp(machine->cartridge, image, size) == 0, "a guest write changed the image");
+    free(image);
+    cv_machine_destroy(machine);
+    return 1;
+}
+
+/* An opcode fetch of $FFC1 must select bank 1, whose JP (HL) returns to the
+   fixed bank; bank 0 holds HALT at the same place. */
+static int test_megacart_opcode_fetch(void) {
+    const size_t size = CV_MEGACART_SIZE_64K_BYTES;
+    uint8_t program[64];
+    cv_machine *machine = NULL;
+    uint8_t *image;
+    size_t length = emit_prologue(program);
+    const size_t target = length + 6u;
+
+    program[length++] = UINT8_C(0x21); /* LD HL,target */
+    program[length++] = (uint8_t)target;
+    program[length++] = UINT8_C(0x80);
+    program[length++] = UINT8_C(0xC3); /* JP $FFC1 */
+    program[length++] = UINT8_C(0xC1);
+    program[length++] = UINT8_C(0xFF);
+    length = emit_copy(program, length, UINT16_C(0xF000), UINT16_C(0x6100));
+    length = emit_done(program, length);
+    image = make_megacart_image(size, program, length);
+    REQUIRE(image != NULL, "could not allocate the opcode fetch image");
+    image[0x3FC1u] = UINT8_C(0x76);
+    image[CV_MEGACART_BANK_SIZE_BYTES + 0x3FC1u] = UINT8_C(0xE9);
+    REQUIRE(load_megacart_machine(image, size, &machine), "the opcode fetch image did not load");
+    REQUIRE(run_ticks(machine, 1000), "the opcode fetch guest did not consume its budget");
+    REQUIRE(peek(machine, UINT16_C(0x60FF)) == UINT8_C(0xA5) &&
+                peek(machine, UINT16_C(0x6100)) == bank_byte(1, 0x3000u),
+            "megacart selector read did not switch banks");
+    free(image);
+    cv_machine_destroy(machine);
+    return 1;
+}
+
+static int test_megacart_banking(void) {
+    size_t index;
+    for (index = 0; index < sizeof(megacart_sizes) / sizeof(megacart_sizes[0]); ++index) {
+        if (!test_megacart_banking_size(megacart_sizes[index])) return 0;
+    }
+    return test_megacart_opcode_fetch();
+}
+
+/* Records $F000, then selects bank 2 and halts. */
+static uint8_t *make_parking_image(size_t size) {
+    uint8_t program[32];
+    size_t length = emit_prologue(program);
+    length = emit_copy(program, length, UINT16_C(0xF000), UINT16_C(0x6100));
+    length = emit_ld_a_from(program, length, UINT16_C(0xFFC2));
+    length = emit_done(program, length);
+    return make_megacart_image(size, program, length);
+}
+
+static int runs_from_bank_zero(cv_machine *machine) {
+    cv_mutable_byte_span ram;
+    if (cv_machine_get_memory_span(machine, CV_MEMORY_SYSTEM_RAM, &ram) != CV_STATUS_OK) {
+        return 0;
+    }
+    ram.data[0x100] = 0;
+    ram.data[0x0FF] = 0;
+    return run_ticks(machine, 1000) && peek(machine, UINT16_C(0x60FF)) == UINT8_C(0xA5) &&
+           peek(machine, UINT16_C(0x6100)) == bank_byte(0, 0x3000u) &&
+           machine->cartridge_bank == 2;
+}
+
+static uint8_t *save_session(const cv_machine *machine, size_t *out_size) {
+    uint8_t *state;
+    size_t written = 0;
+    if (cv_machine_get_state_size(machine, out_size) != CV_STATUS_OK) return NULL;
+    state = (uint8_t *)malloc(*out_size);
+    if (state == NULL) return NULL;
+    if (cv_machine_save_state(machine, state, *out_size, &written) != CV_STATUS_OK ||
+        written != *out_size) {
+        free(state);
+        return NULL;
+    }
+    return state;
+}
+
+static int same_session(const cv_machine *left, const cv_machine *right) {
+    size_t left_size = 0;
+    size_t right_size = 0;
+    uint8_t *a = save_session(left, &left_size);
+    uint8_t *b = save_session(right, &right_size);
+    const int same = a != NULL && b != NULL && left_size == right_size &&
+                     memcmp(a, b, left_size) == 0;
+    free(a);
+    free(b);
+    return same;
+}
+
+/* Every refused load leaves `live` equal to its untouched twin. */
+static int refuses_without_change(cv_machine *live, cv_machine *twin) {
+    static const size_t invalid[] = {
+        0, 1, 8192, 16384, 32768, 49152, 65535, 65537, 98304, 196608, 786432, 1048575
+    };
+    static const size_t too_large[] = {1048577, 2097152, SIZE_MAX};
+    const uint8_t tiny[2] = {UINT8_C(0xA1), UINT8_C(0xB2)};
+    size_t index;
+
+    for (index = 0; index < sizeof(invalid) / sizeof(invalid[0]); ++index) {
+        REQUIRE(cv_machine_load_megacart(live, (cv_byte_span){tiny, invalid[index]}) ==
+                        CV_STATUS_CONTENT_INVALID && same_session(live, twin),
+                "a non-admitted MegaCart size was not refused unchanged");
+    }
+    for (index = 0; index < sizeof(too_large) / sizeof(too_large[0]); ++index) {
+        REQUIRE(cv_machine_load_megacart(live, (cv_byte_span){tiny, too_large[index]}) ==
+                        CV_STATUS_CONTENT_TOO_LARGE && same_session(live, twin),
+                "an oversized MegaCart image was not refused unchanged");
+    }
+    REQUIRE(cv_machine_load_megacart(live, (cv_byte_span){NULL, 65536}) ==
+                    CV_STATUS_INVALID_ARGUMENT &&
+                cv_machine_load_megacart(NULL, (cv_byte_span){tiny, 65536}) ==
+                    CV_STATUS_INVALID_ARGUMENT &&
+                cv_machine_load_megacart(live, (cv_byte_span){NULL, 0}) ==
+                    CV_STATUS_CONTENT_INVALID &&
+                cv_machine_load_flat_cartridge(live, (cv_byte_span){tiny, 65536}) ==
+                    CV_STATUS_CONTENT_TOO_LARGE &&
+                same_session(live, twin),
+            "a NULL, inconsistent or flat-loader refusal was wrong or changed the session");
+    REQUIRE(run_ticks(live, 500) && run_ticks(twin, 500) && same_session(live, twin),
+            "the sessions diverged after refused loads");
+    return 1;
+}
+
+static int test_megacart_reset_and_refusal(void) {
+    static const uint16_t markers[] = {UINT16_C(0xFFC1), UINT16_C(0xF000)};
+    const size_t size = CV_MEGACART_SIZE_64K_BYTES;
+    const cv_machine_config config = synthetic_config();
+    cv_machine *machine = NULL;
+    cv_machine *twin = NULL;
+    cv_profile_info profile;
+    uint8_t *image = make_parking_image(size);
+    uint8_t *flat = make_image(CV_CARTRIDGE_SIZE_BYTES, markers, 2);
+    size_t index;
+
+    REQUIRE(image != NULL && flat != NULL, "could not allocate the reset images");
+    REQUIRE(load_megacart_machine(image, size, &machine), "the reset image did not load");
+    REQUIRE(runs_from_bank_zero(machine), "a loaded session did not start in bank 0");
+    REQUIRE(cv_machine_reset(machine) == CV_STATUS_OK && runs_from_bank_zero(machine),
+            "reset did not return to bank 0");
+    REQUIRE(cv_machine_load_megacart(machine, (cv_byte_span){image, size}) == CV_STATUS_OK &&
+                runs_from_bank_zero(machine),
+            "a second load did not return to bank 0");
+
+    REQUIRE(load_megacart_machine(image, size, &twin) && runs_from_bank_zero(twin),
+            "could not park the MegaCart twin in bank 2");
+    REQUIRE(cv_machine_reset(machine) == CV_STATUS_OK &&
+                cv_machine_load_megacart(machine, (cv_byte_span){image, size}) ==
+                    CV_STATUS_OK &&
+                runs_from_bank_zero(machine),
+            "could not park the live MegaCart session in bank 2");
+    if (!refuses_without_change(machine, twin)) return 0;
+
+    REQUIRE(cv_machine_load_flat_cartridge(
+                machine, (cv_byte_span){flat, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK &&
+                run_ticks(machine, 1000),
+            "a flat load after a MegaCart session failed");
+    REQUIRE(cv_machine_get_profile_info(machine, &profile) == CV_STATUS_OK &&
+                profile.cartridge == CV_CARTRIDGE_FLAT_ROM,
+            "the flat load did not restore the flat kind");
+    for (index = 0; index < 2u; ++index) {
+        REQUIRE(peek(machine, (uint16_t)(0x6080u + index)) ==
+                    image_byte((size_t)markers[index] - 0x8000u, CV_CARTRIDGE_SIZE_BYTES),
+                "a flat session switched banks");
+    }
+    cv_machine_destroy(twin);
+    REQUIRE(cv_machine_create(&config, &twin) == CV_STATUS_OK &&
+                cv_machine_load_flat_cartridge(
+                    twin, (cv_byte_span){flat, CV_CARTRIDGE_SIZE_BYTES}) == CV_STATUS_OK &&
+                run_ticks(twin, 1000) && same_session(machine, twin),
+            "a flat session after MegaCart differs from a fresh flat session");
+    if (!refuses_without_change(machine, twin)) return 0;
+
+    free(image);
+    free(flat);
+    cv_machine_destroy(machine);
+    cv_machine_destroy(twin);
+    return 1;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return fail("expected generated cartridge path");
     if (!test_admission(argv[1])) return 1;
@@ -423,6 +745,9 @@ int main(int argc, char **argv) {
     if (!test_refusal()) return 1;
     puts("EVIDENCE cartridge.refusal:passed");
     if (!test_capability()) return 1;
+    if (!test_megacart_admission()) return 1;
+    if (!test_megacart_banking()) return 1;
+    if (!test_megacart_reset_and_refusal()) return 1;
     puts("EVIDENCE cartridge.capability:passed");
     return 0;
 }

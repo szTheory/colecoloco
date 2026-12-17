@@ -473,7 +473,7 @@ static int test_identities_and_independent_fresh_ram(const char *fixture) {
         CV_CAP_VIDEO_GRAPHICS_II | CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE |
         CV_CAP_SAVE_STATE;
     const cv_capability_mask appended_capabilities =
-        CV_CAP_RAM_WRITE | CV_CAP_VIDEO_TEXT | CV_CAP_VIDEO_MULTICOLOR;
+        CV_CAP_RAM_WRITE | CV_CAP_VIDEO_TEXT | CV_CAP_VIDEO_MULTICOLOR | CV_CAP_MEGACART;
     cv_capability_mask without_cartridge = 0;
     const uint32_t expected_devices = CV_DEVICE_Z80A | CV_DEVICE_BASE_RAM | CV_DEVICE_VDP |
                                       CV_DEVICE_PSG | CV_DEVICE_CONTROLLER_PORT_1 |
@@ -511,7 +511,7 @@ static int test_identities_and_independent_fresh_ram(const char *fixture) {
             "appended capabilities must not change the prior capability bits");
     REQUIRE(CV_CAP_VIDEO_TEXT == UINT64_C(2048) && CV_CAP_VIDEO_MULTICOLOR == UINT64_C(4096),
             "Text and Multicolor capabilities must be bits 11 and 12");
-    REQUIRE(CV_BEHAVIOR_REVISION == 3, "behavior revision must be 3");
+    REQUIRE(CV_BEHAVIOR_REVISION == 4, "behavior revision must be 4");
     without_cartridge = capabilities;
     REQUIRE(load_fixture(left, fixture) && run_to_marker(left),
             "left guest failed to run independently");

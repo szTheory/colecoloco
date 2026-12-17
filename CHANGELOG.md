@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.7.0-preview.1 — 2026-12-16
+
+- Core `0.7.0`.
+- The libretro adapter loads MegaCart images of 64, 128, 256, 512 or 1024 KiB,
+  chosen by size alone. A 1 MiB file loads as MegaCart, although MAME treats a
+  loose 1 MiB file as an X-in-1 multicart, which is not supported. A truncated
+  dump whose length is one of the MegaCart sizes loads with the wrong fixed
+  bank. No MegaCart game has been run and no MegaCart hardware measurement has
+  been made.
+- MegaCart behavior follows MAME and is not measured on hardware.
+- Save states: flat cartridges keep schema 1 unchanged; MegaCart sessions use
+  schema 2.
+- Behavior revision 4: the first control-port write changes the low VRAM
+  address byte immediately.
+- The owner probe runs the MegaCart sizes.
+- Adds [Signal Relay](docs/signal-relay.md), an original two-player cartridge
+  with a headless native consumer.
+- Adds an opt-in headless Gem Grid replay for libretro.
+
 ## 0.6.0-preview.1 — 2026-12-15
 
 Change two VDP behaviors, fix a misleading adapter log line and ship the owner probe.

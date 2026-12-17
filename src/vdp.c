@@ -495,6 +495,7 @@ void cv_vdp_write_port(cv_machine *machine, uint16_t port, uint8_t value) {
     if (!vdp->control_pending) {
         vdp->control_latch = value;
         vdp->control_pending = true;
+        vdp->address = (uint16_t)((vdp->address & UINT16_C(0x3F00)) | value);
         return;
     }
 

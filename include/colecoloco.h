@@ -10,9 +10,9 @@ extern "C" {
 
 /* Library version; the installed package accepts exactly this version. */
 #define CV_VERSION_MAJOR 0
-#define CV_VERSION_MINOR 6
+#define CV_VERSION_MINOR 7
 #define CV_VERSION_PATCH 0
-#define CV_VERSION_STRING "0.6.0"
+#define CV_VERSION_STRING "0.7.0"
 
 typedef struct cv_machine cv_machine;
 
@@ -65,7 +65,8 @@ typedef enum cv_boot_route {
 
 typedef enum cv_cartridge_kind {
     CV_CARTRIDGE_NONE = 0,
-    CV_CARTRIDGE_FLAT_ROM = 1
+    CV_CARTRIDGE_FLAT_ROM = 1,
+    CV_CARTRIDGE_MEGACART = 2
 } cv_cartridge_kind;
 
 typedef enum cv_guest_time_unit {
@@ -99,8 +100,8 @@ typedef struct cv_profile_info {
     uint64_t ticks_per_second_denominator;
     uint64_t max_advance_ticks;
     uint32_t hardware_devices;
-    /* Trailing additive field: the admitted flat-cartridge extent, or zero
-       when no cartridge is loaded. Existing offsets are unchanged. */
+    /* Trailing additive field: the admitted cartridge image size (flat or
+       MegaCart), or zero when no cartridge is loaded. Existing offsets are unchanged. */
     uint32_t cartridge_size_bytes;
 } cv_profile_info;
 
@@ -136,7 +137,8 @@ enum cv_capability_bit {
     CV_CAP_RAM_WRITE = UINT64_C(1) << 10,
     /* 40x24 Text and 64x48 Multicolor indexed frames. */
     CV_CAP_VIDEO_TEXT = UINT64_C(1) << 11,
-    CV_CAP_VIDEO_MULTICOLOR = UINT64_C(1) << 12
+    CV_CAP_VIDEO_MULTICOLOR = UINT64_C(1) << 12,
+    CV_CAP_MEGACART = UINT64_C(1) << 13
 };
 
 enum cv_controller_direction_bit {
@@ -198,6 +200,16 @@ enum {
     CV_AUDIO_MAX_SAMPLES_PER_ADVANCE = 13410
 };
 
+/* MegaCart admission uses exactly these five image sizes, in 16 KiB banks. */
+enum {
+    CV_MEGACART_BANK_SIZE_BYTES = 16384,
+    CV_MEGACART_SIZE_64K_BYTES = 65536,
+    CV_MEGACART_SIZE_128K_BYTES = 131072,
+    CV_MEGACART_SIZE_256K_BYTES = 262144,
+    CV_MEGACART_SIZE_512K_BYTES = 524288,
+    CV_MEGACART_SIZE_1024K_BYTES = 1048576
+};
+
 /* Base NTSC values. The CPU clock is a model value, not a measurement. The
    sample maximum is per advance of one field, which yields 801 or 802 samples;
    CV_AUDIO_MAX_SAMPLES_PER_ADVANCE remains the bound for any accepted advance. */
@@ -207,10 +219,12 @@ enum {
     CV_NTSC_MAX_FIELD_AUDIO_SAMPLES = 802
 };
 
-/* Schema written by cv_machine_save_state. */
+/* Schema written by cv_machine_save_state for a flat or empty session. */
 #define CV_STATE_SCHEMA_VERSION 1
+/* Schema written for a MegaCart session: schema 1 plus the selected bank. */
+#define CV_STATE_SCHEMA_VERSION_MEGACART 2
 /* Rises when guest-visible output for the same content and inputs changes. */
-#define CV_BEHAVIOR_REVISION 3
+#define CV_BEHAVIOR_REVISION 4
 
 /* The nominal palette has one R, G, B triple per color index. */
 enum {
@@ -273,6 +287,16 @@ cv_status cv_machine_set_controller_inputs(cv_machine *machine,
    input bytes into a fresh session, stores that extent, and returns $FF for
    every guest read at or above $8000 + extent. */
 cv_status cv_machine_load_flat_cartridge(cv_machine *machine, cv_byte_span image);
+/* Loads a MegaCart image of exactly 65536, 131072, 262144, 524288 or 1048576
+   bytes and starts a fresh session, like the flat loader. A refusal leaves the
+   current session unchanged: a size above 1048576 is
+   CV_STATUS_CONTENT_TOO_LARGE, any other size is CV_STATUS_CONTENT_INVALID.
+   The last 16 KiB bank is fixed at $8000-$BFFF. $C000-$FFFF shows the selected
+   bank, which is bank 0 after load and reset. A guest read or opcode fetch of
+   $FFC0-$FFFF selects bank (address AND (bank count - 1)) and returns that
+   bank's byte; writes do nothing. This mapping is derived from MAME and has not
+   been measured on hardware. */
+cv_status cv_machine_load_megacart(cv_machine *machine, cv_byte_span image);
 /* Query outputs are written only on success. */
 cv_status cv_machine_get_profile_info(const cv_machine *machine, cv_profile_info *out);
 cv_status cv_machine_get_capabilities(const cv_machine *machine, cv_capability_mask *out);
@@ -311,7 +335,8 @@ cv_status cv_machine_copy_audio_block(const cv_machine *machine, int16_t *sample
    CV_PALETTE_ENTRY_COUNT. A refusal writes nothing; a NULL buffer is checked
    first, then the profile, then the capacity. */
 cv_status cv_get_palette_rgb888(cv_profile_id profile, uint8_t *rgb, size_t capacity);
-/* Exact machine-envelope size; a pure function of the state schema. */
+/* Exact machine-envelope size. It depends on the loaded cartridge kind, is
+   fixed for a session, and must be queried after a cartridge load. */
 cv_status cv_machine_get_state_size(const cv_machine *machine, size_t *out_size);
 /* Writes exactly the reported size into caller-owned storage on success. Saving is
    a pure read: the machine is never mutated. */

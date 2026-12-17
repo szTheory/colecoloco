@@ -194,8 +194,9 @@ static uint16_t sentinel_u16(size_t field, size_t element) {
        sentinel-filled state remains a valid round-trip fixture. */
     switch (field) {
     case CV_STATE_TEST_INDEX_address:
-        return (uint16_t)((UINT16_C(0x1234) + field * UINT16_C(0x0101) +
-                           element * UINT16_C(0x0011)) & UINT16_C(0x3FFF));
+        return (uint16_t)((((UINT16_C(0x1234) + field * UINT16_C(0x0101) +
+                             element * UINT16_C(0x0011)) & UINT16_C(0x3F00)) |
+                           sentinel_u8(CV_STATE_TEST_INDEX_control_latch, 0)));
     case CV_STATE_TEST_INDEX_raster_dot:
         return (uint16_t)((UINT16_C(0x00A5) + field * UINT16_C(0x0007) + element) %
                           CV_VDP_DOTS_PER_LINE);
@@ -394,6 +395,10 @@ static void seed_precision(cv_vdp_state *state, uint8_t u8_value, uint16_t u16_v
     state->completed_frame_number = u64_value;
     state->completed_at_tick = u64_value;
     state->control_pending = bool_value;
+    if (state->control_pending) {
+        state->address = (uint16_t)((state->address & UINT16_C(0x3F00)) |
+                                    state->control_latch);
+    }
     state->field_supported = bool_value;
     state->has_completed_field = bool_value;
     state->completed_supported = bool_value;
@@ -426,7 +431,7 @@ static int test_round_trip_into_fresh_machine(void) {
     source->vdp.read_buffer = UINT8_C(0xC3);
     source->vdp.status = UINT8_C(0xE0);
     source->vdp.control_pending = true;
-    source->vdp.address = UINT16_C(0x1234);
+    source->vdp.address = UINT16_C(0x125A);
     source->vdp.raster_line = UINT16_C(0x0055);
     source->vdp.raster_dot = UINT16_C(0x00A5);
     source->vdp.pixel_subphase = UINT8_C(1);
@@ -859,6 +864,7 @@ static int test_adjacency(void) {
     REQUIRE(make_machine(&base) && make_machine(&mutated) && make_machine(&imported),
             "could not create adjacency machines");
     state_fill_sentinels(&base->vdp);
+    base->vdp.control_pending = false;
     base->guest_ticks = UINT64_C(0x2222222222222222);
     REQUIRE(export_machine(base, &base_export, &base_length),
             "could not export the adjacency base");
@@ -2553,6 +2559,155 @@ cleanup:
     return result;
 }
 
+static int state_guest_emit(uint8_t *cartridge, size_t *position, uint8_t value) {
+    if (*position >= CV_CARTRIDGE_SIZE_BYTES) return 0;
+    cartridge[(*position)++] = value;
+    return 1;
+}
+
+static int make_pending_vdp_read_guest(uint8_t **out_cartridge) {
+    uint8_t *cartridge = (uint8_t *)calloc(CV_CARTRIDGE_SIZE_BYTES, 1);
+    size_t position = 0;
+
+    *out_cartridge = NULL;
+    if (cartridge == NULL) return 0;
+    /* The saved CPU resumes at $8000 and consumes two data-port reads. */
+    if (!state_guest_emit(cartridge, &position, UINT8_C(0xDB)) ||
+        !state_guest_emit(cartridge, &position, UINT8_C(0xA0)) ||
+        !state_guest_emit(cartridge, &position, UINT8_C(0x32)) ||
+        !state_guest_emit(cartridge, &position, UINT8_C(0x01)) ||
+        !state_guest_emit(cartridge, &position, UINT8_C(0x61)) ||
+        !state_guest_emit(cartridge, &position, UINT8_C(0xDB)) ||
+        !state_guest_emit(cartridge, &position, UINT8_C(0xA0)) ||
+        !state_guest_emit(cartridge, &position, UINT8_C(0x32)) ||
+        !state_guest_emit(cartridge, &position, UINT8_C(0x02)) ||
+        !state_guest_emit(cartridge, &position, UINT8_C(0x61)) ||
+        !state_guest_emit(cartridge, &position, UINT8_C(0x3E)) ||
+        !state_guest_emit(cartridge, &position, UINT8_C(0xD5)) ||
+        !state_guest_emit(cartridge, &position, UINT8_C(0x32)) ||
+        !state_guest_emit(cartridge, &position, UINT8_C(0x1F)) ||
+        !state_guest_emit(cartridge, &position, UINT8_C(0x61)) ||
+        !state_guest_emit(cartridge, &position, UINT8_C(0x76))) {
+        free(cartridge);
+        return 0;
+    }
+    *out_cartridge = cartridge;
+    return 1;
+}
+
+static int prepare_pending_vdp_read_guest(const uint8_t *cartridge, cv_machine **out) {
+    if (!create_fixture_machine(cartridge, out)) return 0;
+    (*out)->vdp.vram[UINT16_C(0x2AC3)] = UINT8_C(0xD7);
+    (*out)->vdp.vram[UINT16_C(0x2A11)] = UINT8_C(0x39);
+    (*out)->vdp.address = UINT16_C(0x2AC3);
+    (*out)->vdp.control_latch = UINT8_C(0xC3);
+    (*out)->vdp.control_pending = true;
+    (*out)->vdp.read_buffer = UINT8_C(0xA6);
+    return 1;
+}
+
+static int run_pending_vdp_read_guest(cv_machine *machine, uint8_t results[3]) {
+    cv_advance_result advanced;
+    if (cv_machine_advance(machine, UINT64_C(10000), &advanced) != CV_STATUS_OK ||
+        advanced.ticks_advanced != UINT64_C(10000) ||
+        advanced.stop_reason != CV_ADVANCE_BUDGET_EXHAUSTED ||
+        cv_machine_peek_ram(machine, UINT16_C(0x6101), &results[0]) != CV_STATUS_OK ||
+        cv_machine_peek_ram(machine, UINT16_C(0x6102), &results[1]) != CV_STATUS_OK ||
+        cv_machine_peek_ram(machine, UINT16_C(0x611F), &results[2]) != CV_STATUS_OK) {
+        return 0;
+    }
+    return 1;
+}
+
+static int check_pending_vdp_state_reconciliation(void) {
+    int result = 1;
+    uint8_t *cartridge = NULL;
+    uint8_t *valid = NULL;
+    uint8_t *prior_shape = NULL;
+    uint8_t *hostile = NULL;
+    size_t valid_length = 0;
+    size_t address_offset;
+    cv_machine *snapshot = NULL;
+    cv_machine *accepted = NULL;
+    cv_machine *accepted_control = NULL;
+    cv_machine *live = NULL;
+    cv_machine *refusal_control = NULL;
+    uint8_t accepted_results[3];
+    uint8_t accepted_control_results[3];
+    uint8_t live_results[3];
+    uint8_t refusal_control_results[3];
+
+    REQUIRE(make_pending_vdp_read_guest(&cartridge),
+            "could not assemble the bounded pending-address guest");
+    REQUIRE(prepare_pending_vdp_read_guest(cartridge, &snapshot) &&
+                prepare_pending_vdp_read_guest(cartridge, &accepted) &&
+                prepare_pending_vdp_read_guest(cartridge, &accepted_control) &&
+                prepare_pending_vdp_read_guest(cartridge, &live) &&
+                prepare_pending_vdp_read_guest(cartridge, &refusal_control),
+            "could not create matching pending-address guest machines");
+    REQUIRE(export_machine_state(snapshot, &valid, &valid_length) && valid_length > 0,
+            "could not save the corrected schema 1 pending-address state");
+    address_offset = machine_field_value_offset(valid, CV_MACHINE_TEST_BLOCK_VDP,
+                                                CV_MACHINE_TEST_VDP_ADDRESS_FIELD);
+    prior_shape = (uint8_t *)malloc(valid_length);
+    hostile = (uint8_t *)malloc(valid_length);
+    REQUIRE(prior_shape != NULL && hostile != NULL,
+            "could not allocate the pending-address state variants");
+
+    memcpy(prior_shape, valid, valid_length);
+    write_u16(prior_shape + address_offset, UINT16_C(0x2A11));
+    recompute_envelope_crc(prior_shape, valid_length);
+    REQUIRE(cv_machine_load_state(accepted, prior_shape, valid_length) == CV_STATUS_OK,
+            "the checksum-valid previous pending-address shape was refused");
+    REQUIRE(prior_shape[address_offset] == UINT8_C(0x11) &&
+                prior_shape[address_offset + 1] == UINT8_C(0x2A),
+            "the previous representation did not retain address $2A11");
+
+    memcpy(hostile, valid, valid_length);
+    write_u16(hostile + address_offset, UINT16_C(0x6AC3));
+    recompute_envelope_crc(hostile, valid_length);
+    REQUIRE(expect_machine_load_refusal(live, hostile, valid_length, CV_STATUS_STATE_INVALID,
+                                        "out-of-range pending VDP address"),
+            "out-of-range pending VDP address was not transactionally refused");
+
+    REQUIRE(run_pending_vdp_read_guest(accepted, accepted_results) &&
+                run_pending_vdp_read_guest(accepted_control, accepted_control_results),
+            "accepted pending-address guest did not complete within 10000 T-states");
+    REQUIRE(run_pending_vdp_read_guest(live, live_results) &&
+                run_pending_vdp_read_guest(refusal_control, refusal_control_results),
+            "refused-load continuation guest did not complete within 10000 T-states");
+    REQUIRE(accepted_results[0] == UINT8_C(0xA6) &&
+                accepted_results[2] == UINT8_C(0xD5),
+            "previous schema 1 guest did not return the old buffer and completion marker");
+    if (accepted_results[1] != UINT8_C(0xD7)) {
+        fprintf(stderr,
+                "state contract failure: previous schema 1 address expected $D7 got $%02X after guest completion\n",
+                (unsigned int)accepted_results[1]);
+        result = 0;
+        goto cleanup;
+    }
+    REQUIRE(memcmp(accepted_results, accepted_control_results,
+                   sizeof(accepted_results)) == 0,
+            "previous schema 1 pending shape did not resume the $A6/$D7 guest observations");
+    REQUIRE(memcmp(live_results, refusal_control_results, sizeof(live_results)) == 0 &&
+                live_results[0] == UINT8_C(0xA6) &&
+                live_results[1] == UINT8_C(0xD7) &&
+                live_results[2] == UINT8_C(0xD5),
+            "a refused malformed state changed the pending guest continuation");
+
+cleanup:
+    free(cartridge);
+    free(valid);
+    free(prior_shape);
+    free(hostile);
+    cv_machine_destroy(snapshot);
+    cv_machine_destroy(accepted);
+    cv_machine_destroy(accepted_control);
+    cv_machine_destroy(live);
+    cv_machine_destroy(refusal_control);
+    return result;
+}
+
 enum {
     CV_STATE_TRACER_SAVE_TICK = 60000,
     CV_STATE_TRACER_NEXT_TICK = 59472
@@ -2646,12 +2801,491 @@ cleanup:
     return result;
 }
 
+enum { CV_FLAT_SAVE_PREFIX_BYTES = 68 };
+
+typedef struct flat_save_record {
+    size_t cartridge_size;
+    size_t state_size;
+    uint64_t digest;
+    uint8_t prefix[CV_FLAT_SAVE_PREFIX_BYTES];
+} flat_save_record;
+
+/* Whole flat-cartridge saves recorded from the core before MegaCart support.
+   A mismatch is a core defect: do not re-record these. */
+/* FLAT-SAVE-RECORDS-BEGIN */
+static const flat_save_record flat_save_records[] = {
+    {8192u, 143782u, UINT64_C(0x5be6998b0e27778d),
+     {
+      0x43, 0x56, 0x4D, 0x53, 0x54, 0x41, 0x30, 0x31, 0x01, 0x00, 0x00, 0x00,
+      0x06, 0x00, 0x00, 0x00, 0x82, 0x31, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x60, 0xEA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xB6, 0xDC, 0x7C, 0x64,
+      0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+      0x00, 0x20, 0x00, 0x00, 0xBD, 0x86, 0xD9, 0x81, 0xEF, 0xB1, 0x00, 0x1C,
+      0xE9, 0xAD, 0xAF, 0x9C, 0x24, 0x53, 0x64, 0xD9}},
+    {16384u, 143782u, UINT64_C(0x1baeedbc568e3b19),
+     {
+      0x43, 0x56, 0x4D, 0x53, 0x54, 0x41, 0x30, 0x31, 0x01, 0x00, 0x00, 0x00,
+      0x06, 0x00, 0x00, 0x00, 0x82, 0x31, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x60, 0xEA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xEC, 0xF9, 0x58, 0x66,
+      0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+      0x00, 0x40, 0x00, 0x00, 0xBD, 0x86, 0xD9, 0x81, 0xEF, 0xB1, 0x00, 0x1C,
+      0xE9, 0x6C, 0x70, 0x50, 0xD5, 0x26, 0xFF, 0xDB}},
+    {24576u, 143782u, UINT64_C(0xbe0bba98b2159586),
+     {
+      0x43, 0x56, 0x4D, 0x53, 0x54, 0x41, 0x30, 0x31, 0x01, 0x00, 0x00, 0x00,
+      0x06, 0x00, 0x00, 0x00, 0x82, 0x31, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x60, 0xEA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5A, 0xA4, 0x9C, 0x60,
+      0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+      0x00, 0x60, 0x00, 0x00, 0xBD, 0x86, 0xD9, 0x81, 0xEF, 0xB1, 0x00, 0x1C,
+      0x89, 0x6A, 0x83, 0xC5, 0xAA, 0x23, 0x2C, 0xFC}},
+    {32768u, 143782u, UINT64_C(0x467b206534daff06),
+     {
+      0x43, 0x56, 0x4D, 0x53, 0x54, 0x41, 0x30, 0x31, 0x01, 0x00, 0x00, 0x00,
+      0x06, 0x00, 0x00, 0x00, 0x82, 0x31, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x60, 0xEA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x88, 0x49, 0xFB, 0x2C,
+      0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+      0x00, 0x80, 0x00, 0x00, 0xBD, 0x86, 0xD9, 0x81, 0xEF, 0xB1, 0x00, 0x1C,
+      0x4F, 0x1F, 0x86, 0x3E, 0x9D, 0x25, 0x45, 0x03}}
+};
+/* FLAT-SAVE-RECORDS-END */
+
+static uint64_t flat_save_fnv1a64(const uint8_t *data, size_t size) {
+    uint64_t hash = UINT64_C(14695981039346656037);
+    size_t index;
+    for (index = 0; index < size; ++index) {
+        hash ^= (uint64_t)data[index];
+        hash *= UINT64_C(1099511628211);
+    }
+    return hash;
+}
+
+/* DI, LD SP,$7FFF, LD A,$5A, LD ($6100),A, HALT over a size-dependent fill. */
+static uint8_t *make_flat_save_image(size_t size) {
+    static const uint8_t program[] = {0xF3, 0x31, 0xFF, 0x7F, 0x3E, 0x5A,
+                                      0x32, 0x00, 0x61, 0x76};
+    uint8_t *image = (uint8_t *)malloc(size);
+    size_t index;
+    if (image == NULL) return NULL;
+    for (index = 0; index < size; ++index) {
+        image[index] = (uint8_t)((index * 29u + (size >> 10)) & 0xFFu);
+    }
+    memcpy(image, program, sizeof(program));
+    return image;
+}
+
+static int create_flat_save_machine(const uint8_t *image, size_t size, cv_machine **out) {
+    cv_controller_inputs neutral;
+    memset(&neutral, 0, sizeof(neutral));
+    return make_machine(out) &&
+           cv_machine_load_flat_cartridge(*out, (cv_byte_span){image, size}) == CV_STATUS_OK &&
+           cv_machine_set_controller_inputs(*out, &neutral) == CV_STATUS_OK;
+}
+
+static void print_flat_save_record(size_t cartridge_size, const uint8_t *state,
+                                   size_t state_size) {
+    size_t index;
+    fprintf(stderr, "observed {%zuu, %zuu, UINT64_C(0x%016llx), {", cartridge_size,
+            state_size, (unsigned long long)flat_save_fnv1a64(state, state_size));
+    for (index = 0; index < CV_FLAT_SAVE_PREFIX_BYTES; ++index) {
+        fprintf(stderr, "%s0x%02X", index == 0 ? "" : ", ", (unsigned int)state[index]);
+    }
+    fprintf(stderr, "}}\n");
+}
+
+/* The saves must equal the recorded pre-MegaCart bytes, and those bytes (proven
+   equal to old saves) must load and continue like the machine that wrote them. */
+static int check_flat_save_bytes_unchanged(const char *fixture_path) {
+    int result = 1;
+    int mismatched = 0;
+    uint8_t *fixture = NULL;
+    uint8_t *built = NULL;
+    uint8_t *state = NULL;
+    size_t state_size = 0;
+    cv_machine *source = NULL;
+    cv_machine *restored = NULL;
+    static uint8_t pixels_a[CV_VIDEO_PIXEL_BYTES];
+    static uint8_t pixels_b[CV_VIDEO_PIXEL_BYTES];
+    static int16_t pcm_a[CV_AUDIO_MAX_SAMPLES_PER_ADVANCE];
+    static int16_t pcm_b[CV_AUDIO_MAX_SAMPLES_PER_ADVANCE];
+    cv_video_frame_info info_a;
+    cv_video_frame_info info_b;
+    cv_audio_block_info audio_a;
+    cv_audio_block_info audio_b;
+    cv_advance_result advanced;
+    size_t index;
+
+    REQUIRE(read_fixture(fixture_path, &fixture), "could not read the flat save fixture");
+    for (index = 0; index < sizeof(flat_save_records) / sizeof(flat_save_records[0]);
+         ++index) {
+        const flat_save_record *record = &flat_save_records[index];
+        const uint8_t *image = fixture;
+
+        if (record->cartridge_size != CV_CARTRIDGE_SIZE_BYTES) {
+            built = make_flat_save_image(record->cartridge_size);
+            REQUIRE(built != NULL, "could not allocate a flat save image");
+            image = built;
+        }
+        REQUIRE(create_flat_save_machine(image, record->cartridge_size, &source) &&
+                    create_flat_save_machine(image, record->cartridge_size, &restored),
+                "could not create the flat save machines");
+        REQUIRE(cv_machine_advance(source, CV_STATE_TRACER_SAVE_TICK, &advanced) ==
+                    CV_STATUS_OK,
+                "could not advance a flat save machine");
+        REQUIRE(export_machine_state(source, &state, &state_size) &&
+                    state_size >= CV_FLAT_SAVE_PREFIX_BYTES,
+                "could not save a flat session");
+        if (state_size != record->state_size ||
+            flat_save_fnv1a64(state, state_size) != record->digest ||
+            memcmp(state, record->prefix, CV_FLAT_SAVE_PREFIX_BYTES) != 0) {
+            print_flat_save_record(record->cartridge_size, state, state_size);
+            mismatched = 1;
+        } else {
+            REQUIRE(cv_machine_load_state(restored, state, state_size) == CV_STATUS_OK,
+                    "recorded flat save bytes did not load");
+            REQUIRE(cv_machine_advance(source, CV_STATE_TRACER_NEXT_TICK, &advanced) ==
+                            CV_STATUS_OK &&
+                        cv_machine_advance(restored, CV_STATE_TRACER_NEXT_TICK, &advanced) ==
+                            CV_STATUS_OK,
+                    "could not continue the flat save machines");
+            REQUIRE(memcmp(source->ram, restored->ram, sizeof(source->ram)) == 0,
+                    "restored flat RAM differed");
+            REQUIRE(cv_machine_copy_video_frame(source, pixels_a, sizeof(pixels_a),
+                                                &info_a) == CV_STATUS_OK &&
+                        cv_machine_copy_video_frame(restored, pixels_b, sizeof(pixels_b),
+                                                    &info_b) == CV_STATUS_OK &&
+                        memcmp(pixels_a, pixels_b, sizeof(pixels_a)) == 0,
+                    "restored flat frame differed");
+            REQUIRE(cv_machine_copy_audio_block(source, pcm_a,
+                                                CV_AUDIO_MAX_SAMPLES_PER_ADVANCE,
+                                                &audio_a) == CV_STATUS_OK &&
+                        cv_machine_copy_audio_block(restored, pcm_b,
+                                                    CV_AUDIO_MAX_SAMPLES_PER_ADVANCE,
+                                                    &audio_b) == CV_STATUS_OK &&
+                        audio_a.sample_count == audio_b.sample_count &&
+                        memcmp(pcm_a, pcm_b,
+                               (size_t)audio_a.sample_count * sizeof(int16_t)) == 0,
+                    "restored flat PCM differed");
+        }
+        free(built);
+        free(state);
+        built = NULL;
+        state = NULL;
+        cv_machine_destroy(source);
+        cv_machine_destroy(restored);
+        source = NULL;
+        restored = NULL;
+    }
+    REQUIRE(!mismatched, "flat cartridge save bytes differ from the recorded core");
+
+cleanup:
+    free(fixture);
+    free(built);
+    free(state);
+    cv_machine_destroy(source);
+    cv_machine_destroy(restored);
+    return result;
+}
+
+/* A MegaCart guest in the last bank: select bank 2, store 1 at $6100, delay,
+   then read $F000 from the selected window into $6101. Offset $3000 of every
+   bank holds a byte unique to that bank. */
+static uint8_t megacart_state_byte(size_t bank) {
+    return (uint8_t)(0x40u + bank);
+}
+
+static uint8_t *make_megacart_state_image(size_t size) {
+    static const uint8_t program[] = {
+        0xF3, 0x31, 0xFF, 0x7F,             /* DI; LD SP,$7FFF */
+        0x3A, 0xC2, 0xFF,                   /* LD A,($FFC2): select bank 2 */
+        0x3E, 0x01, 0x32, 0x00, 0x61,       /* LD A,1; LD ($6100),A */
+        0x06, 0x00, 0x10, 0xFE,             /* LD B,0; DJNZ $ */
+        0x3A, 0x00, 0xF0, 0x32, 0x01, 0x61, /* LD A,($F000); LD ($6101),A */
+        0x3E, 0xD5, 0x32, 0x1F, 0x61, 0x76  /* LD A,$D5; LD ($611F),A; HALT */
+    };
+    const size_t banks = size / CV_MEGACART_BANK_SIZE_BYTES;
+    uint8_t *image = (uint8_t *)calloc(size, 1);
+    size_t bank;
+    if (image == NULL) return NULL;
+    for (bank = 0; bank < banks; ++bank) {
+        image[bank * CV_MEGACART_BANK_SIZE_BYTES + 0x3000u] = megacart_state_byte(bank);
+    }
+    memcpy(image + (banks - 1u) * CV_MEGACART_BANK_SIZE_BYTES, program, sizeof(program));
+    return image;
+}
+
+static int create_megacart_machine(const uint8_t *image, size_t size, cv_machine **out) {
+    cv_controller_inputs neutral;
+    memset(&neutral, 0, sizeof(neutral));
+    return make_machine(out) &&
+           cv_machine_load_megacart(*out, (cv_byte_span){image, size}) == CV_STATUS_OK &&
+           cv_machine_set_controller_inputs(*out, &neutral) == CV_STATUS_OK;
+}
+
+static int advance_to_ram_value(cv_machine *machine, uint16_t address, uint8_t value) {
+    cv_advance_result advanced;
+    uint8_t seen = 0;
+    unsigned int step;
+    for (step = 0; step < 2000u; ++step) {
+        if (cv_machine_peek_ram(machine, address, &seen) != CV_STATUS_OK) return 0;
+        if (seen == value) return 1;
+        if (cv_machine_advance(machine, 100u, &advanced) != CV_STATUS_OK) return 0;
+    }
+    return 0;
+}
+
+static int check_megacart_state_tracer(void) {
+    int result = 1;
+    uint8_t *image = NULL;
+    uint8_t *state = NULL;
+    size_t state_size = 0;
+    cv_machine *source = NULL;
+    cv_machine *restored = NULL;
+    uint8_t source_byte = 0;
+    uint8_t restored_byte = 0;
+
+    image = make_megacart_state_image(CV_MEGACART_SIZE_64K_BYTES);
+    REQUIRE(image != NULL, "could not allocate the MegaCart state image");
+    REQUIRE(create_megacart_machine(image, CV_MEGACART_SIZE_64K_BYTES, &source) &&
+                create_megacart_machine(image, CV_MEGACART_SIZE_64K_BYTES, &restored),
+            "could not create the MegaCart state machines");
+    REQUIRE(advance_to_ram_value(source, UINT16_C(0x6100), UINT8_C(1)),
+            "the MegaCart guest did not select its bank");
+    REQUIRE(export_machine_state(source, &state, &state_size) &&
+                state_size == flat_save_records[0].state_size + 5u,
+            "a MegaCart save was not 5 bytes longer than a flat save");
+    REQUIRE(cv_machine_load_state(restored, state, state_size) == CV_STATUS_OK,
+            "a MegaCart save did not load into a fresh matching machine");
+    REQUIRE(advance_to_ram_value(source, UINT16_C(0x611F), UINT8_C(0xD5)) &&
+                advance_to_ram_value(restored, UINT16_C(0x611F), UINT8_C(0xD5)),
+            "a MegaCart guest did not complete");
+    REQUIRE(cv_machine_peek_ram(source, UINT16_C(0x6101), &source_byte) == CV_STATUS_OK &&
+                source_byte == megacart_state_byte(2),
+            "the uninterrupted MegaCart guest did not read bank 2");
+    REQUIRE(cv_machine_peek_ram(restored, UINT16_C(0x6101), &restored_byte) == CV_STATUS_OK &&
+                restored_byte == megacart_state_byte(2),
+            "megacart restore did not resume in the saved bank");
+
+cleanup:
+    free(image);
+    free(state);
+    cv_machine_destroy(source);
+    cv_machine_destroy(restored);
+    return result;
+}
+
+/* Restore and refusal checks for one MegaCart size. The bank byte is the last
+   byte of the envelope; its u32 length precedes it. */
+static int check_megacart_state_size(size_t size, size_t other_size) {
+    int result = 1;
+    const size_t banks = size / CV_MEGACART_BANK_SIZE_BYTES;
+    uint8_t *image = NULL;
+    uint8_t *changed_image = NULL;
+    uint8_t *other_image = NULL;
+    uint8_t *flat_image = NULL;
+    uint8_t *valid = NULL;
+    uint8_t *again = NULL;
+    uint8_t *foreign = NULL;
+    uint8_t *flat = NULL;
+    uint8_t *candidate = NULL;
+    size_t length = 0;
+    size_t again_length = 0;
+    size_t foreign_length = 0;
+    size_t flat_length = 0;
+    size_t reported = 0;
+    size_t initial = 0;
+    cv_machine *source = NULL;
+    cv_machine *live = NULL;
+    cv_machine *changed = NULL;
+    cv_machine *other = NULL;
+    cv_machine *flat_live = NULL;
+    cv_machine *empty = NULL;
+
+    image = make_megacart_state_image(size);
+    changed_image = make_megacart_state_image(size);
+    other_image = make_megacart_state_image(other_size);
+    flat_image = make_flat_save_image(CV_CARTRIDGE_SIZE_8K_BYTES);
+    REQUIRE(image != NULL && changed_image != NULL && other_image != NULL &&
+                flat_image != NULL,
+            "could not allocate the MegaCart refusal images");
+    REQUIRE(create_megacart_machine(image, size, &source) &&
+                create_megacart_machine(image, size, &live) &&
+                create_megacart_machine(other_image, other_size, &other) &&
+                create_flat_save_machine(flat_image, CV_CARTRIDGE_SIZE_8K_BYTES,
+                                         &flat_live) &&
+                make_machine(&empty),
+            "could not create the MegaCart refusal machines");
+
+    REQUIRE(cv_machine_get_state_size(source, &initial) == CV_STATUS_OK,
+            "the MegaCart state size was not reported");
+
+    /* A host that sized its buffer before loading the MegaCart is 5 bytes
+       short. The buffer is exactly that size so a sanitizer sees an overrun. */
+    REQUIRE(cv_machine_get_state_size(empty, &reported) == CV_STATUS_OK &&
+                reported == initial - 5u,
+            "a session without a MegaCart was not 5 bytes smaller");
+    candidate = (uint8_t *)malloc(reported);
+    REQUIRE(candidate != NULL, "could not allocate a short save buffer");
+    memset(candidate, 0xA5, initial - 5u);
+    reported = 12345;
+    REQUIRE(cv_machine_save_state(source, candidate, initial - 5u, &reported) ==
+                    CV_STATUS_BUFFER_TOO_SMALL &&
+                reported == 12345 && candidate[0] == 0xA5 &&
+                candidate[initial - 6u] == 0xA5,
+            "a flat-sized buffer was not refused for a MegaCart save");
+    free(candidate);
+    candidate = NULL;
+
+    /* Buffers inside the last bank alias the image too. */
+    reported = 12345;
+    if (size >= initial) {
+        REQUIRE(cv_machine_save_state(live, live->cartridge + size - initial, initial,
+                                      &reported) == CV_STATUS_INVALID_ARGUMENT &&
+                    reported == 12345,
+                "a save buffer filling the end of the image was not refused");
+        REQUIRE(expect_machine_load_refusal(live, live->cartridge + size - initial, initial,
+                                            CV_STATUS_INVALID_ARGUMENT,
+                                            "a load buffer filling the end of the image"),
+                "a load buffer filling the end of the image was not refused");
+    }
+    REQUIRE(cv_machine_save_state(live, live->cartridge + size - 1u, 1u, &reported) ==
+                    CV_STATUS_INVALID_ARGUMENT &&
+                reported == 12345,
+            "a save buffer at the last image byte was not refused");
+    REQUIRE(expect_machine_load_refusal(live, live->cartridge + size - 1u, 1u,
+                                        CV_STATUS_INVALID_ARGUMENT,
+                                        "a load buffer at the last image byte"),
+            "a load buffer at the last image byte was not refused");
+    REQUIRE(memcmp(live->cartridge, image, size) == 0,
+            "an aliasing refusal changed the image");
+
+    REQUIRE(advance_to_ram_value(source, UINT16_C(0x6100), UINT8_C(1)) &&
+                source->cartridge_bank == 2,
+            "the refusal source did not select bank 2");
+    REQUIRE(cv_machine_get_state_size(source, &reported) == CV_STATUS_OK &&
+                reported == initial,
+            "a bank switch changed the MegaCart state size");
+    REQUIRE(export_machine_state(source, &valid, &length) && length == initial &&
+                valid[length - 1u] == 2,
+            "the MegaCart save did not end in the selected bank");
+    REQUIRE(cv_machine_reset(source) == CV_STATUS_OK &&
+                cv_machine_get_state_size(source, &reported) == CV_STATUS_OK &&
+                reported == initial,
+            "a reset changed the MegaCart state size");
+
+    /* Restore into a machine parked elsewhere, then the highest bank. */
+    live->cartridge_bank = (uint8_t)(banks - 1u);
+    REQUIRE(cv_machine_load_state(live, valid, length) == CV_STATUS_OK &&
+                live->cartridge_bank == 2,
+            "a restore did not replace the parked bank");
+    REQUIRE(export_machine_state(live, &again, &again_length) && again_length == length &&
+                again[length - 1u] == 2,
+            "the re-save did not carry the restored bank");
+    free(again);
+    again = NULL;
+    source->cartridge_bank = (uint8_t)(banks - 1u);
+    REQUIRE(export_machine_state(source, &again, &again_length) &&
+                cv_machine_load_state(live, again, again_length) == CV_STATUS_OK &&
+                live->cartridge_bank == (uint8_t)(banks - 1u),
+            "the highest bank did not restore");
+
+    live->cartridge_bank = 1;
+    REQUIRE(export_machine_state(flat_live, &flat, &flat_length),
+            "could not save the flat session");
+    REQUIRE(expect_machine_load_refusal(live, flat, flat_length, CV_STATUS_STATE_MISMATCH,
+                                        "a flat state into a MegaCart session") &&
+                expect_machine_load_refusal(flat_live, valid, length,
+                                            CV_STATUS_STATE_MISMATCH,
+                                            "a MegaCart state into a flat session") &&
+                expect_machine_load_refusal(empty, valid, length, CV_STATUS_STATE_MISMATCH,
+                                            "a MegaCart state into an empty session"),
+            "a cross-kind state was not refused");
+    /* Every part of the image is identity: first, middle and last byte. */
+    {
+        const size_t changed_offsets[] = {0u, size / 2u, size - 1u};
+        size_t index;
+        for (index = 0; index < 3u; ++index) {
+            changed_image[changed_offsets[index]] ^= UINT8_C(1);
+            REQUIRE(create_megacart_machine(changed_image, size, &changed) &&
+                        export_machine_state(changed, &foreign, &foreign_length) &&
+                        expect_machine_load_refusal(live, foreign, foreign_length,
+                                                    CV_STATUS_STATE_MISMATCH,
+                                                    "a state from a one-byte-different image"),
+                    "a foreign image state was not refused");
+            changed_image[changed_offsets[index]] ^= UINT8_C(1);
+            cv_machine_destroy(changed);
+            changed = NULL;
+            free(foreign);
+            foreign = NULL;
+        }
+    }
+    REQUIRE(export_machine_state(other, &foreign, &foreign_length) &&
+                expect_machine_load_refusal(live, foreign, foreign_length,
+                                            CV_STATUS_STATE_MISMATCH,
+                                            "a state from another MegaCart size"),
+            "another size's state was not refused");
+
+    candidate = (uint8_t *)calloc(length + 1u, 1);
+    REQUIRE(candidate != NULL, "could not allocate a hostile MegaCart state");
+#define MEGACART_REFUSE(offset, value, reseal, bytes, expected, message)          \
+    do {                                                                          \
+        memcpy(candidate, valid, length);                                         \
+        candidate[(offset)] = (uint8_t)(value);                                   \
+        if (reseal) recompute_envelope_crc(candidate, length);                    \
+        REQUIRE(expect_machine_load_refusal(live, candidate, (bytes), (expected), \
+                                            (message)),                           \
+                (message));                                                       \
+    } while (0)
+    MEGACART_REFUSE(8, 1, 0, length, CV_STATUS_STATE_MISMATCH,
+                    "a MegaCart state relabeled schema 1");
+    MEGACART_REFUSE(length - 1u, banks, 1, length, CV_STATUS_STATE_INVALID,
+                    "a bank equal to the bank count");
+    MEGACART_REFUSE(length - 1u, 255, 1, length, CV_STATUS_STATE_INVALID, "bank 255");
+    MEGACART_REFUSE(length - 5u, 2, 1, length, CV_STATUS_STATE_INVALID,
+                    "a bank field length of 2");
+    MEGACART_REFUSE(12, 6, 1, length, CV_STATUS_STATE_INVALID, "a block count of 6");
+    MEGACART_REFUSE(length - 1u, 3, 0, length, CV_STATUS_STATE_INVALID,
+                    "a flipped bank byte without a new CRC");
+    MEGACART_REFUSE(length, 0, 0, length - 1u, CV_STATUS_STATE_INVALID,
+                    "a state truncated by 1 byte");
+    MEGACART_REFUSE(length, 0, 0, length - 5u, CV_STATUS_STATE_INVALID,
+                    "a state truncated by 5 bytes");
+    MEGACART_REFUSE(length, 0, 0, length + 1u, CV_STATUS_STATE_INVALID,
+                    "a state with one extra byte");
+#undef MEGACART_REFUSE
+
+cleanup:
+    free(image);
+    free(changed_image);
+    free(other_image);
+    free(flat_image);
+    free(valid);
+    free(again);
+    free(foreign);
+    free(flat);
+    free(candidate);
+    cv_machine_destroy(source);
+    cv_machine_destroy(live);
+    cv_machine_destroy(changed);
+    cv_machine_destroy(other);
+    cv_machine_destroy(flat_live);
+    cv_machine_destroy(empty);
+    return result;
+}
+
+static int check_megacart_state_refusals(void) {
+    return check_megacart_state_size(CV_MEGACART_SIZE_64K_BYTES,
+                                     CV_MEGACART_SIZE_1024K_BYTES) &&
+           check_megacart_state_size(CV_MEGACART_SIZE_1024K_BYTES,
+                                     CV_MEGACART_SIZE_64K_BYTES);
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) {
         fprintf(stderr,
                 "state contract failure: expected the coordinated av.bin fixture path\n");
         return EXIT_FAILURE;
     }
+    if (!check_pending_vdp_state_reconciliation()) return EXIT_FAILURE;
     if (!check_pre_revision_vdp_state_loads()) return EXIT_FAILURE;
     if (!test_machine_state_tracer(argv[1])) return EXIT_FAILURE;
     if (!test_machine_state_identity_and_refusal(argv[1])) return EXIT_FAILURE;
@@ -2671,6 +3305,9 @@ int main(int argc, char **argv) {
     if (!test_precision()) return EXIT_FAILURE;
     if (!test_adjacency()) return EXIT_FAILURE;
     if (!test_size_boundary()) return EXIT_FAILURE;
+    if (!check_flat_save_bytes_unchanged(argv[1])) return EXIT_FAILURE;
+    if (!check_megacart_state_tracer()) return EXIT_FAILURE;
+    if (!check_megacart_state_refusals()) return EXIT_FAILURE;
     puts("EVIDENCE state.contract:passed");
     return EXIT_SUCCESS;
 }

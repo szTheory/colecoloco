@@ -636,7 +636,11 @@ def register_write_address_facts() -> dict:
         "rule": "address = ((second & 0x3F) << 8) | first",
         "read_ahead": False,
         "read_buffer_and_vram_unchanged": True,
-        "first_byte_alone_changes_address": False,
+        "first_byte_alone_changes_address": True,
+        "first_byte_basis": (
+            "TMS-family hardware investigation: the first control byte updates "
+            "address bits 7–0 immediately (https://mametesters.org/view.php?id=2729)"
+        ),
         "basis": (
             "model-derived: the TI manual states only that the CPU address is "
             "destroyed by writing to the VDP register; MAME and openMSX agree "
@@ -688,7 +692,6 @@ def open_unknowns() -> list[str]:
         "sprite Y $E0: the core treats $E0-$FF as negative, MAME keeps $E0 positive",
         "FS on display-off or Text lines is unchanged by policy",
         "FS when F is set during a fifth-sprite line is frozen as 4 with 5S clear",
-        "a half-written control pair followed by a data-port access: MAME and openMSX change the address low byte on the first byte, the core does not",
     ]
 
 

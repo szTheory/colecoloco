@@ -158,8 +158,8 @@ EXPECTED_BENCHMARK_SUBCASES = (
 )
 EXPECTED_INCREMENTAL_SOURCE_FILES = (
     "CMakeLists.txt", "cmake/ColecoLocoConfig.cmake.in", "cmake/build-identity.json.in",
-    "docs/gem-grid.md", "fixtures/emit.py", "tests/consumer/av.c", "tests/consumer/boot.c",
-    "tests/consumer/game.c", "src/core.c", "src/cpu_bus.c",
+    "docs/gem-grid.md", "docs/signal-relay.md", "fixtures/emit.py", "tests/consumer/av.c", "tests/consumer/boot.c",
+    "tests/consumer/game.c", "tests/consumer/relay.c", "src/core.c", "src/cpu_bus.c",
     "src/vdp.c", "src/input.c", "src/psg.c", "src/state.c", "tools/colecoloco_probe.c",
 )
 EXPECTED_BENCHMARK_CHECKS = (
@@ -305,6 +305,7 @@ EXPECTED_UNIT_TESTS = (
     ("SourceMutationControls", "test_f_position_one_line_off_fails_guest_oracle"),
     ("SourceMutationControls", "test_register_write_latch_control"),
     ("SourceMutationControls", "test_fs_tracking_control"),
+    ("SourceMutationControls", "test_megacart_banking_control"),
     ("SourceMutationControls", "test_old_state_load_control"),
     ("CoreStackControls", "test_shipped_sources_have_small_stack_frames"),
     ("InstalledConsumerSelectionControls", "test_selected_target_builds_and_launches_only_it"),
@@ -449,7 +450,7 @@ class BuildIdentityControls(unittest.TestCase):
         self.assertTrue(identity_path.is_file(), f"missing generated identity: {identity_path}")
         identity = json.loads(identity_path.read_text(encoding="utf-8"))
         self.assertEqual(identity["project"], "ColecoLoco")
-        self.assertEqual(identity["version"], "0.6.0")
+        self.assertEqual(identity["version"], "0.7.0")
         self.assertEqual(identity["configuration"], configuration)
         return identity
 
@@ -478,7 +479,7 @@ class BuildIdentityControls(unittest.TestCase):
                                         f"missing generated identity: {identity_path}")
                         identity = json.loads(identity_path.read_text(encoding="utf-8"))
                         self.assertEqual(identity["project"], "ColecoLoco")
-                        self.assertEqual(identity["version"], "0.6.0")
+                        self.assertEqual(identity["version"], "0.7.0")
                         self.assertEqual(identity["configuration"], configuration)
 
 
@@ -567,6 +568,7 @@ class FixtureOutputSafetyControls(unittest.TestCase):
             "generated/fixtures/av.bin",
             "generated/fixtures/gem-grid.bin",
             "generated/fixtures/gem-grid-counter-wrap.bin",
+            "generated/fixtures/signal-relay.bin",
             "generated/fixtures/firmware.bin",
             "generated/fixtures/firmware-alt.bin",
             "generated/fixtures/boot-a.bin",
@@ -1171,10 +1173,10 @@ class PackageArchiveControls(unittest.TestCase):
                 report_path, qualification, target, expected_payload)
             self.assertIsNotNone(admission)
 
-            current_archive_name = check._expected_archive_name(target, digest, "0.6.0")
+            current_archive_name = check._expected_archive_name(target, digest, "0.7.0")
             (qualification / current_archive_name).write_bytes(archive)
             current_report = dict(report)
-            current_report["software_version"] = "0.6.0"
+            current_report["software_version"] = "0.7.0"
             current_report["archive"] = current_archive_name
             current_report["roundtrip"] = self._valid_archive_roundtrip()
             current_bytes = (json.dumps(current_report, sort_keys=True) + "\n").encode()
@@ -1232,7 +1234,7 @@ class PackageArchiveControls(unittest.TestCase):
                 json.loads(json.dumps(self._valid_archive_roundtrip())), "0.1.0")
         with self.assertRaisesRegex(check.CheckFailure, "not admitted"):
             check._validate_archive_roundtrip(
-                json.loads(json.dumps(self._valid_archive_roundtrip())), "0.7.0")
+                json.loads(json.dumps(self._valid_archive_roundtrip())), "0.8.0")
 
     def test_unsafe_archive_names_are_rejected_before_extraction_writes(self) -> None:
         expected = self._small_expected()
@@ -1483,7 +1485,7 @@ class BenchmarkResultControls(unittest.TestCase):
     def test_benchmark_source_copy_allowlist_is_separate_and_closed(self) -> None:
         self.assertEqual(
             check.CONSUMER_FILES,
-            ("CMakeLists.txt", "main.c", "video.c", "input.c", "av.c", "boot.c", "game.c"),
+            ("CMakeLists.txt", "main.c", "video.c", "input.c", "av.c", "boot.c", "game.c", "relay.c"),
         )
         self.assertNotIn("benchmark.c", check.CONSUMER_FILES)
         self.assertEqual(check.BENCHMARK_CONSUMER_FILES, check.CONSUMER_FILES + ("benchmark.c",))
@@ -1576,17 +1578,19 @@ class InstalledConsumerOutputControls(unittest.TestCase):
         return scenarios + replays + counter + check.GAME_PROOF + "\n" + result + "EVIDENCE game.contract:passed\n"
 
     def test_success_records_do_not_hide_assertion_stderr(self) -> None:
+        unproven = InstalledConsumerSelectionControls._outputs()["colecoloco_consumer"].replace(
+            check.MEGACART_PROOF + "\n", "", 1)
+        with self.assertRaisesRegex(
+                check.CheckFailure, "installed consumer omitted megacart bank-switching proof"):
+            check.validate_cartridge_consumer_output(unproven, "", "missing-proof")
         with tempfile.TemporaryDirectory(prefix="colecoloco-consumer-stderr-control-") as temp_name:
             root = Path(temp_name)
             source = root / "source"
             source.mkdir()
             (source / "CMakeLists.txt").write_text("project(control)\n", encoding="utf-8")
-            (source / "main.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
-            (source / "video.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
-            (source / "input.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
-            (source / "av.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
-            (source / "boot.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
-            (source / "game.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+            for name in check.CONSUMER_FILES:
+                if name.endswith(".c"):
+                    (source / name).write_text("int main(void) { return 0; }\n", encoding="utf-8")
             prefix = root / "prefix"
             config = prefix / "lib/cmake/ColecoLoco/ColecoLocoConfig.cmake"
             config.parent.mkdir(parents=True)
@@ -2357,6 +2361,7 @@ class InstalledConsumerSelectionControls(unittest.TestCase):
             "colecoloco_consumer": (
                 "CARTRIDGE_RESULT sizes=4 admitted=8192,16384,24576,32768 "
                 "refused=12288 capability_bits=5,6,7,8\n"
+                + check.MEGACART_PROOF + "\n"
                 + check.CONSUMER_SUCCESS + "\n" + check.CONSUMER_LIFECYCLE_SUCCESS + "\n"
             ),
             "colecoloco_video_consumer": (
@@ -2384,6 +2389,7 @@ class InstalledConsumerSelectionControls(unittest.TestCase):
                 + "".join(f"BOOT_RESULT {name}:passed\n" for name in check.BOOT_RESULT_NAMES)
                 + "".join(f"BOOT_TICKS {name}:8192\n" for name in check.BOOT_TICK_CASES)
             ),
+            "colecoloco_relay_consumer": check.RELAY_PROOF + "\n",
             "colecoloco_game_consumer": (
                 game_scenarios
                 + game_replays
@@ -2732,6 +2738,13 @@ class DocsContractControls(unittest.TestCase):
             ("supported-behavior.md", lambda text: text + "\nColecoLoco 0.4.0\n", previous),
             ("supported-behavior.md", lambda text: text + "\nColecoLoco 0.5.0\n",
              "still states the superseded 0.5.0 version"),
+            ("supported-behavior.md", lambda text: text + "\nColecoLoco 0.6.0\n",
+             "still states the superseded 0.6.0 version"),
+            ("supported-behavior.md",
+             lambda text: " ".join(text.split()).replace(
+                 "No MegaCart game has been run and no MegaCart hardware "
+                 "measurement has been made.", ""),
+             "omits the required claim"),
             ("supported-behavior.md",
              lambda text: text.replace("A register write sets the VRAM address",
                                        "A register write is accepted"),
@@ -2766,6 +2779,7 @@ class DocsContractControls(unittest.TestCase):
                 ("native-api.md", "Supported output is Graphics I\nor Graphics II."),
                 ("verification.md", "Qualified video is Graphics I or Graphics II with"),
                 ("verification.md", "with the Text mode and Text reason"),
+                ("native-api.md", "The libretro adapter does not support MegaCart."),
             ))
         for name, mutate, reason in controls:
             with self.subTest(document=name, reason=reason), tempfile.TemporaryDirectory(
@@ -2785,7 +2799,9 @@ class DocsContractControls(unittest.TestCase):
         check.verify_probe_howto(path)
         original = path.read_text(encoding="utf-8")
         phrases = ("colecoloco_probe --dir", "never prints", "LC_ALL=C ls -A1",
-                   "Result template", "exit code 3", "not a compatibility claim", "8192")
+                   "Result template", "exit code 3", "not a compatibility claim", "8192",
+                   "core_version", "behavior_revision", "preview tag", "indexed pixel above 1",
+                   "MegaCart")
         self.assertEqual(phrases, check.PROBE_HOWTO_PHRASES)
         with tempfile.TemporaryDirectory(prefix="colecoloco-howto-control-") as temp_name:
             scratch = Path(temp_name) / "owner-probe.md"
@@ -2954,6 +2970,7 @@ class SourceMutationControls(unittest.TestCase):
         for name in ("include", "src", "third_party/chips"):
             shutil.copytree(ROOT / name, temp / name)
         (temp / "tests").mkdir()
+        (temp / "tests" / test_source).parent.mkdir(exist_ok=True)
         for name in ("state_support.c", "state_support.h", test_source):
             shutil.copy2(ROOT / "tests" / name, temp / "tests" / name)
         for relative, old, new in mutations:
@@ -3071,11 +3088,11 @@ class SourceMutationControls(unittest.TestCase):
             ("m3_wrong_mask",
              [("src/vdp.c", "second_byte & UINT16_C(0x3F)", "second_byte & UINT16_C(0x07)")],
              "register write address differs from a frozen table case"),
-            ("m4_first_byte_writes_low_byte",
-             [("src/vdp.c", "vdp->control_latch = value;",
-               "vdp->control_latch = value; "
-               "vdp->address = (uint16_t)((vdp->address & UINT16_C(0x3F00)) | value);")],
-             "a lone first control byte changed the address"),
+            ("m4_first_byte_does_not_write_low_byte",
+             [("src/vdp.c",
+               "vdp->address = (uint16_t)((vdp->address & UINT16_C(0x3F00)) | value);",
+               "vdp->address = vdp->address;")],
+             "a lone first control byte did not update the address"),
             ("m5_read_ahead_without_increment",
              [("src/vdp.c", call, call + " vdp->read_buffer = vdp->vram[vdp->address];")],
              "register write changed the read buffer or read ahead"),
@@ -3125,15 +3142,109 @@ class SourceMutationControls(unittest.TestCase):
             raise AssertionError("fixture emit failed:\n" + result.stdout + result.stderr)
         return out_dir / "av.bin"
 
+    def test_megacart_banking_control(self) -> None:
+        tracked_names = ("src/cpu_bus.c", "src/state.c", "tests/test_cartridge.c",
+                         "tests/test_state.c", "tests/consumer/main.c")
+        tracked = {name: (ROOT / name).read_bytes() for name in tracked_names}
+        select = "machine->cartridge_bank = (uint8_t)(address & (banks - 1u));"
+        with tempfile.TemporaryDirectory(prefix="colecoloco-mutation-control-") as temp_name:
+            emit_root = Path(temp_name) / "emit"
+            emit_root.mkdir()
+            av_bin = self.emit_fixtures(emit_root)
+            cartridge = av_bin.with_name("cartridge.bin")
+            (Path(temp_name) / "positive").mkdir()
+            positive = self.build_contract(Path(temp_name) / "positive", "test_cartridge.c", [])
+            result = self.run_contract(positive, [str(cartridge)])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("EVIDENCE cartridge.capability:passed", result.stdout)
+            work = Path(temp_name) / "no_bank_select"
+            work.mkdir()
+            result = self.run_contract(self.build_contract(
+                work, "test_cartridge.c",
+                [("src/cpu_bus.c", select, "machine->cartridge_bank = 0;")]), [str(cartridge)])
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertEqual(result.stderr.strip(),
+                             "cartridge contract failure: "
+                             "megacart selector read did not switch banks")
+            self.assertNotIn("EVIDENCE cartridge.capability:passed", result.stdout)
+
+            fixtures = str(av_bin.parent)
+            (Path(temp_name) / "consumer_positive").mkdir()
+            positive = self.build_contract(
+                Path(temp_name) / "consumer_positive", "consumer/main.c", [])
+            result = self.run_contract(positive, [fixtures])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(check.MEGACART_PROOF, result.stdout)
+            work = Path(temp_name) / "consumer_no_bank_select"
+            work.mkdir()
+            result = self.run_contract(self.build_contract(
+                work, "consumer/main.c",
+                [("src/cpu_bus.c", select, "machine->cartridge_bank = 0;")]), [fixtures])
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertNotIn(check.MEGACART_PROOF, result.stdout)
+            self.assertEqual(result.stderr.strip(),
+                             "RAM $6081 expected $A1, got $A0\n"
+                             "consumer assertion failed: megacart bank-switching proof failed")
+
+            work = Path(temp_name) / "consumer_low_window"
+            work.mkdir()
+            result = self.run_contract(self.build_contract(
+                work, "consumer/main.c",
+                [("src/cpu_bus.c",
+                  "if (address >= UINT16_C(0xC000)) bank = machine->cartridge_bank;",
+                  "if (address >= UINT16_C(0xA000)) bank = machine->cartridge_bank;")]),
+                [fixtures])
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertNotIn(check.MEGACART_PROOF, result.stdout)
+            self.assertEqual(result.stderr.strip(),
+                             "RAM $6089 expected $B3, got $B2\n"
+                             "consumer assertion failed: megacart bank-switching proof failed")
+
+            work = Path(temp_name) / "consumer_no_bank_offset"
+            work.mkdir()
+            result = self.run_contract(self.build_contract(
+                work, "consumer/main.c",
+                [("src/cpu_bus.c", "(uint32_t)(address & UINT16_C(0x3FFF))];",
+                  "(uint32_t)(address & UINT16_C(0x1FFF))];")]), [fixtures])
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertNotIn(check.MEGACART_PROOF, result.stdout)
+            self.assertEqual(result.stderr.strip(),
+                             "RAM $6089 expected $B3, got $FF\n"
+                             "consumer assertion failed: megacart bank-switching proof failed")
+
+            (Path(temp_name) / "state_positive").mkdir()
+            positive = self.build_contract(
+                Path(temp_name) / "state_positive", "test_state.c", [])
+            result = self.run_contract(positive, [str(av_bin)])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("EVIDENCE state.contract:passed", result.stdout)
+            work = Path(temp_name) / "no_bank_restore"
+            work.mkdir()
+            result = self.run_contract(self.build_contract(
+                work, "test_state.c",
+                [("src/state.c", "machine->cartridge_bank = cartridge_bank;",
+                  "machine->cartridge_bank = 0;")]), [str(av_bin)])
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertEqual(result.stderr.strip(),
+                             "state contract failure: "
+                             "megacart restore did not resume in the saved bank")
+            self.assertNotIn("EVIDENCE state.contract:passed", result.stdout)
+        for name, data in tracked.items():
+            self.assertEqual((ROOT / name).read_bytes(), data, f"{name} changed")
+
     def test_old_state_load_control(self) -> None:
-        site = "cv_vdp_register_write_address(value, vdp->control_latch)"
-        tracked_names = ("src/vdp.c", "tests/test_state.c", "fixtures/emit.py", "fixtures/manifest.json")
+        tracked_names = ("src/vdp.c", "src/state.c", "tests/test_state.c",
+                         "fixtures/emit.py", "fixtures/manifest.json")
         tracked = {name: (ROOT / name).read_bytes() for name in tracked_names}
         cases = (
             ("s1_latch_from_address",
-             [("src/vdp.c", site, "cv_vdp_register_write_address(value, (uint8_t)vdp->address)")],
-             "state contract failure: old state pending register write did not complete "
-             "from the stored latch"),
+             [("src/state.c",
+               "vdp->address = (uint16_t)((vdp->address & UINT16_C(0x3F00)) |\n"
+               "                                  vdp->control_latch);",
+               "vdp->address = (uint16_t)((vdp->address & UINT16_C(0x3F00)) |\n"
+               "                                  (uint8_t)vdp->address);")],
+             "state contract failure: previous schema 1 address expected $D7 got $39 "
+             "after guest completion"),
             ("s2_stale_fs",
              [("src/vdp.c", "(last_visited & CV_VDP_STATUS_FS)", "(vdp->status & CV_VDP_STATUS_FS)")],
              "state contract failure: old state FS was not rewritten by the next scanned line"),
@@ -3192,15 +3303,21 @@ def run_probe(probe: Path, *args: str) -> "tuple[int, str, str]":
     return result.returncode, result.stdout, result.stderr
 
 
-PROBE_SCAN_HEADER = "probe dir-scan frames=900\n"
+PROBE_HEADER_SOURCE = (ROOT / "include/colecoloco.h").read_text(encoding="utf-8")
+PROBE_CORE_VERSION = re.search(r'^#define CV_VERSION_STRING "([0-9.]+)"$',
+                               PROBE_HEADER_SOURCE, re.MULTILINE)[1]
+PROBE_BEHAVIOR_REVISION = re.search(r"^#define CV_BEHAVIOR_REVISION ([0-9]+)$",
+                                    PROBE_HEADER_SOURCE, re.MULTILINE)[1]
+PROBE_SCAN_HEADER = (f"probe dir-scan frames=900 core_version={PROBE_CORE_VERSION} "
+                     f"behavior_revision={PROBE_BEHAVIOR_REVISION}\n")
 PROBE_USAGE_PREFIX = "usage:"
 PROBE_LEAK_TOKEN = "LEAKTOKEN7"
 PROBE_LINE_GRAMMAR = tuple(re.compile(pattern) for pattern in (
-    r"probe dir-scan frames=[0-9]+",
+    r"probe dir-scan frames=[0-9]+ core_version=[0-9]+\.[0-9]+\.[0-9]+ behavior_revision=[0-9]+",
     r"bios status=(found source=(folder|explicit)|missing|unreadable|ambiguous candidates=[0-9]+)",
-    r"row ordinal=[0-9]+ size=(8K|16K|24K|32K) result=(ok|refused|black) frames=[0-9]+ "
+    r"row ordinal=[0-9]+ size=(8K|16K|24K|32K|64K|128K|256K|512K|1024K) result=(ok|refused|black) frames=[0-9]+ "
     r"mode=[A-Za-z]+ first_drawn=([0-9]+|none) reason=[A-Za-z]+",
-    r"row ordinal=[0-9]+ size=(8K|16K|24K|32K) result=error stage=(read|create|load|advance)",
+    r"row ordinal=[0-9]+ size=(8K|16K|24K|32K|64K|128K|256K|512K|1024K) result=error stage=(read|create|load|advance)",
     r"summary entries=[0-9]+ carts=[0-9]+ run=[0-9]+ ok=[0-9]+ refused=[0-9]+ black=[0-9]+ "
     r"error=[0-9]+ skipped_size=[0-9]+ skipped_other=[0-9]+ not_run=[0-9]+",
 ))
@@ -3406,8 +3523,24 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
             return f"--contract gave {(code, out)!r}"
         return None
 
+    def megacart_row() -> "str | None":
+        image = (fixture_dir / "cartridge-megacart-64k.bin").read_bytes()
+        folder = folder_for("megacart-row", {"b-bios.rom": "bios-like-firmware.bin",
+                                              "c-cart.bin": "cartridge-megacart-64k.bin",
+                                              "d-cart.bin": image * 16})
+        failure = _probe_expect(scan("megacart-row", folder), 0,
+                                PROBE_SCAN_HEADER + "bios status=found source=folder\n" +
+                                probe_ok_row(2, "64K") + probe_ok_row(3, "1024K") +
+                                probe_summary(3, 2, 2, ok=2), "")
+        if failure:
+            return failure
+        got = run_probe(probe, "--bios", str(fixture_dir / "bios-like-firmware.bin"),
+                        "--cart", str(fixture_dir / "cartridge-megacart-64k.bin"),
+                        "--frames", "60")
+        return _probe_expect(got, 0, "event=no-refusal frames=60 cart_bytes=65536\n", "")
+
     cases = {
-        "ok-row": ok_row, "refused-row": refused_row, "black-row": black_row,
+        "ok-row": ok_row, "megacart-row": megacart_row, "refused-row": refused_row, "black-row": black_row,
         "missing-bios": missing_bios, "ambiguous-bios": ambiguous_bios,
         "explicit-bios": explicit_bios, "explicit-same-file": explicit_same_file,
         "special-files": special_files, "nonexistent-folder": nonexistent_folder,
@@ -3435,7 +3568,7 @@ class ProbeScanControls(unittest.TestCase):
     """The folder scan, driven through the real compiled probe on synthetic folders only."""
 
     TRACER_STDOUT = (
-        "probe dir-scan frames=900\n"
+        PROBE_SCAN_HEADER +
         "bios status=found source=folder\n"
         "row ordinal=2 size=32K result=ok frames=900 mode=GraphicsI first_drawn=1 reason=none\n"
         "summary entries=2 carts=1 run=1 ok=1 refused=0 black=0 error=0 "
@@ -3480,6 +3613,9 @@ class ProbeScanControls(unittest.TestCase):
             self.assertNotIn(PROBE_LEAK_TOKEN, out + err, case)
 
     PROBE_MUTATIONS = (
+        ("probe_revision_misattributed", "(unsigned int)CV_BEHAVIOR_REVISION);",
+         "(unsigned int)CV_BEHAVIOR_REVISION + 1u);", ["ambiguous-bios", "black-row", "explicit-bios", "explicit-same-file", "leak-free",
+          "megacart-row", "missing-bios", "ok-row", "refused-row", "special-files"]),
         ("drawn_pixel_old_nonzero_test", "return index > 1u;", "return index != 0u;",
          ["black-row", "pair-black-timing"]),
         ("refusal_gate_never_fires", "if (info.supported == 0) {", "if (info.supported == 2) {",
@@ -3487,6 +3623,8 @@ class ProbeScanControls(unittest.TestCase):
          ["pair-ok", "pair-refused", "refused-row"]),
         ("missing_bios_exits_zero", "EXIT_BIOS_UNAVAILABLE = 3", "EXIT_BIOS_UNAVAILABLE = 0",
          ["ambiguous-bios", "missing-bios"]),
+        ("megacart_sent_to_flat_loader", "status = megacart_cartridge_size(cart_size)",
+         "status = (cart_size == 0u)", ["megacart-row"]),
         ("links_followed", "#define SCAN_STAT_FLAGS AT_SYMLINK_NOFOLLOW",
          "#define SCAN_STAT_FLAGS 0", ["special-files"]),
         ("folder_argument_printed", 'fprintf(stderr, "probe: cannot open the folder\\n");',

@@ -5,9 +5,9 @@ bounded machine. It is experimental. This repository contains the core, its
 native tests, the original fixture generator, and a Linux x86_64 libretro
 adapter for RetroArch and ES-DE.
 
-**Preview status:** the libretro adapter is `0.6.0-preview.1`. It is not a
+**Preview status:** the libretro adapter is `0.7.0-preview.1`. It is not a
 compatibility claim, not a public ABI promise, and not a retail-software
-qualification. The core software version is `0.6.0`.
+qualification. The core software version is `0.7.0`.
 
 To embed the core in another host, see
 [docs/native-api.md](docs/native-api.md). For a LibFuturo profile, which does
@@ -27,12 +27,13 @@ not exist yet, see [docs/libfuturo-onboarding.md](docs/libfuturo-onboarding.md).
 - Two standard logical controllers with directions, fire and keypad.
 - Flat cartridges of exactly 8,192, 16,384, 24,576 or 32,768 bytes; reads at or
   above `$8000 + size` return `$FF`.
+- MegaCart cartridges of 64, 128, 256, 512 or 1024 KiB.
 - Installed, relocated and archive-extracted native package proof.
 
 ## What is refused
 
-The core refuses external video, mixed or illegal mode bits, mappers,
-non-admitted cartridge sizes, and unsupported profiles. A mode change that takes
+The core refuses external video, mixed or illegal mode bits, mappers other
+than MegaCart, non-admitted cartridge sizes, and unsupported profiles. A mode change that takes
 two register writes can pass through a mixed setting, and a line that starts
 between the two writes refuses the field. The R1 bit 7 4/16K VRAM selector is
 accepted; the core models 16 KiB VRAM. A refused field presents black in the
@@ -55,8 +56,9 @@ result.
    in RetroArch's `system/` directory. **No BIOS is included.** You must supply
    a lawful copy. The adapter also tries `coleco.rom`, `bios.bin`,
    `coleco/bios.bin` and `firmware.bin`.
-5. Load a flat cartridge (`.bin`, `.rom`, `.col` or `.cv`) whose size is exactly
-   8,192, 16,384, 24,576 or 32,768 bytes.
+5. Load a cartridge (`.bin`, `.rom`, `.col` or `.cv`): a flat image of exactly
+   8,192, 16,384, 24,576 or 32,768 bytes, or a MegaCart image of 64, 128, 256,
+   512 or 1024 KiB.
 
 The core name is `ColecoLoco`; the libretro core file is
 `colecoloco_libretro.so`.
@@ -165,8 +167,8 @@ claim; `.info` declares `savestate_features = "serialized"`, not
 
 - BIOS: exactly 8,192 bytes; supplied by you; never included in this repository
   or in a release artifact.
-- Cartridges: flat 8/16/24/32 KiB only. Megacart, SGM, ADAM, Atari expansion and
-  other mappers are not supported.
+- Cartridges: flat 8/16/24/32 KiB and MegaCart 64/128/256/512/1024 KiB. SGM,
+  ADAM, Atari expansion and other mappers are not supported.
 - No protected BIOS, game or save bytes are committed or redistributed.
 
 ### Known limits
@@ -180,6 +182,14 @@ claim; `.info` declares `savestate_features = "serialized"`, not
 - Text and Multicolor output is not measured on hardware, and drawing a mode
   does not show that any game runs.
 - The libretro adapter is Linux x86_64 only in this preview.
+- The libretro adapter loads MegaCart images of 64, 128, 256, 512 or 1024 KiB,
+  chosen by size alone. A 1 MiB file loads as MegaCart, although MAME treats a
+  loose 1 MiB file as an X-in-1 multicart, which is not supported. A truncated
+  dump whose length is one of the MegaCart sizes loads with the wrong fixed
+  bank. No MegaCart game has been run and no MegaCart hardware measurement has
+  been made. MegaCart behavior follows MAME and is not measured on hardware.
+- Behavior revision 4 makes the first control-port write change the low VRAM
+  address byte immediately.
 - Behavior revision 3 changes two VDP behaviors: a register write sets the
   VRAM address with no read-ahead, and status bits 4-0 follow the last visited
   sprite entry. Both are model-derived and not measured on hardware. The sound

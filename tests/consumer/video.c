@@ -281,6 +281,280 @@ static int make_machine_with_cartridge(const uint8_t *cartridge, cv_machine **ou
     return 1;
 }
 
+enum {
+    VDP_CONTROL_GUEST_CHECKPOINT = 0x6100,
+    VDP_CONTROL_GUEST_RESULT = 0x6101,
+    VDP_CONTROL_GUEST_DONE = 0x611F,
+    VDP_CONTROL_GUEST_TICK_LIMIT = 10000
+};
+
+static int guest_emit(uint8_t *cartridge, size_t *position, uint8_t value) {
+    if (*position >= CV_CARTRIDGE_SIZE_BYTES) return 0;
+    cartridge[(*position)++] = value;
+    return 1;
+}
+
+static int guest_ld_a(uint8_t *cartridge, size_t *position, uint8_t value) {
+    return guest_emit(cartridge, position, UINT8_C(0x3E)) &&
+           guest_emit(cartridge, position, value);
+}
+
+static int guest_out(uint8_t *cartridge, size_t *position, uint8_t port) {
+    return guest_emit(cartridge, position, UINT8_C(0xD3)) &&
+           guest_emit(cartridge, position, port);
+}
+
+static int guest_in(uint8_t *cartridge, size_t *position, uint8_t port) {
+    return guest_emit(cartridge, position, UINT8_C(0xDB)) &&
+           guest_emit(cartridge, position, port);
+}
+
+static int guest_store_a(uint8_t *cartridge, size_t *position, uint16_t address) {
+    return guest_emit(cartridge, position, UINT8_C(0x32)) &&
+           guest_emit(cartridge, position, (uint8_t)(address & UINT16_C(0x00FF))) &&
+           guest_emit(cartridge, position, (uint8_t)(address >> 8));
+}
+
+static int guest_vdp_address(uint8_t *cartridge, size_t *position,
+                             uint16_t address, int write) {
+    const uint8_t high = (uint8_t)(((address >> 8) & UINT16_C(0x3F)) |
+                                   (write ? UINT16_C(0x40) : UINT16_C(0)));
+    return guest_ld_a(cartridge, position, (uint8_t)address) &&
+           guest_out(cartridge, position, UINT8_C(0xA1)) &&
+           guest_ld_a(cartridge, position, high) &&
+           guest_out(cartridge, position, UINT8_C(0xA1));
+}
+
+static int guest_vdp_write(uint8_t *cartridge, size_t *position,
+                           uint16_t address, uint8_t value) {
+    return guest_vdp_address(cartridge, position, address, 1) &&
+           guest_ld_a(cartridge, position, value) &&
+           guest_out(cartridge, position, UINT8_C(0xA0));
+}
+
+static int guest_vdp_read_to_ram(uint8_t *cartridge, size_t *position,
+                                 uint16_t address, uint16_t destination) {
+    return guest_vdp_address(cartridge, position, address, 0) &&
+           guest_in(cartridge, position, UINT8_C(0xA0)) &&
+           guest_store_a(cartridge, position, destination);
+}
+
+static int make_vdp_control_guest(uint8_t **out_cartridge) {
+    static const struct { uint16_t address; uint8_t value; } seeds[] = {
+        {UINT16_C(0x2A10), UINT8_C(0xA6)},
+        {UINT16_C(0x2A11), UINT8_C(0x39)},
+        {UINT16_C(0x2AC3), UINT8_C(0xD7)},
+        {UINT16_C(0x2AC4), UINT8_C(0xE2)},
+        {UINT16_C(0x00C3), UINT8_C(0x51)},
+        {UINT16_C(0x2B6D), UINT8_C(0x4E)},
+        {UINT16_C(0x0774), UINT8_C(0x6C)}
+    };
+    uint8_t *cartridge = (uint8_t *)calloc(CV_CARTRIDGE_SIZE_BYTES, 1);
+    size_t position = 0;
+    size_t index;
+
+    *out_cartridge = NULL;
+    if (cartridge == NULL) return 0;
+    for (index = 0; index < sizeof(seeds) / sizeof(seeds[0]); ++index) {
+        if (!guest_vdp_write(cartridge, &position,
+                             seeds[index].address, seeds[index].value)) goto failed;
+    }
+
+    /* A completed read prefetches $A6 and leaves $2A11. The host saves here,
+       after the single $C3 write and before either observed data read. */
+    if (!guest_vdp_address(cartridge, &position, UINT16_C(0x2A10), 0) ||
+        !guest_ld_a(cartridge, &position, UINT8_C(0xC3)) ||
+        !guest_out(cartridge, &position, UINT8_C(0xA1)) ||
+        !guest_ld_a(cartridge, &position, UINT8_C(0x71)) ||
+        !guest_store_a(cartridge, &position, VDP_CONTROL_GUEST_CHECKPOINT) ||
+        !guest_in(cartridge, &position, UINT8_C(0xA0)) ||
+        !guest_store_a(cartridge, &position, UINT16_C(0x6101)) ||
+        !guest_in(cartridge, &position, UINT8_C(0xA0)) ||
+        !guest_store_a(cartridge, &position, UINT16_C(0x6102))) goto failed;
+
+    /* Each open pair is interrupted by exactly one public guest I/O operation,
+       then followed by a fresh complete read command for $2B6D. */
+    if (!guest_vdp_address(cartridge, &position, UINT16_C(0x2A10), 0) ||
+        !guest_ld_a(cartridge, &position, UINT8_C(0xC3)) ||
+        !guest_out(cartridge, &position, UINT8_C(0xA1)) ||
+        !guest_in(cartridge, &position, UINT8_C(0xA0)) ||
+        !guest_vdp_read_to_ram(cartridge, &position, UINT16_C(0x2B6D),
+                               UINT16_C(0x6103))) goto failed;
+
+    if (!guest_vdp_address(cartridge, &position, UINT16_C(0x2A10), 0) ||
+        !guest_ld_a(cartridge, &position, UINT8_C(0xC3)) ||
+        !guest_out(cartridge, &position, UINT8_C(0xA1)) ||
+        !guest_ld_a(cartridge, &position, UINT8_C(0x8B)) ||
+        !guest_out(cartridge, &position, UINT8_C(0xA0)) ||
+        !guest_vdp_read_to_ram(cartridge, &position, UINT16_C(0x2B6D),
+                               UINT16_C(0x6104)) ||
+        !guest_vdp_read_to_ram(cartridge, &position, UINT16_C(0x2AC3),
+                               UINT16_C(0x6106)) ||
+        !guest_vdp_read_to_ram(cartridge, &position, UINT16_C(0x2A11),
+                               UINT16_C(0x6107))) goto failed;
+
+    if (!guest_vdp_address(cartridge, &position, UINT16_C(0x2A10), 0) ||
+        !guest_ld_a(cartridge, &position, UINT8_C(0xC3)) ||
+        !guest_out(cartridge, &position, UINT8_C(0xA1)) ||
+        !guest_in(cartridge, &position, UINT8_C(0xA1)) ||
+        !guest_vdp_read_to_ram(cartridge, &position, UINT16_C(0x2B6D),
+                               UINT16_C(0x6105))) goto failed;
+
+    /* A completed register command keeps the prior read-ahead byte, then reads
+       the value at the address assembled from $74/$87. */
+    if (!guest_vdp_address(cartridge, &position, UINT16_C(0x2A10), 0) ||
+        !guest_ld_a(cartridge, &position, UINT8_C(0x74)) ||
+        !guest_out(cartridge, &position, UINT8_C(0xA1)) ||
+        !guest_ld_a(cartridge, &position, UINT8_C(0x87)) ||
+        !guest_out(cartridge, &position, UINT8_C(0xA1)) ||
+        !guest_in(cartridge, &position, UINT8_C(0xA0)) ||
+        !guest_store_a(cartridge, &position, UINT16_C(0x6108)) ||
+        !guest_in(cartridge, &position, UINT8_C(0xA0)) ||
+        !guest_store_a(cartridge, &position, UINT16_C(0x6109)) ||
+        !guest_ld_a(cartridge, &position, UINT8_C(0xD5)) ||
+        !guest_store_a(cartridge, &position, VDP_CONTROL_GUEST_DONE) ||
+        !guest_emit(cartridge, &position, UINT8_C(0x76))) goto failed;
+
+    *out_cartridge = cartridge;
+    return 1;
+
+failed:
+    free(cartridge);
+    return 0;
+}
+
+static int vdp_guest_ram(const cv_machine *machine, uint16_t address, uint8_t *value) {
+    cv_status status = cv_machine_peek_ram(machine, address, value);
+    if (status != CV_STATUS_OK) {
+        fprintf(stderr,
+                "video consumer assertion failed: guest RAM $%04X peek returned status %d\n",
+                (unsigned int)address, (int)status);
+        return 0;
+    }
+    return 1;
+}
+
+static int verify_vdp_control_guest(void) {
+    static const uint8_t expected[] = {
+        UINT8_C(0xA6), UINT8_C(0xD7), UINT8_C(0x4E), UINT8_C(0x4E),
+        UINT8_C(0x4E), UINT8_C(0x8B), UINT8_C(0x39), UINT8_C(0xA6),
+        UINT8_C(0x6C), UINT8_C(0xD5)
+    };
+    cv_machine *machine = NULL;
+    cv_machine *restored = NULL;
+    uint8_t *cartridge = NULL;
+    uint8_t *state = NULL;
+    size_t state_size = 0;
+    size_t state_written = 0;
+    uint8_t checkpoint = 0;
+    uint8_t actual[sizeof(expected)];
+    uint8_t restored_actual[sizeof(expected)];
+    uint64_t elapsed = 0;
+    size_t index;
+    int result = 0;
+
+    if (!make_vdp_control_guest(&cartridge)) {
+        report_failure("could not assemble the original VDP control guest");
+        goto cleanup;
+    }
+    if (!make_machine_with_cartridge(cartridge, &machine)) goto cleanup;
+    for (; elapsed < VDP_CONTROL_GUEST_TICK_LIMIT; ++elapsed) {
+        if (!advance_exact(machine, 1) ||
+            !vdp_guest_ram(machine, VDP_CONTROL_GUEST_CHECKPOINT, &checkpoint)) goto cleanup;
+        if (checkpoint == UINT8_C(0x71)) break;
+    }
+    if (checkpoint != UINT8_C(0x71) || elapsed >= VDP_CONTROL_GUEST_TICK_LIMIT) {
+        report_failure("original VDP guest did not reach the pre-read checkpoint within 10000 T-states");
+        goto cleanup;
+    }
+    if (!vdp_guest_ram(machine, VDP_CONTROL_GUEST_RESULT, &actual[0]) ||
+        !vdp_guest_ram(machine, UINT16_C(0x6102), &actual[1]) ||
+        actual[0] != 0 || actual[1] != 0) {
+        report_failure("VDP checkpoint was reached after result stores");
+        goto cleanup;
+    }
+    if (cv_machine_get_state_size(machine, &state_size) != CV_STATUS_OK || state_size == 0) {
+        report_failure("could not query the public state size at the VDP checkpoint");
+        goto cleanup;
+    }
+    state = (uint8_t *)malloc(state_size);
+    if (state == NULL ||
+        cv_machine_save_state(machine, state, state_size, &state_written) != CV_STATUS_OK ||
+        state_written != state_size) {
+        report_failure("could not save the pending VDP checkpoint through the public API");
+        goto cleanup;
+    }
+    if (!make_machine_with_cartridge(cartridge, &restored) ||
+        cv_machine_load_state(restored, state, state_size) != CV_STATUS_OK) {
+        report_failure("could not restore the pending VDP checkpoint through the public API");
+        goto cleanup;
+    }
+    if (elapsed + 1u > VDP_CONTROL_GUEST_TICK_LIMIT) {
+        report_failure("VDP guest checkpoint exceeded its bounded execution window");
+        goto cleanup;
+    }
+    if (!advance_exact(machine, VDP_CONTROL_GUEST_TICK_LIMIT - elapsed - 1u) ||
+        !advance_exact(restored, VDP_CONTROL_GUEST_TICK_LIMIT - elapsed - 1u)) goto cleanup;
+
+    if (!vdp_guest_ram(machine, VDP_CONTROL_GUEST_DONE, &actual[9]) ||
+        actual[9] != UINT8_C(0xD5)) {
+        report_failure("original VDP guest did not complete before observation checks");
+        goto cleanup;
+    }
+    if (!vdp_guest_ram(machine, VDP_CONTROL_GUEST_RESULT, &actual[0])) goto cleanup;
+    if (actual[0] != expected[0]) {
+        fprintf(stderr,
+                "video consumer assertion failed: VDP read-ahead expected $%02X got $%02X after guest completion\n",
+                (unsigned int)expected[0], (unsigned int)actual[0]);
+        goto cleanup;
+    }
+    if (!vdp_guest_ram(machine, UINT16_C(0x6102), &actual[1])) goto cleanup;
+    if (actual[1] != expected[1]) {
+        fprintf(stderr,
+                "video consumer assertion failed: VDP destination $2AC3 expected $%02X got $%02X after guest completion\n",
+                (unsigned int)expected[1], (unsigned int)actual[1]);
+        goto cleanup;
+    }
+    for (index = 2; index < 9; ++index) {
+        if (!vdp_guest_ram(machine, (uint16_t)(VDP_CONTROL_GUEST_RESULT + index), &actual[index])) {
+            goto cleanup;
+        }
+    }
+    if (actual[9] != expected[9]) {
+        report_failure("VDP completion marker changed during observation reads");
+        goto cleanup;
+    }
+    for (index = 0; index < sizeof(expected); ++index) {
+        const uint16_t address = index == 9u ? VDP_CONTROL_GUEST_DONE :
+                                 (uint16_t)(VDP_CONTROL_GUEST_RESULT + index);
+        if (!vdp_guest_ram(restored, address, &restored_actual[index]) ||
+            actual[index] != expected[index] || restored_actual[index] != expected[index]) {
+            fprintf(stderr,
+                    "video consumer assertion failed: VDP guest observation $%04X expected $%02X got uninterrupted $%02X restored $%02X\n",
+                    (unsigned int)address,
+                    (unsigned int)expected[index], (unsigned int)actual[index],
+                    (unsigned int)restored_actual[index]);
+            goto cleanup;
+        }
+    }
+
+    printf("VDP_CONTROL_RESULT revision=%u buffer=$%02X destination=$%02X cancel_data_in=$%02X cancel_data_out=$%02X cancel_status_in=$%02X write_target=$%02X write_prior=$%02X register_buffer=$%02X register_target=$%02X restore=equal\n",
+           (unsigned int)CV_BEHAVIOR_REVISION,
+           (unsigned int)actual[0], (unsigned int)actual[1],
+           (unsigned int)actual[2], (unsigned int)actual[3],
+           (unsigned int)actual[4], (unsigned int)actual[5],
+           (unsigned int)actual[6], (unsigned int)actual[7],
+           (unsigned int)actual[8]);
+    result = 1;
+
+cleanup:
+    free(state);
+    free(cartridge);
+    cv_machine_destroy(machine);
+    cv_machine_destroy(restored);
+    return result;
+}
+
 static int advance_pair_exact(cv_machine *left, cv_machine *right, uint64_t ticks) {
     cv_advance_result left_result;
     cv_advance_result right_result;
@@ -715,6 +989,8 @@ int main(int argc, char **argv) {
     }
     REQUIRE(read_exact_fixture(path, &fixture),
             "could not read exact-size video fixture");
+    REQUIRE(verify_vdp_control_guest(),
+            "installed VDP control guest proof failed");
     fixture_snapshot = (uint8_t *)malloc(CV_CARTRIDGE_SIZE_BYTES);
     REQUIRE(fixture_snapshot != NULL, "could not allocate original fixture sentinel");
     memcpy(fixture_snapshot, fixture, CV_CARTRIDGE_SIZE_BYTES);
@@ -730,8 +1006,8 @@ int main(int argc, char **argv) {
             "installed package does not advertise copied indexed frames");
     REQUIRE((capabilities & (CV_CAP_VIDEO_TEXT | CV_CAP_VIDEO_MULTICOLOR)) ==
                     (CV_CAP_VIDEO_TEXT | CV_CAP_VIDEO_MULTICOLOR) &&
-                CV_BEHAVIOR_REVISION == 3,
-            "installed package does not advertise Text and Multicolor at behavior revision 3");
+                CV_BEHAVIOR_REVISION == 4,
+            "installed package does not advertise Text and Multicolor at behavior revision 4");
     REQUIRE(expect_not_ready(split_machine, pixels, &info, "before guest progress"),
             "video must not be available before the first completed field");
 

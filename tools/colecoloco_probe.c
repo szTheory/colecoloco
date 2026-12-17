@@ -2,7 +2,7 @@
  * ColecoLoco headless cold-boot probe.
  *
  * Boots the normal firmware route with a caller-supplied 8 KiB BIOS and a flat
- * cartridge, advances one field at a time, and reports the first refused field
+ * or MegaCart cartridge (chosen by size alone), advances one field at a time, and reports the first refused field
  * or a no-refusal result. It prints only sizes, modes, frames and ticks; it
  * never prints a caller-supplied path, cartridge name, byte or hash.
  *
@@ -92,8 +92,17 @@ static const char *video_refusal_name(uint32_t reason) {
     }
 }
 
+static int megacart_cartridge_size(size_t size) {
+    return size == (size_t)CV_MEGACART_SIZE_64K_BYTES ||
+           size == (size_t)CV_MEGACART_SIZE_128K_BYTES ||
+           size == (size_t)CV_MEGACART_SIZE_256K_BYTES ||
+           size == (size_t)CV_MEGACART_SIZE_512K_BYTES ||
+           size == (size_t)CV_MEGACART_SIZE_1024K_BYTES;
+}
+
 static int admitted_cartridge_size(size_t size) {
-    return size == (size_t)CV_CARTRIDGE_SIZE_8K_BYTES ||
+    return megacart_cartridge_size(size) ||
+           size == (size_t)CV_CARTRIDGE_SIZE_8K_BYTES ||
            size == (size_t)CV_CARTRIDGE_SIZE_16K_BYTES ||
            size == (size_t)CV_CARTRIDGE_SIZE_24K_BYTES ||
            size == (size_t)CV_CARTRIDGE_SIZE_BYTES;
@@ -236,7 +245,10 @@ static int run_machine(const uint8_t *bios, const uint8_t *cartridge, size_t car
         out->status = (int)status;
         goto cleanup;
     }
-    status = cv_machine_load_flat_cartridge(machine, (cv_byte_span){cartridge, cart_size});
+    /* The host picks the loader by size; the core does not detect the board. */
+    status = megacart_cartridge_size(cart_size)
+                 ? cv_machine_load_megacart(machine, (cv_byte_span){cartridge, cart_size})
+                 : cv_machine_load_flat_cartridge(machine, (cv_byte_span){cartridge, cart_size});
     if (status != CV_STATUS_OK) {
         out->stage = STAGE_LOAD;
         out->status = (int)status;
@@ -342,7 +354,8 @@ static int probe_run(const char *bios_path, const char *cart_path, unsigned fram
         goto cleanup;
     }
     if (!read_admitted_cartridge(cart_path, &cartridge, &cart_size)) {
-        fprintf(stderr, "probe: cartridge must be 8192, 16384, 24576 or 32768 bytes\n");
+        fprintf(stderr, "probe: cartridge must be 8192, 16384, 24576, 32768, 65536, "
+                        "131072, 262144, 524288 or 1048576 bytes\n");
         goto cleanup;
     }
     if (run_machine(bios, cartridge, cart_size, frames, timing, 0, out) != 0) {
@@ -523,6 +536,11 @@ static const char *size_class_name(size_t size) {
         case CV_CARTRIDGE_SIZE_8K_BYTES: return "8K";
         case CV_CARTRIDGE_SIZE_16K_BYTES: return "16K";
         case CV_CARTRIDGE_SIZE_24K_BYTES: return "24K";
+        case CV_MEGACART_SIZE_64K_BYTES: return "64K";
+        case CV_MEGACART_SIZE_128K_BYTES: return "128K";
+        case CV_MEGACART_SIZE_256K_BYTES: return "256K";
+        case CV_MEGACART_SIZE_512K_BYTES: return "512K";
+        case CV_MEGACART_SIZE_1024K_BYTES: return "1024K";
         default: return "32K";
     }
 }
@@ -721,7 +739,8 @@ static int run_scan(const char *folder, const char *bios_path, unsigned frames) 
     }
     counts.entries = (unsigned)count;
 
-    printf("probe dir-scan frames=%u\n", frames);
+    printf("probe dir-scan frames=%u core_version=%s behavior_revision=%u\n",
+           frames, CV_VERSION_STRING, (unsigned int)CV_BEHAVIOR_REVISION);
     if (bios == NULL) {
         if (bios_candidates == 1) {
             if (!read_candidate(dirfd, entries[bios_index].name, (size_t)CV_FIRMWARE_SIZE_BYTES,

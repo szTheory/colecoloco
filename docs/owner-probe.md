@@ -13,6 +13,19 @@ ColecoLoco includes no BIOS: you supply your own.
 - The probe program, which sits next to the libretro core in the unpacked
   release folder.
 
+The probe in the 0.6.0-preview.1 and earlier releases does not run MegaCart
+images. The probe in the 0.7.0-preview.1 release, or one built from ColecoLoco
+0.7.0 or later source, does. To build it from source, run this in the source
+folder:
+
+```text
+cmake -S . -B build
+cmake --build build --target colecoloco_probe
+```
+
+With the default single-configuration generators on Linux and macOS, the probe
+is `build/colecoloco_probe`. Use that path in place of `colecoloco_probe` below.
+
 ## Run
 
 `--dir` works on POSIX systems only (Linux and macOS), not on Windows.
@@ -34,18 +47,26 @@ Options:
 
 ## Reading the report
 
-The first line is a header (`probe dir-scan`). A `bios` line says whether a BIOS was found
-(`found`, `missing`, `ambiguous` or `unreadable`). Each candidate then gets a
-`row` line, and a `summary` line closes the report.
+The first line (`probe dir-scan`) gives the field budget, the compiled
+`core_version` and its `behavior_revision`. The version comes from the linked
+core's build. The behavior revision tracks changes to guest-visible output.
+A preview tag identifies the distributed package and can include a suffix such
+as `-preview.1`. Record it separately if you know it.
+
+A `bios` line says whether a BIOS was found (`found`, `missing`, `ambiguous` or
+`unreadable`). Each candidate then gets a `row` line, and a `summary` line
+closes the report.
 
 A row has these fields:
 
 - `ordinal`: the position of the file in the folder listing (see below).
-- `size`: 8K, 16K, 24K or 32K.
+- `size`: 8K, 16K, 24K, 32K, 64K, 128K, 256K, 512K or 1024K.
 - `result`: what happened.
 - `frames`: how many fields ran before the run ended.
 - `mode`: the video mode on the last field.
-- `first_drawn`: the first field that drew a visible pixel, or `none`.
+- `first_drawn`: the first completed core field with any indexed pixel above 1
+  (indices 0 and 1 are black), or `none`. This is a guest field number. Boot
+  completion and frontend display timing are separate measurements.
 - `reason`: why the core refused, or `none`.
 - `stage`: on an error row, where it failed (read, create, load or advance).
 
@@ -76,15 +97,16 @@ Keep that mapping to yourself; do not paste it.
 
 ## What to paste
 
-Paste the whole output. Add the ColecoLoco version string from the release
-name.
+Paste the whole output, including the header. Add the preview tag from the
+package name if available.
 
 ## Result template
 
 ```text
 Status: Not run
 Date:
-ColecoLoco version:
+Preview tag (if known):
+Report header:
 Flags used (not the folder):
 bios line:
 summary line:
@@ -98,9 +120,14 @@ pasted its output.
 ## Limits
 
 - Matching is by size only.
-- Only flat 8, 16, 24 and 32 KiB cartridges on the base NTSC machine are run.
-  Larger or other files are skipped and counted. At most 256 cartridges run per
-  scan; the rest are counted as `not_run`.
-- Bank-switched boards, the Super Game Module, ADAM and expansion hardware are
-  not covered.
+- Flat cartridges of 8, 16, 24 and 32 KiB and images of 64, 128, 256, 512 or
+  1024 KiB are run on the base NTSC machine. Other files are skipped and
+  counted. At most 256 cartridges run per scan; the rest are counted as
+  `not_run`.
+- An image of one of those five sizes is run as MegaCart. A different
+  bank-switched board of one of those sizes is also loaded as MegaCart, and its
+  row says nothing about that board.
+- MegaCart behavior follows MAME and is not measured on hardware.
+- Other bank-switched boards, the Super Game Module, ADAM and expansion
+  hardware are not covered.
 - The report is not a compatibility claim.

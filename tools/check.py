@@ -26,12 +26,12 @@ import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOFTWARE_VERSION = "0.6.0"
+SOFTWARE_VERSION = "0.7.0"
 # The request the installed package must refuse as newer: one patch ahead.
 NEWER_VERSION = "{}.{}.{}".format(*SOFTWARE_VERSION.split(".")[:2],
                                   int(SOFTWARE_VERSION.split(".")[2]) + 1)
 EXPECTED_CPU_SHA256 = "6ca70ffd91b1bdbaf00f7a41e7092b326145fd1c95dcdd7bb01183370de734f3"
-CONSUMER_FILES = ("CMakeLists.txt", "main.c", "video.c", "input.c", "av.c", "boot.c", "game.c")
+CONSUMER_FILES = ("CMakeLists.txt", "main.c", "video.c", "input.c", "av.c", "boot.c", "game.c", "relay.c")
 BENCHMARK_CONSUMER_FILES = CONSUMER_FILES + ("benchmark.c",)
 CONSUMER_TARGETS = (
     ("colecoloco_consumer", "", "ram"),
@@ -40,13 +40,15 @@ CONSUMER_TARGETS = (
     ("colecoloco_av_consumer", "av.bin", "av"),
     ("colecoloco_boot_consumer", "", "boot"),
     ("colecoloco_game_consumer", "", "game"),
+    ("colecoloco_relay_consumer", "", "relay"),
 )
 DIAGNOSTIC_IMAGES = (
     "shim.bin", "cartridge.bin", "video.bin", "input.bin", "adapter-input.bin",
     "adapter-refused.bin",
-    "av.bin", "gem-grid.bin",
+    "av.bin", "gem-grid.bin", "signal-relay.bin",
     "gem-grid-counter-wrap.bin",
     "cartridge-8k.bin", "cartridge-16k.bin", "cartridge-24k.bin",
+    "cartridge-megacart-64k.bin",
     "video-sprites.bin", "video-graphics-ii.bin",
     "firmware.bin", "firmware-alt.bin", "boot-a.bin", "boot-b.bin",
     "firmware-loop.bin", "boot-bad-signature.bin", "boot-bad-pointer.bin",
@@ -78,6 +80,7 @@ POST_QUALIFICATION_FIXTURE_IMAGES = (
     "bios-like-bad-header-cart.bin",
     "bios-like-no-nmi-firmware.bin",
     "bios-like-no-nmi-cart.bin",
+    "cartridge-megacart-64k.bin",
 )
 # Image names that are no longer built. A valid prior report may still list
 # exactly these install-relative basenames when it is replaced.
@@ -101,13 +104,16 @@ PACKAGE_INTEGRITY_CASES = (
 )
 INCREMENTAL_SOURCE_FILES = (
     "CMakeLists.txt", "cmake/ColecoLocoConfig.cmake.in", "cmake/build-identity.json.in",
-    "docs/gem-grid.md", "fixtures/emit.py", "tests/consumer/av.c", "tests/consumer/boot.c",
-    "tests/consumer/game.c", "src/core.c", "src/cpu_bus.c",
+    "docs/gem-grid.md", "docs/signal-relay.md", "fixtures/emit.py", "tests/consumer/av.c", "tests/consumer/boot.c",
+    "tests/consumer/game.c", "tests/consumer/relay.c", "src/core.c", "src/cpu_bus.c",
     "src/vdp.c", "src/input.c", "src/psg.c", "src/state.c", "tools/colecoloco_probe.c",
 )
 CONSUMER_SUCCESS = (
     "installed consumer: passed synthetic reset, literal RAM oracle, exact budget and HALT continuation"
 )
+MEGACART_PROOF = "MEGACART_PROOF bank-switching-state-and-reset:passed"
+RELAY_PROOF = "RELAY_PROOF match-both-winners-draw-restart-two-ports-text-pcm:passed"
+RELAY_CONTROLS = ("wrong-frame", "wrong-audio", "omit-proof")
 CONSUMER_LIFECYCLE_SUCCESS = "installed consumer: passed public reset and two-machine isolation"
 VIDEO_CONSUMER_SUCCESS = "VIDEO_PROOF palette-frame-and-vdp-nmi:passed"
 INPUT_CONSUMER_SUCCESS = "INPUT_PROOF two-port-scans-and-pixels:passed"
@@ -932,6 +938,12 @@ def generate_and_verify_fixtures(build_dir: Path) -> dict:
         raise CheckFailure("fixture emitter source digest does not match its manifest")
     if generated["invocation"] != expected["emitter"]["invocation"]:
         raise CheckFailure("fixture generation invocation differs from the recorded recipe")
+    relay_sources = expected.get("signal_relay", {}).get("expectation_sources")
+    if relay_sources != {
+        path: sha256((ROOT / path).read_bytes())
+        for path in ("docs/signal-relay.md", "tests/consumer/relay.c")
+    }:
+        raise CheckFailure("Signal Relay oracle provenance differs from its admitted sources")
     expected_av_evidence = expected.get("av_oracle", {}).get("test_evidence")
     if not isinstance(expected_av_evidence, dict) or generated.get("av_test_evidence") != expected_av_evidence:
         raise CheckFailure("generated A/V probe or replay ancestry differs from the fixture manifest")
@@ -1223,7 +1235,8 @@ INSTALLED_STALE_CLAIMS = (
     "fourteen CTest cases", "eleven-contract",
     "sixteen-test", "sixteen CTest cases", "Sixteen CTest",
     "81 normal records", "exactly 81 records", "81 IDs",
-    "93 normal records", "exactly 93 records", "93 IDs")
+    "93 normal records", "exactly 93 records", "93 IDs",
+    "pure function of the schema", "adapter does not support MegaCart")
 
 PUBLIC_STALE_CLAIMS = (
     "Text, Multicolor and external video are refused",
@@ -1234,7 +1247,9 @@ PUBLIC_STALE_CLAIMS = (
 PUBLIC_TEXT_FILES = ("README.md", "CHANGELOG.md", "libretro/colecoloco_libretro.info",
                      "docs/libfuturo-onboarding.md")
 PROBE_HOWTO_PHRASES = ("colecoloco_probe --dir", "never prints", "LC_ALL=C ls -A1",
-                       "Result template", "exit code 3", "not a compatibility claim", "8192")
+                       "Result template", "exit code 3", "not a compatibility claim", "8192",
+                       "core_version", "behavior_revision", "preview tag", "indexed pixel above 1",
+                       "MegaCart")
 
 
 def _probe_howto_forbidden() -> tuple:
@@ -1293,10 +1308,12 @@ def verify_docs_claims(docs_dir: Path) -> None:
         # Only these sentences may still name an older version; every other mention is stale.
         remainder = " ".join(text.split())
         for historical in ("state saved by version 0.3.0 or 0.4.0",
-                           "state saved by version 0.3.0, 0.4.0 or 0.5.0",
-                           "pinned to exact 0.5.0"):
+                           "state saved by version 0.3.0, 0.4.0, 0.5.0 or 0.6.0",
+                           "pinned to exact 0.5.0",
+                           "pinned to exact 0.6.0",
+                           "v0.6.0-preview.1"):
             remainder = remainder.replace(historical, "")
-        for superseded in ("0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0"):
+        for superseded in ("0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0"):
             if superseded in remainder:
                 raise CheckFailure(
                     f"installed {name} still states the superseded {superseded} version")
@@ -1319,10 +1336,11 @@ def verify_docs_claims(docs_dir: Path) -> None:
                 raise CheckFailure(
                     f"installed {name} retains a stale claim: {stale}")
     for doc_name, phrases in (
-            ("supported-behavior.md", ("behavior revision 3",
+            ("supported-behavior.md", ("behavior revision 4",
+                                       "the first control-port write changes the low VRAM address byte immediately",
                                        "A register write sets the VRAM address",
                                        "model-derived")),
-            ("native-api.md", ("Revision 3",)),
+            ("native-api.md", ("Revision 3", "Revision 4", "a pending command")),
             ("verification.md", ("noise start-up phase",
                                  "end of the last active line",
                                  "hosted run of the check workflow passed"))):
@@ -1339,6 +1357,23 @@ def verify_docs_claims(docs_dir: Path) -> None:
                    "not measured", "CV_NTSC_FIELD_TICKS"):
         if needle not in native:
             raise CheckFailure(f"installed native-api.md omits the required claim: {needle}")
+    for name, needles in (
+            ("native-api.md", ("cv_machine_load_megacart", "CV_CAP_MEGACART",
+                               "CV_STATE_SCHEMA_VERSION_MEGACART")),
+            ("supported-behavior.md", ())):
+        normalized_doc = " ".join(docs[name].split())
+        for needle in needles + (
+                "MegaCart behavior follows MAME and is not measured on hardware.",
+                "The libretro adapter loads MegaCart images of 64, 128, 256, 512 or "
+                "1024 KiB, chosen by size alone.",
+                "A 1 MiB file loads as MegaCart, although MAME treats a loose 1 MiB "
+                "file as an X-in-1 multicart, which is not supported.",
+                "A truncated dump whose length is one of the MegaCart sizes loads with "
+                "the wrong fixed bank.",
+                "No MegaCart game has been run and no MegaCart hardware measurement "
+                "has been made."):
+            if needle not in normalized_doc:
+                raise CheckFailure(f"installed {name} omits the required claim: {needle}")
     combined_docs = "\n".join(docs.values())
     for needle in ("cv_machine_get_state_size", "cv_machine_save_state",
                    "cv_machine_load_state", "cv_machine_get_memory_span",
@@ -1395,7 +1430,7 @@ def verify_installed_diagnostic(data_dir: Path, prefix: Path, build_dir: Path,
         "manifest.json", "manifest.generated.json", "third_party/manifest.json",
         "NOTICE.z80", "LOCAL-USE.md", "build-identity.json",
         "docs/native-api.md", "docs/verification.md", "docs/supported-behavior.md",
-        "docs/gem-grid.md",
+        "docs/gem-grid.md", "docs/signal-relay.md",
         "sources/fixtures/emit.py",
         *(f"sources/tests/consumer/{name}" for name in CONSUMER_FILES),
     }
@@ -1454,6 +1489,7 @@ def verify_installed_diagnostic(data_dir: Path, prefix: Path, build_dir: Path,
     for installed_name, source_path in source_pairs:
         verify_installed_source_copy(data_dir, installed_name, source_path)
     verify_installed_game_rules(data_dir, checked_manifest)
+    verify_installed_source_copy(data_dir, "docs/signal-relay.md", ROOT / "docs/signal-relay.md")
     if sha256((data_dir / "sources/fixtures/emit.py").read_bytes()) != checked_manifest["source"]["sha256"]:
         raise CheckFailure("installed fixture emitter identity differs from checked provenance")
     av_source = checked_manifest.get("av_oracle", {}).get("test_evidence", {}).get("consumer_source", {})
@@ -2142,7 +2178,7 @@ def version_compatibility_controls(prefix: Path, work: Path) -> list[dict]:
         raise CheckFailure("version control cannot resolve one installed package config")
     records = []
     cases = ((None, True, "unversioned"), (f"{SOFTWARE_VERSION} EXACT", True, "exact"),
-             ("0.5.0", False, "older"), (NEWER_VERSION, False, "newer"))
+             ("0.6.0", False, "older"), (NEWER_VERSION, False, "newer"))
     for request, should_pass, label in cases:
         source = work / f"version-{label}-source"
         build = work / f"version-{label}-build"
@@ -2278,6 +2314,9 @@ def validate_cartridge_consumer_output(stdout: str, stderr: str, label: str) -> 
             f"installed cartridge consumer reported a wrong size/refusal/capability result "
             f"for {label} run: sizes={sizes}, admitted={admitted_text}, "
             f"refused={refused}, capability_bits={capability_text}")
+    if stdout.splitlines().count(MEGACART_PROOF) != 1:
+        raise CheckFailure(
+            f"installed consumer omitted megacart bank-switching proof for {label} run")
     return {
         "package": label,
         "status": "passed",
@@ -2722,6 +2761,38 @@ def validate_benchmark_output(stdout: str, stderr: str) -> dict:
         raise CheckFailure("benchmark result has missing or malformed nested fields") from error
 
 
+def validate_relay_output(stdout: str, stderr: str, label: str) -> dict:
+    if stdout.splitlines() != [RELAY_PROOF] or stderr:
+        raise CheckFailure(f"Signal Relay proof missing or invalid for {label}")
+    return {"package": label, "status": "passed", "proof": RELAY_PROOF}
+
+
+def check_source_relay(build: Path) -> dict:
+    consumer = build / ("Release/test_relay.exe" if sys.platform == "win32" else "test_relay")
+    command = [str(consumer), str(build / "generated/fixtures")]
+    positive = run(command, cwd=build)
+    proof = validate_relay_output(positive.stdout, positive.stderr, "source")
+    controls = []
+    for control, diagnostic in zip(RELAY_CONTROLS, (
+        "signal relay: title pixel mismatch at 0,0",
+        "signal relay: both-score PCM mismatch at sample 0",
+    )):
+        result = capture_process([*command, f"--{control}"], cwd=build, timeout=60)
+        if result.returncode != 1 or result.stdout or result.stderr.splitlines() != [diagnostic]:
+            raise CheckFailure(f"Signal Relay {control} control failed for an unexpected reason")
+        controls.append(control)
+    omitted = run([*command, "--omit-proof"], cwd=build)
+    if omitted.stdout or omitted.stderr:
+        raise CheckFailure("Signal Relay omit-proof control did not omit just the proof")
+    try:
+        validate_relay_output(omitted.stdout, omitted.stderr, "omission control")
+    except CheckFailure:
+        controls.append("omit-proof")
+    else:
+        raise CheckFailure("Signal Relay accepted a run without proof")
+    return {"run": proof, "controls": controls}
+
+
 def configure_and_run_consumer(consumer_source: Path, fixture: Path, prefix: Path,
                                work: Path, label: str,
                                video_fixture: Path | None = None,
@@ -2754,6 +2825,7 @@ def configure_and_run_consumer(consumer_source: Path, fixture: Path, prefix: Pat
     package_dir = package_configs[0].parent
     configure = [
         "cmake", "-S", str(source_copy), "-B", str(build),
+        "-DCMAKE_BUILD_TYPE=Release",
         f"-DColecoLoco_DIR={package_dir}",
         f"-DCMAKE_PREFIX_PATH={prefix}",
         "-DCMAKE_FIND_USE_PACKAGE_REGISTRY=FALSE",
@@ -2774,7 +2846,7 @@ def configure_and_run_consumer(consumer_source: Path, fixture: Path, prefix: Pat
             raise CheckFailure(
                 f"installed {result_key} consumer received data outside its prefix: "
                 f"{executable_fixture} (prefix {prefix.resolve()})")
-        if (not executable_fixture.is_dir() if result_key in ("boot", "game", "ram", "video")
+        if (not executable_fixture.is_dir() if not fixture_name
                 else not executable_fixture.is_file()):
             raise CheckFailure(f"installed {result_key} data is missing from its package prefix")
         executable = build / target
@@ -2790,6 +2862,8 @@ def configure_and_run_consumer(consumer_source: Path, fixture: Path, prefix: Pat
             outputs[result_key] = validate_consumer_output(result.stdout, result.stderr, label)
             outputs["cartridge_result"] = validate_cartridge_consumer_output(
                 result.stdout, result.stderr, label)
+        elif result_key == "relay":
+            outputs["relay_result"] = validate_relay_output(result.stdout, result.stderr, label)
         elif result_key == "boot":
             outputs[result_key] = result.stdout.strip()
             outputs["boot_result"] = validate_boot_consumer_output(result.stdout, result.stderr, label)
@@ -3362,7 +3436,7 @@ def _validate_archive_roundtrip(roundtrip: object, software_version: str) -> Non
     }
     if software_version == "0.1.0":
         expected_keys = base_keys
-    elif software_version in ("0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0"):
+    elif software_version in ("0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.7.0"):
         expected_keys = base_keys | {"cartridge_result", "video_modes_result"}
     else:
         raise CheckFailure(f"archive round-trip software version is not admitted: {software_version!r}")
@@ -3378,7 +3452,7 @@ def _validate_archive_roundtrip(roundtrip: object, software_version: str) -> Non
     _validate_exact_json_value(
         roundtrip["controls"], {name: "passed" for name in PACKAGE_ARCHIVE_CONTROL_NAMES},
         "archive refusal controls")
-    if software_version in ("0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0"):
+    if software_version in ("0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.7.0"):
         _validate_exact_json_value(roundtrip["cartridge_result"],
                                    _expected_archive_cartridge_result(),
                                    "archive cartridge proof")
@@ -3456,7 +3530,7 @@ def _validate_archive_payload_shape(payload: dict, expected_payload: dict,
             raise CheckFailure("previous package qualification payload has an unexpected path type")
 
 
-ALLOWED_PRIOR_VERSIONS = ("0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0")
+ALLOWED_PRIOR_VERSIONS = ("0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.7.0")
 
 
 def _expected_archive_name(target: dict, digest: str, version: str) -> str:
@@ -3492,6 +3566,10 @@ def validate_existing_qualification_report(report_path: Path, qualification: Pat
     if expected_payload is not None:
         allowed_missing = {key for key in expected_payload
                            if PurePosixPath(key).name in POST_QUALIFICATION_FIXTURE_IMAGES}
+        allowed_missing |= {
+            key for key in expected_payload if PurePosixPath(key).name in
+            ("signal-relay.bin", "signal-relay.md", "relay.c")
+        }
         if version == "0.1.0":
             allowed_missing |= {key for key in expected_payload
                                 if PurePosixPath(key).name in MULTI_SIZE_FIXTURE_IMAGES}
@@ -3949,6 +4027,8 @@ def installed_tracer(build_dir: Path, install_prefix: Path | None, fixture: Path
             "core_marker_detection": False,
         },
         "consumer_output": [installed_output, relocated_output],
+        "signal_relay": [output["relay_result"]
+                         for output in (installed_output, relocated_output)],
         "normal_firmware": {
             "fixtures": {
                 name: generated_manifest["artifacts"][name]
@@ -4316,6 +4396,7 @@ def canonical_check(build_dir: Path) -> dict:
          f"-DCMAKE_INSTALL_PREFIX={build_dir / 'install'}"], cwd=ROOT)
     run(["cmake", "--build", str(build_dir)], cwd=ROOT, timeout=90)
     build_seconds = time.perf_counter() - build_started
+    source_relay = check_source_relay(build_dir)
     check_ctest_inventory(build_dir, inventory["required_ctest"])
     ctest_started = time.perf_counter()
     ctest_result = run(["ctest", "--test-dir", str(build_dir), "--verbose", "--output-on-failure",
@@ -4340,6 +4421,13 @@ def canonical_check(build_dir: Path) -> dict:
     tracer = load_json(evidence_path)
     if [entry.get("status") for entry in tracer.get("runs", [])] != ["passed", "passed"]:
         raise CheckFailure("installed and relocated package evidence is incomplete")
+    installed_relay = tracer.get("signal_relay")
+    expected_relay = [
+        {"package": label, "status": "passed", "proof": RELAY_PROOF}
+        for label in ("installed", "relocated")
+    ]
+    if installed_relay != expected_relay or source_relay["controls"] != list(RELAY_CONTROLS):
+        raise CheckFailure("Signal Relay proof or causal control inventory is incomplete")
     guest = tracer.get("guest", {})
     if guest.get("status") != "passed" or guest.get("core_marker_detection") is not False:
         raise CheckFailure("installed guest evidence is missing or core owns diagnostic completion")
@@ -4440,7 +4528,7 @@ def canonical_check(build_dir: Path) -> dict:
                 actual.get("size") != record.get("size") or actual.get("sha256") != record.get("sha256")):
             raise CheckFailure(f"installed package evidence lost independent image identity for {name}")
     expected_version_requests = [
-        "unversioned", f"{SOFTWARE_VERSION} EXACT", "0.5.0", NEWER_VERSION]
+        "unversioned", f"{SOFTWARE_VERSION} EXACT", "0.6.0", NEWER_VERSION]
     version_cases = package_data.get("version_cases")
     if (not isinstance(version_cases, list) or
             [case.get("request") for case in version_cases if isinstance(case, dict)] != expected_version_requests or
@@ -4704,6 +4792,10 @@ def canonical_check(build_dir: Path) -> dict:
         "runner": "python3 tools/check.py",
         "status": "passed",
         "records": records + sanitizer_records,
+        "signal_relay": {
+            "runs": [source_relay["run"], *installed_relay],
+            "controls": source_relay["controls"],
+        },
         "sanitizers": sanitizer_records,
         "ctest": {"required": inventory["required_ctest"], "status": "passed"},
         "cpu_sha256": cpu_hash,

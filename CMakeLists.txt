@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(ColecoLoco VERSION 0.6.0 LANGUAGES C)
+project(ColecoLoco VERSION 0.7.0 LANGUAGES C)
 
 # Tests, tools, install rules and packaging belong to a top-level build only. A
 # parent that adds this directory gets the library and nothing else.
@@ -58,6 +58,7 @@ if(COLECOLOCO_DIAGNOSTICS)
     set(COLECO_CARTRIDGE_8K_BIN "${COLECO_FIXTURE_DIR}/cartridge-8k.bin")
     set(COLECO_CARTRIDGE_16K_BIN "${COLECO_FIXTURE_DIR}/cartridge-16k.bin")
     set(COLECO_CARTRIDGE_24K_BIN "${COLECO_FIXTURE_DIR}/cartridge-24k.bin")
+    set(COLECO_CARTRIDGE_MEGACART_BIN "${COLECO_FIXTURE_DIR}/cartridge-megacart-64k.bin")
     set(COLECO_VIDEO_BIN "${COLECO_FIXTURE_DIR}/video.bin")
     set(COLECO_VIDEO_SPRITES_BIN "${COLECO_FIXTURE_DIR}/video-sprites.bin")
     set(COLECO_VIDEO_GRAPHICS_II_BIN "${COLECO_FIXTURE_DIR}/video-graphics-ii.bin")
@@ -65,6 +66,7 @@ if(COLECOLOCO_DIAGNOSTICS)
     set(COLECO_ADAPTER_INPUT_BIN "${COLECO_FIXTURE_DIR}/adapter-input.bin")
     set(COLECO_ADAPTER_REFUSED_BIN "${COLECO_FIXTURE_DIR}/adapter-refused.bin")
     set(COLECO_AV_BIN "${COLECO_FIXTURE_DIR}/av.bin")
+    set(COLECO_RELAY_BIN "${COLECO_FIXTURE_DIR}/signal-relay.bin")
     set(COLECO_GAME_BIN "${COLECO_FIXTURE_DIR}/gem-grid.bin")
     set(COLECO_GAME_COUNTER_WRAP_BIN "${COLECO_FIXTURE_DIR}/gem-grid-counter-wrap.bin")
     set(COLECO_FIRMWARE_BIN "${COLECO_FIXTURE_DIR}/firmware.bin")
@@ -102,11 +104,12 @@ if(COLECOLOCO_DIAGNOSTICS)
         OUTPUT "${COLECO_SHIM_INCLUDE}" "${COLECO_SHIM_BIN}" "${COLECO_CARTRIDGE_BIN}"
                "${COLECO_CARTRIDGE_8K_BIN}" "${COLECO_CARTRIDGE_16K_BIN}"
                "${COLECO_CARTRIDGE_24K_BIN}"
+               "${COLECO_CARTRIDGE_MEGACART_BIN}"
                "${COLECO_VIDEO_BIN}" "${COLECO_VIDEO_SPRITES_BIN}"
                "${COLECO_VIDEO_GRAPHICS_II_BIN}"
                "${COLECO_INPUT_BIN}" "${COLECO_ADAPTER_INPUT_BIN}"
                "${COLECO_ADAPTER_REFUSED_BIN}"
-               "${COLECO_AV_BIN}" "${COLECO_GAME_BIN}"
+               "${COLECO_AV_BIN}" "${COLECO_GAME_BIN}" "${COLECO_RELAY_BIN}"
                "${COLECO_GAME_COUNTER_WRAP_BIN}"
                "${COLECO_FIRMWARE_BIN}" "${COLECO_FIRMWARE_ALT_BIN}"
                "${COLECO_BOOT_A_BIN}" "${COLECO_BOOT_B_BIN}"
@@ -134,12 +137,14 @@ if(COLECOLOCO_DIAGNOSTICS)
         "${COLECO_SHIM_INCLUDE}" "${COLECO_SHIM_BIN}" "${COLECO_CARTRIDGE_BIN}"
         "${COLECO_CARTRIDGE_8K_BIN}" "${COLECO_CARTRIDGE_16K_BIN}"
         "${COLECO_CARTRIDGE_24K_BIN}"
+        "${COLECO_CARTRIDGE_MEGACART_BIN}"
         "${COLECO_VIDEO_BIN}" "${COLECO_VIDEO_SPRITES_BIN}"
         "${COLECO_VIDEO_GRAPHICS_II_BIN}"
         "${COLECO_INPUT_BIN}" "${COLECO_ADAPTER_INPUT_BIN}"
         "${COLECO_ADAPTER_REFUSED_BIN}"
         "${COLECO_AV_BIN}"
         "${COLECO_GAME_BIN}"
+        "${COLECO_RELAY_BIN}"
         "${COLECO_GAME_COUNTER_WRAP_BIN}"
         "${COLECO_FIRMWARE_BIN}" "${COLECO_FIRMWARE_ALT_BIN}"
         "${COLECO_BOOT_A_BIN}" "${COLECO_BOOT_B_BIN}"
@@ -247,6 +252,7 @@ if(COLECOLOCO_TOP_LEVEL)
             "${COLECO_CARTRIDGE_8K_BIN}"
             "${COLECO_CARTRIDGE_16K_BIN}"
             "${COLECO_CARTRIDGE_24K_BIN}"
+            "${COLECO_CARTRIDGE_MEGACART_BIN}"
             "${COLECO_VIDEO_BIN}"
             "${COLECO_VIDEO_SPRITES_BIN}"
             "${COLECO_VIDEO_GRAPHICS_II_BIN}"
@@ -255,6 +261,7 @@ if(COLECOLOCO_TOP_LEVEL)
             "${COLECO_ADAPTER_REFUSED_BIN}"
             "${COLECO_AV_BIN}"
             "${COLECO_GAME_BIN}"
+            "${COLECO_RELAY_BIN}"
             "${COLECO_GAME_COUNTER_WRAP_BIN}"
             "${COLECO_FIRMWARE_BIN}"
             "${COLECO_FIRMWARE_ALT_BIN}"
@@ -291,6 +298,7 @@ if(COLECOLOCO_TOP_LEVEL)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer/input.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer/av.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer/game.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer/relay.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer/boot.c"
             DESTINATION "${COLECO_DIAGNOSTIC_INSTALL_DIR}/sources/tests/consumer")
         install(FILES
@@ -298,6 +306,7 @@ if(COLECOLOCO_TOP_LEVEL)
             "${CMAKE_CURRENT_SOURCE_DIR}/docs/verification.md"
             "${CMAKE_CURRENT_SOURCE_DIR}/docs/gem-grid.md"
             "${CMAKE_CURRENT_SOURCE_DIR}/docs/supported-behavior.md"
+            "${CMAKE_CURRENT_SOURCE_DIR}/docs/signal-relay.md"
             DESTINATION "${COLECO_DIAGNOSTIC_DOCDIR}")
     endif()
 endif()
@@ -346,6 +355,17 @@ if(COLECOLOCO_DIAGNOSTICS AND BUILD_TESTING)
         C_STANDARD_REQUIRED YES
         C_EXTENSIONS NO)
     add_test(NAME boot.contract COMMAND test_boot "${COLECO_FIXTURE_DIR}")
+
+    add_executable(test_relay tests/consumer/relay.c)
+    target_link_libraries(test_relay PRIVATE ColecoLoco::core)
+    if(COLECO_SANITIZER_COMPILE_OPTIONS)
+        target_compile_options(test_relay PRIVATE ${COLECO_SANITIZER_COMPILE_OPTIONS})
+        target_link_options(test_relay PRIVATE ${COLECO_SANITIZER_LINK_OPTIONS})
+    endif()
+    set_target_properties(test_relay PROPERTIES
+        C_STANDARD 11
+        C_STANDARD_REQUIRED YES
+        C_EXTENSIONS NO)
 
     add_executable(test_game tests/consumer/game.c)
     target_link_libraries(test_game PRIVATE ColecoLoco::core)

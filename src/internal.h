@@ -21,7 +21,8 @@ _Static_assert(sizeof(CV_VDP_STATE_MAGIC) - 1 == CV_VDP_STATE_MAGIC_SIZE,
 
 /* The single production machine envelope. The header is fixed width and
    little-endian: magic, schema, block count, payload length, flags, guest tick
-   and CRC-32. The payload is the identity block plus six state blocks. */
+   and CRC-32. The payload is the identity block plus six state blocks; MegaCart sessions
+   (schema 2) append the selected bank as a seventh. */
 enum {
     CV_MACHINE_STATE_MAGIC_SIZE = 8,
     CV_MACHINE_STATE_SCHEMA_VERSION = CV_STATE_SCHEMA_VERSION,
@@ -325,6 +326,8 @@ struct cv_machine {
     uint8_t ram[CV_RAM_SIZE_BYTES];
     uint8_t *cartridge;
     uint32_t cartridge_size;
+    /* Selected MegaCart bank; zero for every other cartridge kind. */
+    uint8_t cartridge_bank;
     /* Cached derived identity computed once at firmware/cartridge admission.
        Never serialized; the envelope carries the digest and compares it. */
     uint64_t firmware_digest;
@@ -366,7 +369,7 @@ struct cv_machine {
 
 uint64_t cv_cpu_reset(cv_machine *machine);
 uint64_t cv_cpu_tick(cv_machine *machine);
-uint8_t cv_bus_read_memory(const cv_machine *machine, uint16_t address);
+uint8_t cv_bus_read_memory(cv_machine *machine, uint16_t address);
 void cv_bus_write_memory(cv_machine *machine, uint16_t address, uint8_t value);
 uint8_t cv_bus_read_io(cv_machine *machine, uint16_t port);
 void cv_bus_write_io(cv_machine *machine, uint16_t port, uint8_t value);

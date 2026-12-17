@@ -3482,8 +3482,8 @@ cleanup:
    tests/fixtures/vdp-oracle-v1.json. Model-derived: the TI manual says only that the
    CPU address is destroyed by a register write; MAME and openMSX agree on the value
    ((second & 0x3F) << 8) | first, with no read-ahead.
-   Open unknown, recorded in the manifest: MAME and openMSX also change the address
-   low byte on the first control byte; the core deliberately does not (case 4). */
+   The reported TMS-family behavior applies the first control byte immediately while
+   preserving the current high six address bits (case 4). */
 static int test_register_write_sets_address(void) {
     int result = 1;
     cv_machine *machine = NULL;
@@ -3531,12 +3531,12 @@ static int test_register_write_sets_address(void) {
                 "register write address differs from a frozen table case");
     }
 
-    /* Case 4: a lone first control byte leaves the address alone (open unknown). */
+    /* Case 4: a lone first control byte updates the low byte immediately. */
     machine->vdp.address = UINT16_C(0x1234);
     machine->vdp.control_pending = false;
     (void)service_io(machine, UINT16_C(0x00A1), true, UINT8_C(0xAB));
-    REQUIRE(machine->vdp.address == UINT16_C(0x1234) && machine->vdp.control_pending,
-            "a lone first control byte changed the address");
+    REQUIRE(machine->vdp.address == UINT16_C(0x12AB) && machine->vdp.control_pending,
+            "a lone first control byte did not update the address");
     machine->vdp.control_pending = false;
 
     /* Case 5: no read-ahead; the read buffer keeps its value. */

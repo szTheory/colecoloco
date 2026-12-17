@@ -26,7 +26,7 @@ int main(void) {
         fprintf(stderr, "embedding parent: a public constant changed\n");
         return 1;
     }
-    if (strcmp(CV_VERSION_STRING, "0.6.0") != 0) {
+    if (strcmp(CV_VERSION_STRING, "0.7.0") != 0) {
         fprintf(stderr, "embedding parent: header version is %s\n", CV_VERSION_STRING);
         return 1;
     }

@@ -76,6 +76,7 @@ cv_status cv_machine_reset(cv_machine *machine) {
         return CV_STATUS_INVALID_ARGUMENT;
     }
     machine->guest_ticks = 0;
+    machine->cartridge_bank = 0;
     cv_vdp_reset(machine, false);
     cv_input_reset(machine);
     cv_psg_reset(machine);
@@ -91,19 +92,12 @@ static bool cv_cartridge_size_is_admitted(size_t size) {
     return size == 8192u || size == 16384u || size == 24576u || size == 32768u;
 }
 
-cv_status cv_machine_load_flat_cartridge(cv_machine *machine, cv_byte_span image) {
-    uint8_t *replacement;
+/* Shared by both loaders after admission. The replacement is allocated before
+   the old image is freed, so a failure leaves the session unchanged. */
+static cv_status cv_machine_install_cartridge(cv_machine *machine, cv_byte_span image,
+                                              cv_cartridge_kind kind) {
+    uint8_t *replacement = (uint8_t *)malloc(image.size);
 
-    if (machine == NULL || !cv_span_is_consistent(image)) {
-        return CV_STATUS_INVALID_ARGUMENT;
-    }
-    if (image.size > CV_CART_SIZE) {
-        return CV_STATUS_CONTENT_TOO_LARGE;
-    }
-    if (!cv_cartridge_size_is_admitted(image.size) || image.data == NULL) {
-        return CV_STATUS_CONTENT_INVALID;
-    }
-    replacement = (uint8_t *)malloc(image.size);
     if (replacement == NULL) {
         return CV_STATUS_NO_MEMORY;
     }
@@ -111,7 +105,8 @@ cv_status cv_machine_load_flat_cartridge(cv_machine *machine, cv_byte_span image
     free(machine->cartridge);
     machine->cartridge = replacement;
     machine->cartridge_size = (uint32_t)image.size;
-    machine->cartridge_kind = CV_CARTRIDGE_FLAT_ROM;
+    machine->cartridge_kind = kind;
+    machine->cartridge_bank = 0;
     machine->cartridge_digest = cv_state_fnv1a64(machine->cartridge, image.size);
     memset(machine->ram, 0, sizeof(machine->ram));
     machine->guest_ticks = 0;
@@ -124,6 +119,38 @@ cv_status cv_machine_load_flat_cartridge(cv_machine *machine, cv_byte_span image
     machine->write_serviced = false;
     machine->bus_signature = 0;
     return CV_STATUS_OK;
+}
+
+cv_status cv_machine_load_flat_cartridge(cv_machine *machine, cv_byte_span image) {
+    if (machine == NULL || !cv_span_is_consistent(image)) {
+        return CV_STATUS_INVALID_ARGUMENT;
+    }
+    if (image.size > CV_CART_SIZE) {
+        return CV_STATUS_CONTENT_TOO_LARGE;
+    }
+    if (!cv_cartridge_size_is_admitted(image.size) || image.data == NULL) {
+        return CV_STATUS_CONTENT_INVALID;
+    }
+    return cv_machine_install_cartridge(machine, image, CV_CARTRIDGE_FLAT_ROM);
+}
+
+static bool cv_megacart_size_is_admitted(size_t size) {
+    return size == CV_MEGACART_SIZE_64K_BYTES || size == CV_MEGACART_SIZE_128K_BYTES ||
+           size == CV_MEGACART_SIZE_256K_BYTES || size == CV_MEGACART_SIZE_512K_BYTES ||
+           size == CV_MEGACART_SIZE_1024K_BYTES;
+}
+
+cv_status cv_machine_load_megacart(cv_machine *machine, cv_byte_span image) {
+    if (machine == NULL || !cv_span_is_consistent(image)) {
+        return CV_STATUS_INVALID_ARGUMENT;
+    }
+    if (image.size > CV_MEGACART_SIZE_1024K_BYTES) {
+        return CV_STATUS_CONTENT_TOO_LARGE;
+    }
+    if (!cv_megacart_size_is_admitted(image.size) || image.data == NULL) {
+        return CV_STATUS_CONTENT_INVALID;
+    }
+    return cv_machine_install_cartridge(machine, image, CV_CARTRIDGE_MEGACART);
 }
 
 cv_status cv_machine_get_profile_info(const cv_machine *machine, cv_profile_info *out) {
@@ -154,7 +181,7 @@ cv_status cv_machine_get_capabilities(const cv_machine *machine, cv_capability_m
            CV_CAP_VIDEO_SPRITES | CV_CAP_VIDEO_COLLISION_STATUS |
            CV_CAP_VIDEO_GRAPHICS_II | CV_CAP_FLAT_CARTRIDGE_MULTI_SIZE |
            CV_CAP_SAVE_STATE | CV_CAP_RAM_WRITE | CV_CAP_VIDEO_TEXT |
-           CV_CAP_VIDEO_MULTICOLOR;
+           CV_CAP_VIDEO_MULTICOLOR | CV_CAP_MEGACART;
     return CV_STATUS_OK;
 }
 

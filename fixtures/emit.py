@@ -184,6 +184,56 @@ def emit_sized_cartridge(size: int) -> bytes:
     return bytes(image)
 
 
+def emit_megacart_cartridge() -> bytes:
+    """Emit an original 64 KiB MegaCart guest: three filled banks and a fixed code bank."""
+    banks = [bytearray((value,)) * 16384 for value in (0xA0, 0xA1, 0xA2)]
+    for number, bank in enumerate(banks):
+        bank[0x3000] = 0xB0 + number  # Position marker: $F000 while this bank is selected.
+    banked = b"".join(bytes(bank) for bank in banks)
+    fixed = bytearray(b"\xFF" * 16384)
+    fixed[0x3000] = 0xB3  # Position marker at $B000.
+    fixed[0x3FFF] = 0xC3  # Last fixed byte, $BFFF, just below the switchable window.
+    fixed[0:2] = b"\x55\xAA"  # Harmless LD D,L and XOR D when the shim enters at $8000.
+    fixed[2:5] = bytes((0xC3, 0x10, 0x80))  # JP $8010
+    fixed[0x0A:0x0C] = b"\x10\x80"  # Normal-firmware entry pointer.
+    assembler = Assembler(0x8000, fixed)
+    assembler.pc = 0x8010
+
+    def load_a(address: int) -> None:
+        assembler.emit(0x3A, address & 0xFF, address >> 8)
+
+    def store_a(address: int) -> None:
+        assembler.emit(0x32, address & 0xFF, address >> 8)
+
+    assembler.emit(0xF3)  # DI
+    for offset, address in enumerate((0xC000, 0xFFC1, 0xC000, 0xFFC2, 0xC000, 0xFFC5, 0xFFC0)):
+        load_a(address)
+        store_a(0x6080 + offset)
+    assembler.emit(0x3E, 0xFF)  # LD A,$FF
+    store_a(0xFFC2)  # A write must not select a bank.
+    load_a(0xC000)
+    store_a(0x6087)
+    load_a(0xFFC3)  # Select the last bank; the returned byte is not stored.
+    load_a(0xC000)
+    store_a(0x6088)
+    load_a(0xFFC2)  # Select bank 2 for the window-start and offset reads.
+    for offset, address in enumerate((0xB000, 0xBFFF, 0xF000)):
+        load_a(address)
+        store_a(0x6089 + offset)
+    load_a(0xFFC1)
+    for offset, address in enumerate((0xF000, 0xB000)):
+        load_a(address)
+        store_a(0x608C + offset)
+    load_a(0xFFC2)  # Leave bank 2 selected for the host's reset check.
+    for value in (0x40, 0x81, 0x04, 0x87):  # R1=$40 (display on, IE off); R7=$04.
+        assembler.emit(0x3E, value, 0xD3, 0xA1)
+    assembler.emit(0x3E, 0xA5)
+    store_a(0x60FF)  # Host completion marker last.
+    assembler.emit(0x76)  # HALT
+    assembler.resolve()
+    return banked + bytes(fixed)
+
+
 def emit_adapter_refused_fixture() -> bytes:
     """Build a header-bearing guest that selects external video for the adapter diagnostic.
 
@@ -814,6 +864,201 @@ def emit_gem_grid_fixture(poll_counter_seed: int = 0) -> bytes:
     return bytes(image)
 
 
+def emit_signal_relay() -> bytes:
+    """Build an original two-player Text-mode arrow race."""
+    image = bytearray(8192)
+    image[:2] = b"\x55\xAA"
+    image[0x0A:0x0C] = b"\x00\x81"
+    asm = Assembler(0x8000, image)
+    asm.pc = 0x8100
+    mode, p1, p2, last1, last2, cue, changed = range(0x6100, 0x6107)
+
+    def load(address: int) -> None:
+        asm.emit(0x3A, address & 255, address >> 8)  # LD A,(nn)
+
+    def store(address: int) -> None:
+        asm.emit(0x32, address & 255, address >> 8)  # LD (nn),A
+
+    def output(port: int, value: int) -> None:
+        asm.emit(0x3E, value, 0xD3, port)  # LD A,n; OUT (n),A
+
+    def register(index: int, value: int) -> None:
+        output(0xA1, value)
+        output(0xA1, 0x80 | index)
+
+    def vram(address: int) -> None:
+        output(0xA1, address & 255)
+        output(0xA1, 0x40 | (address >> 8))
+
+    def copy(address: int, label: str, size: int) -> None:
+        vram(address)
+        asm.ld_hl_label(label)
+        asm.emit(0x01, size & 255, size >> 8)  # LD BC,nn
+        asm.call("copy_cells")
+
+    def cell(column: int, row: int) -> int:
+        return 0x1800 + 40 * row + column
+
+    # Original five-column glyphs, MSB-aligned when written to VRAM.
+    glyphs = {
+        "0": "0e11131519110e", "1": "040c040404040e", "2": "0e11010204081f",
+        "3": "1e01010601011e", "A": "0e11111f111111", "C": "0f10101010100f",
+        "D": "1e11111111111e", "E": "1f10101e10101f", "F": "1f10101e101010",
+        "G": "0e11101711110e", "H": "1111111f111111", "I": "0e04040404040e", "L": "1010101010101f",
+        "N": "11191915131311", "O": "0e11111111110e", "P": "1e11111e101010",
+        "R": "1e11111e141211", "S": "0f10100e01011e", "T": "1f040404040404",
+        "W": "1111111515150a", "Y": "11110a04040404", "-": "0000001f000000",
+        "<": "00020408040200", ">": "00080402040800", "/": "01010204081010",
+    }
+    patterns = bytearray(96 * 8)
+    for char, rows in glyphs.items():
+        offset = ord(char) * 8
+        patterns[offset:offset + 7] = bytes(value << 3 for value in bytes.fromhex(rows))
+    names = bytearray(b" " * (40 * 24))
+    for row, column, phrase in (
+        (3, 14, "SIGNAL RELAY"), (6, 11, "FIRST TO 3 POINTS"),
+        (9, 9, "P1  0/3  <"), (13, 9, "P2  0/3  >"),
+        (17, 9, "FIRE TO START"), (20, 9, "FOLLOW THE ARROW"),
+        (8, 8, "-" * 24), (14, 8, "-" * 24),
+    ):
+        offset = row * 40 + column
+        names[offset:offset + len(phrase)] = phrase.encode("ascii")
+
+    # Set period 128 before the first divider/period rollover; all voices start muted.
+    output(0xE0, 0x80)
+    output(0xE0, 0x08)
+    register(1, 0x90)  # Text, 16 KiB, blanked, NMI disabled
+    register(0, 0)
+    register(2, 6)
+    register(4, 0)
+    register(7, 0xF4)
+    copy(0, "patterns", len(patterns))
+    copy(0x1800, "names", len(names))
+    asm.emit(0xAF)  # XOR A
+    for address in range(mode, changed + 1):
+        store(address)
+    output(0xC0, 0)  # Select joystick scan for both ports.
+    register(1, 0xD0)  # Text, display on, NMI disabled.
+
+    asm.label("poll")
+    asm.emit(0xDB, 0xA1, 0xE6, 0x80)  # Read/clear VDP vblank status.
+    asm.jp_z("poll")
+    load(cue)
+    asm.emit(0xB7)  # OR A
+    asm.jp_z("scan")
+    asm.emit(0x3D)  # DEC A
+    store(cue)
+    asm.jp_nz("scan")
+    output(0xE0, 0x9F)
+
+    asm.label("scan")
+    for port, previous, current, old in ((0xE0, last1, 0x47, 0x4F),
+                                         (0xE2, last2, 0x57, 0x5F)):
+        # B/D hold current active-high fire + horizontal direction. C/E hold the prior sample.
+        load(previous)
+        asm.emit(old, 0xDB, port, 0x2F, 0xE6, 0x4A, current)
+        store(previous)
+
+    load(mode)
+    asm.emit(0xFE, 1)
+    asm.jp_z("play")
+    # Fresh fire on either port starts (or restarts) a match.
+    asm.emit(0x79, 0x2F, 0xA0, 0x4F, 0x7B, 0x2F, 0xA2, 0xB1, 0xE6, 0x40)
+    asm.jp_z("poll")
+    asm.emit(0xAF)
+    for address in (p1, p2, cue):
+        store(address)
+    output(0xE0, 0x9F)
+    asm.emit(0x3E, 1)
+    store(mode)
+    asm.jp("draw")
+
+    asm.label("play")
+    asm.emit(0xAF)
+    store(changed)
+    for player, score, current, old, first, second in (
+        ("p1", p1, 0x78, 0xA9, 8, 2), ("p2", p2, 0x7A, 0xAB, 2, 8),
+    ):
+        # Match the requested bit on its rising edge; fire never scores.
+        load(score)
+        asm.emit(0xE6, 1)
+        asm.jp_z(player + "_first")
+        asm.emit(current, old, 0xE6, second, 0xA0 if player == "p1" else 0xA2)
+        asm.jp(player + "_edge")
+        asm.label(player + "_first")
+        asm.emit(current, old, 0xE6, first, 0xA0 if player == "p1" else 0xA2)
+        asm.label(player + "_edge")
+        asm.jp_z(player + "_done")
+        load(score)
+        asm.emit(0x3C)
+        store(score)
+        asm.emit(0x3E, 1)
+        store(changed)
+        asm.label(player + "_done")
+
+    load(changed)
+    asm.emit(0xB7)
+    asm.jp_z("poll")
+    output(0xE0, 0x90)
+    asm.emit(0x3E, 8)
+    store(cue)
+    load(p1)
+    asm.emit(0xFE, 3)
+    asm.jp_nz("check_p2")
+    load(p2)
+    asm.emit(0xFE, 3, 0x3E, 4)  # LD A,4 preserves the comparison flags.
+    asm.jp_z("finish")
+    asm.emit(0x3E, 2)
+    asm.jp("finish")
+    asm.label("check_p2")
+    load(p2)
+    asm.emit(0xFE, 3)
+    asm.jp_nz("draw")
+    asm.emit(0x3E, 3)
+    asm.label("finish")
+    store(mode)
+
+    asm.label("draw")
+    for row, score, first, second in ((9, p1, "<", ">"), (13, p2, ">", "<")):
+        vram(cell(13, row))
+        load(score)
+        asm.emit(0xC6, ord("0"), 0xD3, 0xA0)
+        vram(cell(18, row))
+        load(score)
+        asm.emit(0xE6, 1, 0x3E, ord(first))
+        asm.jp_z(f"arrow_{row}")
+        asm.emit(0x3E, ord(second))
+        asm.label(f"arrow_{row}")
+        asm.emit(0xD3, 0xA0)
+
+    for state, label in ((2, "p1_wins"), (3, "p2_wins"), (4, "drawn")):
+        load(mode)
+        asm.emit(0xFE, state)
+        asm.jp_z(label)
+    copy(cell(9, 17), "active_msg", 22)
+    asm.jp("poll")
+    for label in ("p1_wins", "p2_wins", "drawn"):
+        asm.label(label)
+        copy(cell(9, 17), label + "_msg", 22)
+        asm.jp("poll")
+
+    asm.label("copy_cells")
+    asm.emit(0x7E, 0xD3, 0xA0, 0x23, 0x0B, 0x78, 0xB1)
+    asm.jp_nz("copy_cells")
+    asm.emit(0xC9)
+    for label, message in (("active", "RACE"), ("p1_wins", "P1 WINS  FIRE TO RACE"),
+                           ("p2_wins", "P2 WINS  FIRE TO RACE"),
+                           ("drawn", "DRAW  FIRE TO RACE")):
+        asm.label(label + "_msg")
+        asm.emit(*message.ljust(22).encode("ascii"))
+    asm.label("patterns")
+    asm.emit(*patterns)
+    asm.label("names")
+    asm.emit(*names)
+    asm.resolve()
+    return bytes(image)
+
+
 def emit_video_fixture() -> bytes:
     """Build an original guest that writes one qualified Graphics I field and services VDP NMI."""
     cart = bytearray(32768)
@@ -1439,6 +1684,8 @@ def main() -> int:
     adapter_refused_fixture = emit_adapter_refused_fixture()
     av_fixture = emit_av_fixture()
     game_fixture = emit_gem_grid_fixture()
+    relay = emit_signal_relay()
+    (args.out_dir / "signal-relay.bin").write_bytes(relay)
     game_counter_wrap_fixture = emit_gem_grid_fixture(0xFFFC)
     boot_fixtures = emit_boot_fixtures()
     bios_like_fixtures = {
@@ -1455,6 +1702,7 @@ def main() -> int:
         "cartridge-16k.bin": emit_sized_cartridge(16384),
         "cartridge-24k.bin": emit_sized_cartridge(24576),
     }
+    megacart_fixture = emit_megacart_cartridge()
     sprite_fixture = emit_sprite_status_fixture()
     graphics_ii_fixture = emit_graphics_ii_fixture()
     av_evidence = av_test_evidence(av_fixture)
@@ -1483,6 +1731,7 @@ def main() -> int:
         (args.out_dir / name).write_bytes(image)
     for name, image in sized_fixtures.items():
         (args.out_dir / name).write_bytes(image)
+    (args.out_dir / "cartridge-megacart-64k.bin").write_bytes(megacart_fixture)
     (args.out_dir / "video-sprites.bin").write_bytes(sprite_fixture)
     (args.out_dir / "video-graphics-ii.bin").write_bytes(graphics_ii_fixture)
     args.include.write_text(c_array("cv_original_synthetic_shim", shim), encoding="ascii")
@@ -1506,6 +1755,7 @@ def main() -> int:
             "adapter-refused.bin": {"size": len(adapter_refused_fixture),
                                     "sha256": digest(adapter_refused_fixture)},
             "av.bin": {"size": len(av_fixture), "sha256": digest(av_fixture)},
+            "signal-relay.bin": {"size": len(relay), "sha256": digest(relay)},
             "gem-grid.bin": {"size": len(game_fixture), "sha256": digest(game_fixture)},
             "gem-grid-counter-wrap.bin": {
                 "size": len(game_counter_wrap_fixture),
@@ -1517,6 +1767,8 @@ def main() -> int:
                for name, image in bios_like_fixtures.items()},
             **{name: {"size": len(image), "sha256": digest(image)}
                for name, image in sized_fixtures.items()},
+            "cartridge-megacart-64k.bin": {"size": len(megacart_fixture),
+                                           "sha256": digest(megacart_fixture)},
             "video-sprites.bin": {"size": len(sprite_fixture), "sha256": digest(sprite_fixture)},
             "video-graphics-ii.bin": {"size": len(graphics_ii_fixture),
                                       "sha256": digest(graphics_ii_fixture)},
@@ -1561,6 +1813,15 @@ def main() -> int:
                     "unmapped_ffff": "ff",
                 },
             },
+            "rights": "Original project-authored guest and generated bytes; no external assets or protected firmware/game bytes; Apache-2.0.",
+        },
+        "megacart_oracle": {
+            "source": "Literal Z80 instructions in emit_megacart_cartridge plus the declared MegaCart mapping; not computed by the core.",
+            "bank_size": 16384,
+            "bank_fill": "banks 0, 1 and 2 are filled with $a0, $a1 and $a2 with $b0, $b1 and $b2 at bank offset $3000; bank 3 is the fixed code bank, $ff outside its header, code, $b3 at offset $3000 and $c3 at offset $3fff",
+            "ram": {"6080": "a0", "6081": "a1", "6082": "a1", "6083": "a2", "6084": "a2",
+                    "6085": "a1", "6086": "a0", "6087": "a0", "6088": "55", "6089": "b3",
+                    "608a": "c3", "608b": "b2", "608c": "b1", "608d": "b3"},
             "rights": "Original project-authored guest and generated bytes; no external assets or protected firmware/game bytes; Apache-2.0.",
         },
         "video_sprites_oracle": {

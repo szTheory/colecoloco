@@ -1,4 +1,4 @@
-# Native API: qualified 0.6.0 subset
+# Native API: qualified 0.7.0 subset
 
 ColecoLoco exports a small C11 library and the CMake target
 `ColecoLoco::core`. Include `<colecoloco.h>`. The binary interface is
@@ -8,10 +8,10 @@ The vendored Z80 core retains its zlib/libpng notice (see the
 `NOTICE.z80` file installed with this package, `third_party/NOTICE.z80` in the
 source tree).
 
-The library software version is `0.6.0`, also given by `CV_VERSION_STRING` and
+The library software version is `0.7.0`, also given by `CV_VERSION_STRING` and
 `CV_VERSION_MAJOR`, `CV_VERSION_MINOR` and `CV_VERSION_PATCH`. It is separate
 from planning milestone labels. Package discovery accepts unversioned or
-exact `0.6.0` requests, so a host pinned to exact 0.5.0 must change its
+exact `0.7.0` requests, so a host pinned to exact 0.6.0 must change its
 request. Callers should rebuild against the exact package version they use;
 this policy does not promise ABI stability.
 
@@ -60,7 +60,7 @@ that installed the diagnostics:
 cmake_minimum_required(VERSION 3.21)
 project(host LANGUAGES C)
 
-find_package(ColecoLoco 0.6.0 EXACT CONFIG REQUIRED)
+find_package(ColecoLoco 0.7.0 EXACT CONFIG REQUIRED)
 add_executable(host main.c)
 target_link_libraries(host PRIVATE ColecoLoco::core)
 message(STATUS "Diagnostic data: ${ColecoLoco_DIAGNOSTIC_DIR}")
@@ -87,8 +87,8 @@ cmake -S host -B host-build -DCMAKE_PREFIX_PATH="$PWD/stage-moved"
 cmake --build host-build
 ```
 
-Unversioned discovery and exact `0.6.0` discovery are supported. Exact
-`0.6.0` is the only supported versioned request until a compatibility policy
+Unversioned discovery and exact `0.7.0` discovery are supported. Exact
+`0.7.0` is the only supported versioned request until a compatibility policy
 is chosen; an older and a newer versioned request are refused. The installed
 CMake config exports `ColecoLoco_DIAGNOSTIC_DIR`,
 resolved relative to the current package prefix; use this variable instead of
@@ -132,7 +132,7 @@ The caller owns each returned `cv_machine *` and must serialize operations on
 that handle. Separate handles own independent CPU, RAM, VDP, time, cartridge,
 and frame state. Destroy each live handle once; `cv_machine_destroy(NULL)` is
 safe. New machines start with zero RAM, a reset CPU and no cartridge. A normal
-route retains its owned firmware across reset and flat-cartridge replacement;
+route retains its owned firmware across reset and cartridge replacement;
 replacement clears RAM and device/output epochs while preserving that firmware
 and the selected route.
 
@@ -152,6 +152,7 @@ unchanged, except `cv_machine_create`: when `out` is non-NULL it is set to
 | `cv_machine_reset` | `INVALID_ARGUMENT` | Success resets CPU/time and devices while retaining cartridge, RAM and VRAM. |
 | `cv_machine_set_controller_inputs` | `INVALID_ARGUMENT`, `INPUT_INVALID` | Validates both ports before copying; refusal preserves both logical snapshots and guest state. |
 | `cv_machine_load_flat_cartridge` | `INVALID_ARGUMENT`, `CONTENT_TOO_LARGE`, `CONTENT_INVALID`, `NO_MEMORY` | Success copies exactly 8,192, 16,384, 24,576 or 32,768 bytes and starts a fresh session; refusal preserves the prior session. |
+| `cv_machine_load_megacart` | `INVALID_ARGUMENT`, `CONTENT_TOO_LARGE`, `CONTENT_INVALID`, `NO_MEMORY` | Success copies exactly 65,536, 131,072, 262,144, 524,288 or 1,048,576 bytes and starts a fresh session with bank 0 selected; refusal preserves the prior session. |
 | `cv_machine_get_profile_info` | `INVALID_ARGUMENT` | Writes the complete result only on success. |
 | `cv_machine_get_capabilities` | `INVALID_ARGUMENT` | Writes the complete mask only on success. |
 | `cv_machine_get_video_status` | `INVALID_ARGUMENT`, `VIDEO_NOT_READY` | Reports the latest completed field; writes the complete result only on success and leaves the output untouched before the first field. |
@@ -196,12 +197,33 @@ count while preserving the cartridge, RAM and VRAM; it clears VDP registers,
 address/read/control phases, status, raster phase, completed-frame availability
 and frame counters.
 
+### MegaCart
+
+`cv_machine_load_megacart` accepts exactly 65,536, 131,072, 262,144, 524,288 or
+1,048,576 bytes, in 16 KiB banks, and copies them before returning. A size
+above 1,048,576 bytes is `CONTENT_TOO_LARGE`; any other size is
+`CONTENT_INVALID`. The host chooses this call: neither loader detects the
+board from the bytes. The last 16 KiB bank is fixed at `$8000-$BFFF`.
+`$C000-$FFFF` shows the selected bank, which is bank 0 after load and after
+`cv_machine_reset`. A guest read or opcode fetch of `$FFC0-$FFFF` selects bank
+`address AND (banks - 1)` and returns that bank's byte. Writes there do
+nothing. Replacement and refusal behave as for the flat loader.
+`cv_machine_get_profile_info` reports cartridge kind
+`CV_CARTRIDGE_MEGACART` and the image size. MegaCart behavior follows MAME and
+is not measured on hardware.
+The libretro adapter loads MegaCart images of 64, 128, 256, 512 or 1024 KiB,
+chosen by size alone. A 1 MiB file loads as MegaCart, although MAME treats a
+loose 1 MiB file as an X-in-1 multicart, which is not supported. A truncated
+dump whose length is one of the MegaCart sizes loads with the wrong fixed
+bank. No MegaCart game has been run and no MegaCart hardware measurement has
+been made.
+
 ## Guest time and capabilities
 
 `cv_machine_get_profile_info` reports CPU T-states, nominally
 `3579545/1` ticks per second, and a maximum advance of `1000000` ticks per call.
 That rate is a model value rather than a measured board clock. It also reports
-a trailing `uint32_t cartridge_size_bytes`, the admitted flat-cartridge extent,
+a trailing `uint32_t cartridge_size_bytes`, the admitted flat or MegaCart image size,
 or zero when no cartridge is loaded. The hardware
 inventory names the Z80A, base RAM, VDP, PSG and two controller ports; the list
 does not claim every device is implemented.
@@ -213,8 +235,9 @@ The header states the base NTSC values so that a host does not copy numbers:
 | `CV_NTSC_CPU_CLOCK_HZ` | `3579545` | CPU T-states per second (model value) |
 | `CV_NTSC_FIELD_TICKS` | `59736` | T-states in one field |
 | `CV_NTSC_MAX_FIELD_AUDIO_SAMPLES` | `802` | Most samples from an advance of one field (801 or 802) |
-| `CV_STATE_SCHEMA_VERSION` | `1` | Schema written by `cv_machine_save_state` |
-| `CV_BEHAVIOR_REVISION` | `3` | Rises when guest-visible output for the same content and inputs changes. Revision 3 (0.6.0) changes two guest-visible behaviors: a VDP register write sets the VRAM address, and status bits 4-0 follow the last visited sprite entry while 5S is clear |
+| `CV_STATE_SCHEMA_VERSION` | `1` | Schema written by `cv_machine_save_state` for a flat or empty session |
+| `CV_STATE_SCHEMA_VERSION_MEGACART` | `2` | Schema written for a MegaCart session |
+| `CV_BEHAVIOR_REVISION` | `4` | Rises when guest-visible output for the same content and inputs changes. Revision 4 applies the low VRAM address byte on the first VDP control write. Revision 3 applied the address on a completed VDP register write and updated status bits 4–0 from the last visited sprite entry while 5S is clear. |
 
 `CV_AUDIO_MAX_SAMPLES_PER_ADVANCE` (13410) remains the buffer bound for any
 accepted advance.
@@ -236,6 +259,7 @@ accepted advance.
 | `CV_CAP_RAM_WRITE` | `1024` |
 | `CV_CAP_VIDEO_TEXT` | `2048` |
 | `CV_CAP_VIDEO_MULTICOLOR` | `4096` |
+| `CV_CAP_MEGACART` | `8192` |
 
 Consumers should test required known bits and tolerate unknown future bits.
 The input capability qualifies the logical snapshot and CPU-visible port
@@ -435,9 +459,11 @@ cv_status cv_machine_load_state(cv_machine *machine, const uint8_t *buffer,
                                 size_t length);
 ```
 
-`cv_machine_get_state_size` reports an exact, nonzero size that is a pure
-function of the schema. It does not change across advance, reset, video/audio
-copies or a save/load cycle. `cv_machine_save_state` writes exactly that size
+`cv_machine_get_state_size` reports an exact, nonzero size that depends on the
+loaded cartridge kind: a MegaCart session is 5 bytes larger than a flat or
+empty one. Query it after every cartridge load. It is fixed for a session and
+does not change across advance, reset, video/audio copies or a save/load
+cycle. `cv_machine_save_state` writes exactly that size
 into the caller buffer and sets `*out_len`; saving is a pure read and never
 mutates the machine. A one-byte-short buffer returns `CV_STATUS_BUFFER_TOO_SMALL`,
 writes no bytes and leaves `*out_len` unchanged. A NULL machine, buffer or
@@ -452,7 +478,8 @@ reuses `CV_STATUS_BUFFER_TOO_SMALL` and a NULL/aliased buffer reuses
 
 The envelope is fixed-width little-endian with no struct `memcpy` and no
 padding. The header is an 8-byte magic `CVMSTA01`, a `uint32_t` schema version
-(1), a `uint32_t` block count (six), a `uint32_t` payload length, a `uint32_t`
+(1 for a flat or empty session, 2 for MegaCart), a `uint32_t` block count (six,
+or seven for MegaCart), a `uint32_t` payload length, a `uint32_t`
 flags field, a `uint64_t` guest tick and a CRC-32 over the rest. The identity
 block carries the profile, boot route, cartridge kind, admitted cartridge size,
 an 8-byte FNV-1a firmware digest and an 8-byte FNV-1a cartridge digest (zero
@@ -464,6 +491,9 @@ host clocks, test seams, renderer work counters and output-only bytes are
 excluded. The PSG sample block is canonical: only the meaningful
 `block_sample_count` prefix is serialized, the unused fixed-width tail is zero,
 and a nonzero tail is refused.
+
+The seventh MegaCart block holds the selected bank. Loading a flat state into
+a MegaCart session, or the reverse, returns `CV_STATUS_STATE_MISMATCH`.
 
 The digests are identity, not authentication, and are not rights. The envelope
 never embeds firmware or cartridge bytes; the caller reloads the same content
@@ -480,13 +510,17 @@ Loading decodes into scratch storage held in the machine. It allocates nothing
 at load time and needs little stack, which is checked on a thread with a 64 KiB
 stack where the host can create one. That storage makes each machine about 139 KiB larger.
 
-Schema 1 is unchanged, so a state saved by version 0.3.0, 0.4.0 or 0.5.0 loads. States
-saved by builds of both were loaded once, with original fixtures;
+Schema 1 is unchanged, so a flat-cartridge state saved by version 0.3.0, 0.4.0, 0.5.0 or 0.6.0 loads. States
+saved by builds of the first two were loaded once, with original fixtures;
 no automated test in this repository loads a state saved by an older version.
 A state saved before behavior revision 3 keeps its stored status bits 4-0 on load and the next scanned line rewrites them while 5S is clear; a pending register write completes from the stored latch. The repository tests load states of that shape built through the current code, and no older binary is run.
-This is not a promise of identical continuation across future versions. Those
-versions refused Text and Multicolor, so a state saved by version 0.3.0 or
-0.4.0 part way through a Text or Multicolor field refuses that one field
+Revision 4 also applies the saved first control byte to the low VRAM address
+when a schema 1 state contains a pending command. The loader does this after
+validation. An intervening data access then follows revision 4 addressing.
+The state contract tests a constructed prior representation. The installed
+consumer checks continuation from a checkpoint written by the corrected core.
+Continuation follows the behavior revision of the loading core. A state saved
+by version 0.3.0 or 0.4.0 part way through a Text or Multicolor field refuses that one field
 (`supported` is `0`, reason `NONE`) and then publishes. A state saved exactly
 on a field boundary carries no refused field. The repository tests check that
 continuation with states built through test seams, using original fixtures.

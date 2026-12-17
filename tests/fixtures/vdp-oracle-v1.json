@@ -7115,7 +7115,7 @@
   "oracle": "tools/vdp_oracle.py",
   "schema": 1,
   "source_citation": "TI TMS9918A/TMS9928A/TMS9929A Video Display Processors Data Manual, November 1982: Graphics I name/pattern/color addressing, status bits and port protocol.",
-  "source_sha256": "cbd3c95f4bd54eee58b4548886c32d4ce33648e236ce75510352659563af7a00",
+  "source_sha256": "ef92f42458a00b55d9f739fb963e58bf06dd9ab81bb735f62d4ba2c278bccc96",
   "status_facts": {
     "f_guest_observation": {
       "basis": "Zilog Z80 T-state tables: IN A,($A1) 11 T, LD ($6100),A 13 T, BIT 7,A 8 T, JR Z taken 12 T",
@@ -7850,8 +7850,7 @@
       "MAME sets F when y equals 193, one line later than the TI manual and Sean Young",
       "sprite Y $E0: the core treats $E0-$FF as negative, MAME keeps $E0 positive",
       "FS on display-off or Text lines is unchanged by policy",
-      "FS when F is set during a fifth-sprite line is frozen as 4 with 5S clear",
-      "a half-written control pair followed by a data-port access: MAME and openMSX change the address low byte on the first byte, the core does not"
+      "FS when F is set during a fifth-sprite line is frozen as 4 with 5S clear"
     ],
     "register_write_address": {
       "basis": "model-derived: the TI manual states only that the CPU address is destroyed by writing to the VDP register; MAME and openMSX agree on the value",
@@ -7877,7 +7876,8 @@
           "second": 187
         }
       ],
-      "first_byte_alone_changes_address": false,
+      "first_byte_alone_changes_address": true,
+      "first_byte_basis": "TMS-family hardware investigation: the first control byte updates address bits 7\u20130 immediately (https://mametesters.org/view.php?id=2729)",
       "read_ahead": false,
       "read_buffer_and_vram_unchanged": true,
       "rule": "address = ((second & 0x3F) << 8) | first"

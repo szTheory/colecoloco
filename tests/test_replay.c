@@ -724,6 +724,406 @@ static void emit_cpu_byte(uint8_t *cartridge, size_t *position, uint8_t value) {
     cartridge[(*position)++] = value;
 }
 
+enum {
+    REPLAY_OUT_IO_WAIT_STEP = 923,
+    REPLAY_OUT_COMPLETE_STEP = 925,
+    REPLAY_NMI_ENTRY_STEP = 1674,
+    REPLAY_RETN_SUCCESSOR_STEP = 1218,
+    REPLAY_WAIT_NMI_WINDOW_TICKS = 4096,
+    REPLAY_WAIT_NMI_MARKER = 0x60FE,
+    REPLAY_WAIT_NMI_HANDLER_COUNT = 0x6081,
+    REPLAY_WAIT_NMI_HANDLER_STATUS = 0x6080
+};
+
+typedef struct replay_wait_nmi_prefix {
+    uint64_t dispatch_tick;
+    uint64_t wait_tick;
+    uint64_t nmi_latched_tick;
+    uint16_t out_pc;
+    uint16_t expected_successor;
+    uint8_t accepted_dispatches;
+    uint8_t handler_count_before;
+} replay_wait_nmi_prefix;
+
+typedef struct replay_wait_nmi_observation {
+    replay_wait_nmi_prefix prefix;
+    uint64_t wait_release_tick;
+    uint64_t out_complete_tick;
+    uint64_t nmi_entry_tick;
+    uint64_t stack_high_tick;
+    uint64_t stack_low_tick;
+    uint64_t vector_fetch_tick;
+    uint64_t status_read_tick;
+    uint64_t nmi_line_release_tick;
+    uint64_t retn_successor_tick;
+    uint64_t marker_write_tick;
+    uint64_t delayed_nmi_restore_tick;
+    uint64_t vector_fetch_pins;
+    uint16_t actual_return_pc;
+    uint16_t retn_pc;
+    uint8_t stack_high;
+    uint8_t stack_low;
+    uint8_t status_value;
+    uint8_t handler_status_ram;
+    uint8_t marker_value;
+    uint8_t handler_count_after;
+    uint32_t continuation_psg_dispatches;
+    uint32_t continuation_status_dispatches;
+    uint32_t vector_fetches;
+    bool delayed_nmi_was_reinserted;
+} replay_wait_nmi_observation;
+
+#define REPLAY_WAIT_REQUIRE(condition, message) \
+    do { \
+        if (!(condition)) { \
+            fail(message); \
+            goto cleanup; \
+        } \
+    } while (0)
+
+static int create_wait_nmi_guest(const uint8_t *cartridge, cv_machine **out) {
+    cv_machine_config config = {
+        CV_PROFILE_BASE_NTSC,
+        CV_BOOT_ORIGINAL_DIAGNOSTIC_SHIM,
+        {NULL, 0}
+    };
+    *out = NULL;
+    if (cv_machine_create(&config, out) != CV_STATUS_OK || *out == NULL) return 0;
+    if (cv_machine_load_flat_cartridge(
+            *out, (cv_byte_span){cartridge, CV_CARTRIDGE_SIZE_BYTES}) != CV_STATUS_OK) {
+        cv_machine_destroy(*out);
+        *out = NULL;
+        return 0;
+    }
+    return 1;
+}
+
+static int find_wait_nmi_checkpoint(const uint8_t *cartridge,
+                                   uint16_t out_pc,
+                                   uint16_t expected_successor,
+                                   cv_machine **out_machine,
+                                   replay_wait_nmi_prefix *out_prefix) {
+    cv_machine *machine = NULL;
+    size_t field;
+    int found = 0;
+
+    *out_machine = NULL;
+    memset(out_prefix, 0, sizeof(*out_prefix));
+    if (!create_wait_nmi_guest(cartridge, &machine)) {
+        return fail("could not create the real VDP/PSG wait guest");
+    }
+
+    for (field = 0; field < 8 && !found; ++field) {
+        const uint64_t boundary = UINT64_C(43776) +
+                                  (uint64_t)field * UINT64_C(59736);
+        const uint64_t trace_start = boundary - UINT64_C(64);
+        bool selected_out_active = false;
+
+        if (machine->guest_ticks < trace_start &&
+            !advance_exact(machine, trace_start - machine->guest_ticks)) {
+            fail("CPU loop could not reach the bounded VDP edge window");
+            goto cleanup;
+        }
+        cv_test_reset_observations(machine);
+        while (machine->guest_ticks < boundary + UINT64_C(101)) {
+            const uint32_t prior_dispatches =
+                machine->test_io_dispatches[CV_TEST_IO_E0_WRITE];
+            if (!advance_exact(machine, UINT64_C(1))) {
+                fail("real CPU/VDP/PSG did not advance a traced T-state");
+                goto cleanup;
+            }
+            if (selected_out_active && machine->cpu.step == REPLAY_OUT_IO_WAIT_STEP &&
+                machine->test_io_dispatches[CV_TEST_IO_E0_WRITE] != 0) {
+                fail("selected stalled OUT emitted a second accepted PSG dispatch");
+                goto cleanup;
+            }
+            if (machine->test_io_dispatches[CV_TEST_IO_E0_WRITE] == prior_dispatches + 1U) {
+                const cv_test_bus_event *event;
+                if (prior_dispatches != 0 || machine->test_bus_trace_count == 0) {
+                    fail("accepted PSG write had no bus request observation");
+                    goto cleanup;
+                }
+                event = &machine->test_bus_trace[machine->test_bus_trace_count - 1U];
+                if ((event->pins & (Z80_IORQ | Z80_WR)) != (Z80_IORQ | Z80_WR) ||
+                    (uint8_t)Z80_GET_ADDR(event->pins) != UINT8_C(0xE0) ||
+                    (uint8_t)Z80_GET_DATA(event->pins) != UINT8_C(0xFF) ||
+                    machine->cpu.pc != expected_successor || machine->cpu.step != 923) {
+                    fail("accepted PSG write did not match the selected guest OUT landmark");
+                    goto cleanup;
+                }
+                selected_out_active = true;
+                out_prefix->dispatch_tick = machine->guest_ticks;
+                out_prefix->wait_tick = machine->guest_ticks;
+                out_prefix->out_pc = out_pc;
+                out_prefix->expected_successor = expected_successor;
+                out_prefix->accepted_dispatches = UINT8_C(1);
+                out_prefix->handler_count_before =
+                    machine->ram[REPLAY_WAIT_NMI_HANDLER_COUNT & UINT16_C(0x03FF)];
+                /* The I/O write dispatch starts PSG READY busy and asserts WAIT on
+                   this T-state. Later wait T-states need not repeat its I/O strobe. */
+                cv_test_reset_observations(machine);
+            }
+            if (selected_out_active && machine->cpu.step != REPLAY_OUT_IO_WAIT_STEP) {
+                selected_out_active = false;
+            }
+            if (selected_out_active && machine->psg.ready_busy_edges != 0 &&
+                machine->cpu.step == REPLAY_OUT_IO_WAIT_STEP &&
+                (machine->pins & Z80_WAIT) != 0 && cv_vdp_nmi_pending(machine) &&
+                (machine->cpu.int_bits & Z80_NMI) != 0) {
+                out_prefix->nmi_latched_tick = machine->guest_ticks;
+                if (out_prefix->nmi_latched_tick > out_prefix->dispatch_tick &&
+                    machine->guest_ticks > out_prefix->wait_tick) {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (!found && machine->guest_ticks < boundary + UINT64_C(1200) &&
+            !advance_exact(machine, boundary + UINT64_C(1200) - machine->guest_ticks)) {
+            fail("VDP NMI handler did not complete its bounded acknowledgement route");
+            goto cleanup;
+        }
+    }
+    if (!found) {
+        fail("no selected PSG OUT latched a real VDP NMI while held in its WAIT microstep");
+        goto cleanup;
+    }
+    if (!(out_prefix->accepted_dispatches == 1 && out_prefix->dispatch_tick != 0 &&
+          out_prefix->wait_tick == out_prefix->dispatch_tick &&
+          out_prefix->nmi_latched_tick > out_prefix->wait_tick &&
+          machine->psg.ready_busy_edges != 0 && machine->cpu.step == 923 &&
+          (machine->cpu.int_bits & Z80_NMI) != 0 && cv_vdp_nmi_pending(machine))) {
+        fail("checkpoint did not retain one dispatch, effective WAIT, and latched NMI");
+        goto cleanup;
+    }
+    *out_machine = machine;
+    return 1;
+
+cleanup:
+    cv_machine_destroy(machine);
+    return 0;
+}
+
+static int run_wait_nmi_continuation(cv_machine *machine,
+                                     const replay_wait_nmi_prefix *prefix,
+                                     bool delayed_nmi,
+                                     replay_wait_nmi_observation *observation) {
+    size_t step;
+    bool deferred_nmi = delayed_nmi;
+    const uint16_t expected_stack_high_address = UINT16_C(0x7FFE);
+    const uint16_t expected_stack_low_address = UINT16_C(0x7FFD);
+    bool stack_high_seen = false;
+    bool stack_low_seen = false;
+    bool status_seen = false;
+    bool marker_seen = false;
+
+    memset(observation, 0, sizeof(*observation));
+    observation->prefix = *prefix;
+    cv_test_reset_observations(machine);
+    if (delayed_nmi) machine->cpu.int_bits &= ~Z80_NMI;
+
+    for (step = 0; step < REPLAY_WAIT_NMI_WINDOW_TICKS; ++step) {
+        const bool nmi_was_pending = cv_vdp_nmi_pending(machine);
+        const size_t trace_begin = machine->test_bus_trace_count;
+        const uint32_t reads_before = machine->test_memory_read_dispatches;
+        const uint32_t writes_before = machine->test_memory_write_dispatches;
+        const uint8_t psg_busy_before = machine->psg.ready_busy_edges;
+        size_t event_index;
+
+        if (!advance_exact(machine, UINT64_C(1))) {
+            return fail("checkpoint continuation refused a bounded CPU/device tick");
+        }
+        if (observation->wait_release_tick == 0 &&
+            machine->psg.ready_busy_edges == 0 &&
+            machine->cpu.step == REPLAY_OUT_IO_WAIT_STEP + 1 &&
+            (machine->pins & Z80_WAIT) == 0) {
+            observation->wait_release_tick = machine->guest_ticks;
+        }
+        if (observation->out_complete_tick == 0 &&
+            machine->cpu.step == REPLAY_OUT_COMPLETE_STEP &&
+            machine->cpu.pc == prefix->expected_successor &&
+            machine->psg.ready_busy_edges == 0) {
+            observation->out_complete_tick = machine->guest_ticks;
+        }
+        if (observation->nmi_entry_tick == 0 &&
+            machine->cpu.step == REPLAY_NMI_ENTRY_STEP) {
+            observation->nmi_entry_tick = machine->guest_ticks;
+        }
+        if (observation->retn_successor_tick == 0 &&
+            observation->nmi_entry_tick != 0 && status_seen &&
+            machine->cpu.step == REPLAY_RETN_SUCCESSOR_STEP) {
+            observation->retn_successor_tick = machine->guest_ticks;
+            observation->retn_pc = machine->cpu.pc;
+        }
+        for (event_index = trace_begin;
+             event_index < machine->test_bus_trace_count; ++event_index) {
+            const cv_test_bus_event *event = &machine->test_bus_trace[event_index];
+            const uint64_t pins = event->pins;
+            const uint16_t address = Z80_GET_ADDR(pins);
+            const uint8_t value = (uint8_t)Z80_GET_DATA(pins);
+            const bool read_dispatch =
+                machine->test_memory_read_dispatches > reads_before;
+            const bool write_dispatch =
+                machine->test_memory_write_dispatches > writes_before;
+
+            if (read_dispatch && (pins & (Z80_MREQ | Z80_RD)) == (Z80_MREQ | Z80_RD) &&
+                address == UINT16_C(0x0066)) {
+                if (observation->vector_fetches == 0) {
+                    observation->vector_fetch_tick = machine->guest_ticks;
+                    observation->vector_fetch_pins = pins;
+                }
+                ++observation->vector_fetches;
+            }
+            if (write_dispatch && (pins & (Z80_MREQ | Z80_WR)) == (Z80_MREQ | Z80_WR)) {
+                if (address == expected_stack_high_address && !stack_high_seen) {
+                    stack_high_seen = true;
+                    observation->stack_high_tick = machine->guest_ticks;
+                    observation->stack_high = value;
+                } else if (address == expected_stack_low_address && !stack_low_seen) {
+                    stack_low_seen = true;
+                    observation->stack_low_tick = machine->guest_ticks;
+                    observation->stack_low = value;
+                }
+                if (address == REPLAY_WAIT_NMI_MARKER && !marker_seen) {
+                    marker_seen = true;
+                    observation->marker_write_tick = machine->guest_ticks;
+                    if (deferred_nmi) {
+                        machine->cpu.int_bits |= Z80_NMI;
+                        deferred_nmi = false;
+                        observation->delayed_nmi_was_reinserted = true;
+                        observation->delayed_nmi_restore_tick = machine->guest_ticks;
+                    }
+                }
+            }
+            if ((pins & (Z80_IORQ | Z80_RD)) == (Z80_IORQ | Z80_RD) &&
+                (uint8_t)address == UINT8_C(0xA1) && !status_seen) {
+                status_seen = true;
+                observation->status_read_tick = machine->guest_ticks;
+                observation->status_value = value;
+            }
+        }
+        if (stack_high_seen && stack_low_seen) {
+            observation->actual_return_pc = (uint16_t)(
+                ((uint16_t)observation->stack_high << 8) | observation->stack_low);
+        }
+        if (observation->nmi_line_release_tick == 0 && status_seen &&
+            nmi_was_pending && !cv_vdp_nmi_pending(machine)) {
+            observation->nmi_line_release_tick = machine->guest_ticks;
+        }
+        if (stack_high_seen && stack_low_seen && marker_seen && status_seen &&
+            observation->vector_fetches == 1 &&
+            observation->nmi_line_release_tick != 0 &&
+            observation->retn_successor_tick != 0) {
+            break;
+        }
+    }
+
+    observation->continuation_psg_dispatches =
+        machine->test_io_dispatches[CV_TEST_IO_E0_WRITE];
+    observation->continuation_status_dispatches =
+        machine->test_io_dispatches[CV_TEST_IO_A0_READ_CONTROL];
+    observation->handler_count_after =
+        machine->ram[REPLAY_WAIT_NMI_HANDLER_COUNT & UINT16_C(0x03FF)];
+    observation->handler_status_ram =
+        machine->ram[REPLAY_WAIT_NMI_HANDLER_STATUS & UINT16_C(0x03FF)];
+    observation->marker_value =
+        machine->ram[REPLAY_WAIT_NMI_MARKER & UINT16_C(0x03FF)];
+    if (machine->test_bus_trace_overflow || machine->test_wait_trace_overflow) {
+        return fail("ordered WAIT/NMI continuation exceeded its fixed trace buffers");
+    }
+    return 1;
+}
+
+static const char *wait_nmi_order_mismatch(
+    const replay_wait_nmi_observation *observation) {
+    const uint8_t handler_delta = (uint8_t)(observation->handler_count_after -
+                                            observation->prefix.handler_count_before);
+    if (observation->prefix.accepted_dispatches != 1 ||
+        observation->continuation_psg_dispatches != 0) {
+        return "selected PSG OUT dispatch count";
+    }
+    if (!(observation->prefix.dispatch_tick <= observation->prefix.wait_tick &&
+          observation->prefix.wait_tick < observation->prefix.nmi_latched_tick &&
+          observation->prefix.nmi_latched_tick < observation->wait_release_tick &&
+          observation->wait_release_tick < observation->out_complete_tick &&
+          observation->out_complete_tick < observation->nmi_entry_tick)) {
+        return "OUT/WAIT/NMI delivery order";
+    }
+    if (!observation->stack_high_tick || !observation->stack_low_tick ||
+        observation->stack_high_tick >= observation->stack_low_tick ||
+        observation->actual_return_pc != observation->prefix.expected_successor) {
+        return "NMI stacked return PC";
+    }
+    if (observation->vector_fetches != 1 || observation->vector_fetch_tick <=
+            observation->stack_low_tick ||
+        observation->stack_high_tick <= observation->nmi_entry_tick ||
+        (observation->vector_fetch_pins & (Z80_M1 | Z80_MREQ | Z80_RD)) !=
+            (Z80_M1 | Z80_MREQ | Z80_RD)) {
+        return "single NMI vector fetch at $0066";
+    }
+    if (observation->continuation_status_dispatches != 1 || !observation->status_read_tick ||
+        observation->status_value != UINT8_C(0x80) ||
+        observation->status_read_tick <= observation->vector_fetch_tick ||
+        !observation->nmi_line_release_tick ||
+        observation->nmi_line_release_tick < observation->status_read_tick) {
+        return "VDP status acknowledgement and NMI line release";
+    }
+    if (!observation->retn_successor_tick ||
+        observation->retn_pc != observation->prefix.expected_successor ||
+        observation->retn_successor_tick <= observation->nmi_line_release_tick) {
+        return "RETN successor PC";
+    }
+    if (!observation->marker_write_tick ||
+        observation->marker_write_tick <= observation->retn_successor_tick ||
+        observation->marker_value != observation->handler_status_ram ||
+        observation->handler_status_ram != UINT8_C(0x80)) {
+        return "post-RETN guest marker";
+    }
+    if (handler_delta != 1) return "one handler service for the selected edge";
+    return NULL;
+}
+
+static int wait_nmi_observations_equal(const replay_wait_nmi_observation *left,
+                                      const replay_wait_nmi_observation *right) {
+#define REPLAY_WAIT_EQUAL(field) \
+    do { \
+        if (left->field != right->field) return 0; \
+    } while (0)
+    REPLAY_WAIT_EQUAL(prefix.dispatch_tick);
+    REPLAY_WAIT_EQUAL(prefix.wait_tick);
+    REPLAY_WAIT_EQUAL(prefix.nmi_latched_tick);
+    REPLAY_WAIT_EQUAL(prefix.out_pc);
+    REPLAY_WAIT_EQUAL(prefix.expected_successor);
+    REPLAY_WAIT_EQUAL(prefix.accepted_dispatches);
+    REPLAY_WAIT_EQUAL(prefix.handler_count_before);
+    REPLAY_WAIT_EQUAL(wait_release_tick);
+    REPLAY_WAIT_EQUAL(out_complete_tick);
+    REPLAY_WAIT_EQUAL(nmi_entry_tick);
+    REPLAY_WAIT_EQUAL(stack_high_tick);
+    REPLAY_WAIT_EQUAL(stack_low_tick);
+    REPLAY_WAIT_EQUAL(vector_fetch_tick);
+    REPLAY_WAIT_EQUAL(status_read_tick);
+    REPLAY_WAIT_EQUAL(nmi_line_release_tick);
+    REPLAY_WAIT_EQUAL(retn_successor_tick);
+    REPLAY_WAIT_EQUAL(marker_write_tick);
+    REPLAY_WAIT_EQUAL(delayed_nmi_restore_tick);
+    REPLAY_WAIT_EQUAL(vector_fetch_pins);
+    REPLAY_WAIT_EQUAL(actual_return_pc);
+    REPLAY_WAIT_EQUAL(retn_pc);
+    REPLAY_WAIT_EQUAL(stack_high);
+    REPLAY_WAIT_EQUAL(stack_low);
+    REPLAY_WAIT_EQUAL(status_value);
+    REPLAY_WAIT_EQUAL(handler_status_ram);
+    REPLAY_WAIT_EQUAL(marker_value);
+    REPLAY_WAIT_EQUAL(handler_count_after);
+    REPLAY_WAIT_EQUAL(continuation_psg_dispatches);
+    REPLAY_WAIT_EQUAL(continuation_status_dispatches);
+    REPLAY_WAIT_EQUAL(vector_fetches);
+    REPLAY_WAIT_EQUAL(delayed_nmi_was_reinserted);
+#undef REPLAY_WAIT_EQUAL
+    return 1;
+}
+
 static int test_real_cpu_wait_crosses_vdp_nmi_boundary(void) {
     static const uint8_t handler[] = {
         UINT8_C(0xDB), UINT8_C(0xA1),             /* IN A,($A1): acknowledge real VDP F */
@@ -733,19 +1133,23 @@ static int test_real_cpu_wait_crosses_vdp_nmi_boundary(void) {
         UINT8_C(0xED), UINT8_C(0x45)              /* RETN */
     };
     uint8_t *cartridge = (uint8_t *)calloc(CV_CARTRIDGE_SIZE_BYTES, 1);
-    cv_machine_config config = {
-        CV_PROFILE_BASE_NTSC,
-        CV_BOOT_ORIGINAL_DIAGNOSTIC_SHIM,
-        {NULL, 0}
-    };
     cv_machine *machine = NULL;
+    cv_machine *restored = NULL;
+    cv_machine *delayed = NULL;
+    replay_wait_nmi_prefix prefix;
+    replay_wait_nmi_observation uninterrupted;
+    replay_wait_nmi_observation roundtrip;
+    replay_wait_nmi_observation delayed_observation;
     size_t position = 0;
     size_t index;
-    size_t field;
-    bool found_held_nmi_sample = false;
+    uint16_t selected_out_pc;
+    uint16_t expected_successor;
+    size_t state_size = 0;
+    size_t state_written = 0;
+    uint8_t *state = NULL;
     int result = 0;
 
-    REQUIRE(cartridge != NULL, "could not allocate real VDP/PSG wait guest");
+    REPLAY_WAIT_REQUIRE(cartridge != NULL, "could not allocate real VDP/PSG wait guest");
     emit_cpu_byte(cartridge, &position, UINT8_C(0x31)); /* LD SP,$7FFF */
     emit_cpu_byte(cartridge, &position, UINT8_C(0xFF));
     emit_cpu_byte(cartridge, &position, UINT8_C(0x7F));
@@ -769,89 +1173,159 @@ static int test_real_cpu_wait_crosses_vdp_nmi_boundary(void) {
         const uint16_t guest_loop = (uint16_t)(UINT16_C(0x8000) + loop);
         emit_cpu_byte(cartridge, &position, UINT8_C(0x3E)); /* LD A,$FF */
         emit_cpu_byte(cartridge, &position, UINT8_C(0xFF));
+        selected_out_pc = (uint16_t)(UINT16_C(0x8000) + position);
         emit_cpu_byte(cartridge, &position, UINT8_C(0xD3)); /* OUT ($E0),A */
         emit_cpu_byte(cartridge, &position, UINT8_C(0xE0));
+        expected_successor = (uint16_t)(UINT16_C(0x8000) + position);
+        emit_cpu_byte(cartridge, &position, UINT8_C(0x32)); /* LD ($60FE),A: post-OUT marker */
+        emit_cpu_byte(cartridge, &position, (uint8_t)REPLAY_WAIT_NMI_MARKER);
+        emit_cpu_byte(cartridge, &position,
+                      (uint8_t)(REPLAY_WAIT_NMI_MARKER >> 8));
         emit_cpu_byte(cartridge, &position, UINT8_C(0xC3)); /* JP loop */
         emit_cpu_byte(cartridge, &position, (uint8_t)guest_loop);
         emit_cpu_byte(cartridge, &position, (uint8_t)(guest_loop >> 8));
     }
-    REQUIRE(position < CV_CARTRIDGE_SIZE_BYTES,
-            "real VDP/PSG wait guest exceeded the flat cartridge boundary");
-    if (cv_machine_create(&config, &machine) != CV_STATUS_OK || machine == NULL) {
-        fail("could not create real VDP/PSG wait machine");
-        goto cleanup;
-    }
-    if (cv_machine_load_flat_cartridge(
-            machine, (cv_byte_span){cartridge, CV_CARTRIDGE_SIZE_BYTES}) != CV_STATUS_OK) {
-        fail("could not load real VDP/PSG wait guest");
-        goto cleanup;
-    }
+    REPLAY_WAIT_REQUIRE(position < CV_CARTRIDGE_SIZE_BYTES,
+                        "real VDP/PSG wait guest exceeded the flat cartridge boundary");
+    REPLAY_WAIT_REQUIRE(find_wait_nmi_checkpoint(cartridge, selected_out_pc,
+                                                expected_successor, &machine, &prefix),
+                        "could not select a real PSG WAIT/VDP NMI checkpoint");
+    REPLAY_WAIT_REQUIRE(!machine->test_wait_trace_overflow &&
+                            !machine->test_bus_trace_overflow,
+                        "checkpoint test observation buffers overflowed");
+    REPLAY_WAIT_REQUIRE(cv_machine_get_state_size(machine, &state_size) == CV_STATUS_OK &&
+                            state_size != 0,
+                        "public state API did not report a checkpoint buffer size");
+    state = (uint8_t *)malloc(state_size);
+    REPLAY_WAIT_REQUIRE(state != NULL,
+                        "could not allocate the bounded WAIT/NMI public state buffer");
+    REPLAY_WAIT_REQUIRE(cv_machine_save_state(machine, state, state_size, &state_written) ==
+                            CV_STATUS_OK && state_written == state_size,
+                        "public save did not retain the stalled OUT and latched NMI");
+    REPLAY_WAIT_REQUIRE(create_wait_nmi_guest(cartridge, &restored) &&
+                            cv_machine_load_state(restored, state, state_written) ==
+                                CV_STATUS_OK &&
+                            restored->cpu.step == machine->cpu.step &&
+                            restored->cpu.int_bits == machine->cpu.int_bits &&
+                            restored->psg.ready_busy_edges == machine->psg.ready_busy_edges &&
+                            cv_vdp_nmi_pending(restored),
+                        "public load did not restore the identical latched WAIT/NMI checkpoint");
+    REPLAY_WAIT_REQUIRE(create_wait_nmi_guest(cartridge, &delayed) &&
+                            cv_machine_load_state(delayed, state, state_written) ==
+                                CV_STATUS_OK,
+                        "could not create the bounded delayed-delivery control from checkpoint");
 
-    for (field = 0; field < 8 && !found_held_nmi_sample; ++field) {
-        const uint64_t boundary = UINT64_C(43776) +
-                                  (uint64_t)field * UINT64_C(59736);
-        const uint64_t trace_start = boundary - UINT64_C(40);
-        bool nmi_pending_before_sample = false;
-        bool psg_busy_before_sample = false;
-        bool held_wait_recorded = false;
-
-        if (machine->guest_ticks < trace_start &&
-            !advance_exact(machine, trace_start - machine->guest_ticks)) {
-            fail("CPU loop could not reach the bounded VDP trace window");
-            goto cleanup;
+    REPLAY_WAIT_REQUIRE(run_wait_nmi_continuation(machine, &prefix, false, &uninterrupted),
+                        "uninterrupted WAIT/NMI continuation did not complete");
+    REPLAY_WAIT_REQUIRE(run_wait_nmi_continuation(restored, &prefix, false, &roundtrip),
+                        "loaded WAIT/NMI continuation did not complete");
+    REPLAY_WAIT_REQUIRE(run_wait_nmi_continuation(delayed, &prefix, true,
+                                                 &delayed_observation),
+                        "delayed-delivery control did not complete its observations");
+    REPLAY_WAIT_REQUIRE(!machine->test_bus_trace_overflow &&
+                            !machine->test_wait_trace_overflow &&
+                            !restored->test_bus_trace_overflow &&
+                            !restored->test_wait_trace_overflow &&
+                            !delayed->test_bus_trace_overflow &&
+                            !delayed->test_wait_trace_overflow,
+                        "a WAIT/NMI trace overflowed its fixed buffer");
+    REPLAY_WAIT_REQUIRE(wait_nmi_observations_equal(&uninterrupted, &roundtrip),
+                        "public save/load continuation diverged from uninterrupted events");
+    {
+        const char *uninterrupted_mismatch =
+            wait_nmi_order_mismatch(&uninterrupted);
+        if (uninterrupted_mismatch != NULL) {
+            fprintf(stderr,
+                    "WAIT_NMI_MISMATCH name=%s dispatch=%llu wait=%llu latched=%llu release=%llu out_complete=%llu entry=%llu stack_hi=(%llu,%02X) stack_lo=(%llu,%02X) stack_pc=%04X expected_pc=%04X vector=(%llu,%llu,%llX) status=(%llu,%02X,%u) line_release=%llu retn=(%llu,%04X) marker=(%llu,%02X) handlers=%u/%u e0=%u\n",
+                    uninterrupted_mismatch,
+                    (unsigned long long)prefix.dispatch_tick,
+                    (unsigned long long)prefix.wait_tick,
+                    (unsigned long long)prefix.nmi_latched_tick,
+                    (unsigned long long)uninterrupted.wait_release_tick,
+                    (unsigned long long)uninterrupted.out_complete_tick,
+                    (unsigned long long)uninterrupted.nmi_entry_tick,
+                    (unsigned long long)uninterrupted.stack_high_tick,
+                    (unsigned int)uninterrupted.stack_high,
+                    (unsigned long long)uninterrupted.stack_low_tick,
+                    (unsigned int)uninterrupted.stack_low,
+                    (unsigned int)uninterrupted.actual_return_pc,
+                    (unsigned int)expected_successor,
+                    (unsigned long long)uninterrupted.vector_fetch_tick,
+                    (unsigned long long)uninterrupted.vector_fetches,
+                    (unsigned long long)uninterrupted.vector_fetch_pins,
+                    (unsigned long long)uninterrupted.status_read_tick,
+                    (unsigned int)uninterrupted.status_value,
+                    (unsigned int)uninterrupted.continuation_status_dispatches,
+                    (unsigned long long)uninterrupted.nmi_line_release_tick,
+                    (unsigned long long)uninterrupted.retn_successor_tick,
+                    (unsigned int)uninterrupted.retn_pc,
+                    (unsigned long long)uninterrupted.marker_write_tick,
+                    (unsigned int)uninterrupted.marker_value,
+                    (unsigned int)prefix.handler_count_before,
+                    (unsigned int)uninterrupted.handler_count_after,
+                    (unsigned int)uninterrupted.continuation_psg_dispatches);
         }
-        cv_test_reset_observations(machine);
-        while (machine->guest_ticks < boundary + UINT64_C(101)) {
-            const uint64_t sampled_tick = machine->guest_ticks + UINT64_C(1);
-            if (sampled_tick == boundary + UINT64_C(1)) {
-                /* cv_machine_advance invokes cv_cpu_tick before this T-state's VDP edge. */
-                nmi_pending_before_sample = cv_vdp_nmi_pending(machine);
-                psg_busy_before_sample = cv_psg_busy(machine);
-            }
-            if (!advance_exact(machine, 1)) {
-                fail("CPU/VDP/PSG did not advance one traced T-state");
-                goto cleanup;
-            }
-        }
-        for (index = 0; index < machine->test_wait_trace_count; ++index) {
-            const cv_test_wait_event *event = &machine->test_wait_trace[index];
-            if (event->guest_tick == boundary + UINT64_C(1) &&
-                event->psg_busy_edges != 0 && (event->pins & Z80_WAIT) != 0) {
-                held_wait_recorded = true;
-                break;
-            }
-        }
-        if (nmi_pending_before_sample && psg_busy_before_sample && held_wait_recorded &&
-            machine->test_io_dispatches[CV_TEST_IO_E0_WRITE] != 0 &&
-            !machine->test_wait_trace_overflow && !machine->test_bus_trace_overflow) {
-            found_held_nmi_sample = true;
-        }
-
-        /* Give the real NMI handler time to read status and return before the next field. */
-        if (machine->guest_ticks < boundary + UINT64_C(1200) &&
-            !advance_exact(machine, boundary + UINT64_C(1200) - machine->guest_ticks)) {
-            fail("real VDP NMI handler could not complete its bounded acknowledgement route");
-            goto cleanup;
-        }
-        if (found_held_nmi_sample) {
-            uint8_t status = 0;
-            uint8_t count = 0;
-            REQUIRE(cv_machine_peek_ram(machine, UINT16_C(0x6080), &status) == CV_STATUS_OK &&
-                        status == UINT8_C(0x80) &&
-                        cv_machine_peek_ram(machine, UINT16_C(0x6081), &count) == CV_STATUS_OK &&
-                        count != 0,
-                    "real VDP NMI did not reach and return from its RAM status handler");
-        }
+        REPLAY_WAIT_REQUIRE(uninterrupted_mismatch == NULL,
+                            "uninterrupted OUT/WAIT/NMI sequence violated its independent oracle");
     }
-    REQUIRE(found_held_nmi_sample,
-            "no held real CPU PSG write overlapped the next CPU sample of a real VDP NMI");
+    REPLAY_WAIT_REQUIRE(uninterrupted.actual_return_pc == expected_successor &&
+                            uninterrupted.retn_pc == expected_successor &&
+                            uninterrupted.stack_high ==
+                                (uint8_t)(expected_successor >> 8) &&
+                            uninterrupted.stack_low == (uint8_t)expected_successor &&
+                            uninterrupted.marker_value == UINT8_C(0x80) &&
+                            uninterrupted.handler_status_ram == UINT8_C(0x80),
+                        "NMI stack bytes or RETN successor differed from guest-derived PC");
+    {
+        const char *delayed_mismatch = wait_nmi_order_mismatch(&delayed_observation);
+        REPLAY_WAIT_REQUIRE(delayed_observation.delayed_nmi_was_reinserted &&
+                                delayed_observation.delayed_nmi_restore_tick ==
+                                    delayed_observation.marker_write_tick &&
+                                delayed_observation.actual_return_pc ==
+                                    (uint16_t)(expected_successor + UINT16_C(3)) &&
+                                delayed_observation.retn_pc ==
+                                    (uint16_t)(expected_successor + UINT16_C(3)) &&
+                                delayed_observation.marker_write_tick <
+                                    delayed_observation.nmi_entry_tick &&
+                                delayed_observation.vector_fetches == 1 &&
+                                delayed_observation.continuation_status_dispatches == 1 &&
+                                delayed_observation.status_value == UINT8_C(0x80) &&
+                                delayed_observation.nmi_line_release_tick != 0 &&
+                                delayed_observation.handler_status_ram == UINT8_C(0x80) &&
+                                delayed_observation.marker_value == UINT8_C(0xFF) &&
+                                (uint8_t)(delayed_observation.handler_count_after -
+                                          prefix.handler_count_before) == UINT8_C(1),
+                            "delayed control did not reach complete later-boundary observations");
+        REPLAY_WAIT_REQUIRE(delayed_mismatch != NULL &&
+                                strcmp(delayed_mismatch, "NMI stacked return PC") == 0,
+                            "delayed control did not trip the named stacked-return-PC assertion");
+    }
+    printf("REPLAY_WAIT_NMI_RESULT out_pc=$%04X successor=$%04X dispatch_tick=%llu wait_tick=%llu nmi_latched_tick=%llu wait_release_tick=%llu out_complete_tick=%llu nmi_entry_tick=%llu stack_pc=$%04X vector_fetches=%u status_value=$%02X retn_pc=$%04X marker_tick=%llu save_load=equal delayed_mismatch=stacked_return_pc cart_fnv1a64=%016llX\n",
+           (unsigned int)selected_out_pc, (unsigned int)expected_successor,
+           (unsigned long long)prefix.dispatch_tick,
+           (unsigned long long)prefix.wait_tick,
+           (unsigned long long)prefix.nmi_latched_tick,
+           (unsigned long long)uninterrupted.wait_release_tick,
+           (unsigned long long)uninterrupted.out_complete_tick,
+           (unsigned long long)uninterrupted.nmi_entry_tick,
+           (unsigned int)uninterrupted.actual_return_pc,
+           (unsigned int)uninterrupted.vector_fetches,
+           (unsigned int)uninterrupted.status_value,
+           (unsigned int)uninterrupted.retn_pc,
+           (unsigned long long)uninterrupted.marker_write_tick,
+           (unsigned long long)machine->cartridge_digest);
     result = 1;
 
 cleanup:
+    free(state);
+    cv_machine_destroy(delayed);
+    cv_machine_destroy(restored);
     cv_machine_destroy(machine);
     free(cartridge);
     return result;
 }
+
+#undef REPLAY_WAIT_REQUIRE
 
 /* ------------------------------------------------------------------------- */
 /* Save-state future-output oracle and runtime must-fail controls            */

@@ -1,7 +1,7 @@
 # LibFuturo onboarding: ColecoVision
 
 For a LibFuturo maintainer deciding whether, and how, to add a ColecoVision
-profile on ColecoLoco 0.6.0.
+profile on ColecoLoco 0.7.0.
 
 This document keeps three kinds of statement apart: what an installed consumer
 checks on every run, what was observed once in a trial, and what is only
@@ -19,7 +19,7 @@ proposed.
 
 ## Source to pin
 
-Source tag to pin: `v0.6.0-preview.1`
+Source tag to pin: `v0.7.0-preview.1`
 
 To pin by commit instead, run `git rev-list -n 1` on that tag and use the hash
 it prints.
@@ -54,18 +54,18 @@ cmake --install build --prefix "$PWD/stage"
 ```
 
 ```cmake
-find_package(ColecoLoco 0.6.0 EXACT CONFIG REQUIRED)
+find_package(ColecoLoco 0.7.0 EXACT CONFIG REQUIRED)
 target_link_libraries(your_target PRIVATE ColecoLoco::core)
 ```
 
-Only unversioned and exact `0.6.0` requests are accepted. The public header is
+Only unversioned and exact `0.7.0` requests are accepted. The public header is
 `colecoloco.h`; [native-api.md](native-api.md) is the reference.
 
 ## Profile values
 
 ### From the library
 
-| Value | 0.6.0 |
+| Value | 0.7.0 |
 |---|---|
 | Profile | `CV_PROFILE_BASE_NTSC` |
 | Video | 256x192, one palette index per byte (INDEX8), stride 256 |
@@ -76,11 +76,14 @@ Only unversioned and exact `0.6.0` requests are accepted. The public header is
 | Field rate | 3579545/59736, about 59.9227 per second |
 | Palette | `cv_get_palette_rgb888`: 16 RGB888 entries; nominal, derived from the VDP data manual, not measured |
 | Firmware | exactly 8192 bytes, supplied by the host |
-| Cartridge | flat image of exactly 8192, 16384, 24576 or 32768 bytes |
-| Behavior revision | `CV_BEHAVIOR_REVISION` = 3 |
-| State schema | `CV_STATE_SCHEMA_VERSION` = 1; size from `cv_machine_get_state_size` |
+| Cartridge | flat image of exactly 8192, 16384, 24576 or 32768 bytes, or MegaCart image of exactly 65536, 131072, 262144, 524288 or 1048576 bytes through `cv_machine_load_megacart` |
+| Behavior revision | `CV_BEHAVIOR_REVISION` = 4 |
+| State schema | `CV_STATE_SCHEMA_VERSION` = 1 for flat, `CV_STATE_SCHEMA_VERSION_MEGACART` = 2 for MegaCart; size from `cv_machine_get_state_size`, queried after loading |
 
-0.6.0 adds no capability bit, and a host keyed on `CV_BEHAVIOR_REVISION` sees 3. Revision 3 changes two guest-visible video behaviors, both model-derived: a register write sets the VRAM address, and status bits 4-0 follow the last visited sprite entry.
+Behavior revision 4 applies the first VDP control byte to the low VRAM
+address immediately. Hosts can use `CV_BEHAVIOR_REVISION` to distinguish
+this correction. Schema 1 saves remain loadable, including a pending control
+command, as described in the [native API reference](native-api.md#save-state-api).
 
 ### Proposed LibFuturo declarations
 
@@ -112,7 +115,7 @@ These are original project-authored images under Apache-2.0. None is a console
 BIOS or a retail game. `fixtures/manifest.json` records their sizes and digests.
 This table describes 0.5.0. In 0.4.0, `adapter-refused.bin`
 did not exist; `adapter-text.bin` selected Text mode, which 0.4.0 refused.
-The images are unchanged in 0.6.0.
+The images are unchanged in 0.7.0.
 
 | File | Bytes | Use |
 |---|---:|---|
@@ -158,7 +161,7 @@ this. Whoever builds the word must pick one key by value first.
 ## Verified by an installed consumer
 
 This section describes the 0.5.0 consumer. The 0.4.0 consumer used a Text field
-as its refused field. The consumer is unchanged in 0.6.0.
+as its refused field. The consumer is unchanged in 0.7.0.
 
 `tests/host_consumer/host.c` uses only the installed package and the fixtures
 above. Reproduce it from the source root with CMake, a C compiler and Python:
@@ -239,7 +242,7 @@ Not done:
 ## Decisions LibFuturo would need to make
 
 Each "Proposal" is ColecoLoco's suggestion. The decision is LibFuturo's. None of
-these needs a change to ColecoLoco 0.6.0.
+these needs a change to ColecoLoco 0.7.0.
 
 1. **BIOS plus cartridge.** A game needs two inputs, and `lf_load_request`
    carries one content span. The choices are a second span, which changes the
@@ -294,11 +297,18 @@ require hooks for this profile.
 ## Limits
 
 - No stock-BIOS or retail-software compatibility claim.
-- 0.6.0 draws Text and Multicolor, as 0.5.0 did, following the
+- 0.7.0 draws Text and Multicolor, as 0.5.0 did, following the
   [TI TMS9918A data manual](https://www.bitsavers.org/components/ti/TMS9900/TMS9918A_TMS9928A_TMS9929A_Video_Display_Processors_Data_Manual_Nov82.pdf)
   and not measured on hardware. It refuses external video and mixed or illegal
   mode bits. 0.4.0 refused Text and Multicolor.
-- No cartridge mappers, Super Game Module, ADAM or PAL.
+- No cartridge mappers other than MegaCart, and no Super Game Module, ADAM or
+  PAL. MegaCart behavior follows MAME and is not measured on hardware.
+  The libretro adapter loads MegaCart images of 64, 128, 256, 512 or 1024 KiB,
+  chosen by size alone. A 1 MiB file loads as MegaCart, although MAME treats a
+  loose 1 MiB file as an X-in-1 multicart, which is not supported. A truncated
+  dump whose length is one of the MegaCart sizes loads with the wrong fixed
+  bank. No MegaCart game has been run and no MegaCart hardware measurement has
+  been made.
 - No hardware-accuracy claim: video, audio and timing are model behavior.
 - No stable ABI.
 - A saved state is host-local. It is tied to its firmware and cartridge and

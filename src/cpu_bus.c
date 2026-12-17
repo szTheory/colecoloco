@@ -38,7 +38,22 @@ uint64_t cv_cpu_reset(cv_machine *machine) {
     return z80_reset(&machine->cpu);
 }
 
-uint8_t cv_bus_read_memory(const cv_machine *machine, uint16_t address) {
+/* MegaCart (MAME-derived, not hardware-measured): the last bank is fixed at
+   $8000-$BFFF, the selected bank shows at $C000-$FFFF, and a read of
+   $FFC0-$FFFF selects a bank before returning its byte. */
+static uint8_t cv_bus_read_megacart(cv_machine *machine, uint16_t address) {
+    const uint32_t banks = machine->cartridge_size / (uint32_t)CV_MEGACART_BANK_SIZE_BYTES;
+    uint32_t bank = banks - 1u;
+
+    if (address >= UINT16_C(0xFFC0)) {
+        machine->cartridge_bank = (uint8_t)(address & (banks - 1u));
+    }
+    if (address >= UINT16_C(0xC000)) bank = machine->cartridge_bank;
+    return machine->cartridge[bank * (uint32_t)CV_MEGACART_BANK_SIZE_BYTES +
+                              (uint32_t)(address & UINT16_C(0x3FFF))];
+}
+
+uint8_t cv_bus_read_memory(cv_machine *machine, uint16_t address) {
     if (address <= UINT16_C(0x1FFF)) {
         return machine->firmware[address];
     }
@@ -46,6 +61,9 @@ uint8_t cv_bus_read_memory(const cv_machine *machine, uint16_t address) {
         return machine->ram[address & UINT16_C(0x03FF)];
     }
     if (address >= UINT16_C(0x8000) && machine->cartridge != NULL) {
+        if (machine->cartridge_kind == CV_CARTRIDGE_MEGACART) {
+            return cv_bus_read_megacart(machine, address);
+        }
         const uint16_t offset = (uint16_t)(address - UINT16_C(0x8000));
         if ((uint32_t)offset < machine->cartridge_size) {
             return machine->cartridge[offset];

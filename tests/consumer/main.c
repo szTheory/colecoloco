@@ -253,6 +253,118 @@ cleanup:
     return result;
 }
 
+/* Stops after the guest has selected bank 2 and stored $B000 at $6089, before it
+   stores $F000 (bank 2) at $608B, then restores into a fresh bank-0 machine. */
+static int restore_megacart_mid_read(cv_machine *machine, const cv_machine_config *config,
+                                     cv_byte_span image, cv_machine **out_restored) {
+    uint8_t *state = NULL;
+    size_t state_size = 0;
+    size_t written = 0;
+    unsigned int tick;
+    uint8_t stored = 0;
+    int result = 0;
+
+    for (tick = 0; tick < 4096 && stored != UINT8_C(0xB3); ++tick) {
+        cv_advance_result advanced;
+        if (!advance_bounded(machine, 1, &advanced) ||
+            cv_machine_peek_ram(machine, UINT16_C(0x6089), &stored) != CV_STATUS_OK) {
+            goto cleanup;
+        }
+    }
+    if (!read_ram(machine, UINT16_C(0x6089), UINT8_C(0xB3)) ||
+        !read_ram(machine, UINT16_C(0x608B), UINT8_C(0x00)) ||
+        !read_ram(machine, UINT16_C(0x60FF), UINT8_C(0x00))) {
+        goto cleanup;
+    }
+    if (cv_machine_get_state_size(machine, &state_size) != CV_STATUS_OK || state_size == 0 ||
+        (state = (uint8_t *)malloc(state_size)) == NULL ||
+        cv_machine_save_state(machine, state, state_size, &written) != CV_STATUS_OK ||
+        written != state_size) {
+        report_failure("could not save the megacart state");
+        goto cleanup;
+    }
+    if (cv_machine_create(config, out_restored) != CV_STATUS_OK ||
+        cv_machine_load_megacart(*out_restored, image) != CV_STATUS_OK ||
+        cv_machine_load_state(*out_restored, state, written) != CV_STATUS_OK) {
+        report_failure("could not restore the megacart state into a fresh machine");
+        goto cleanup;
+    }
+    result = 1;
+
+cleanup:
+    free(state);
+    return result;
+}
+
+static int verify_megacart_cartridge(const char *data_dir) {
+    /* Literals from the declared mapping: banks 0-2 hold $A0-$A2 with $B0-$B2 at offset
+       $3000; bank 3 starts with $55 and holds $B3 at offset $3000 and $C3 at $3FFF.
+       The last five reads are $B000, $BFFF and $F000 with bank 2 selected, then
+       $F000 and $B000 with bank 1 selected. */
+    static const uint8_t expected[14] = {
+        0xA0, 0xA1, 0xA1, 0xA2, 0xA2, 0xA1, 0xA0, 0xA0, 0x55,
+        0xB3, 0xC3, 0xB2, 0xB1, 0xB3};
+    char path[FIXTURE_PATH_BYTES];
+    uint8_t *image = NULL;
+    cv_machine_config config;
+    cv_machine *machine = NULL;
+    cv_machine *restored = NULL;
+    cv_profile_info info;
+    cv_capability_mask capabilities = 0;
+    unsigned int index;
+    int result = 0;
+
+    if (!join_fixture(path, sizeof(path), data_dir, "cartridge-megacart-64k.bin")) {
+        return 0;
+    }
+    if (!read_fixture_bytes(path, CV_MEGACART_SIZE_64K_BYTES, &image)) {
+        return 0;
+    }
+    config.profile = CV_PROFILE_BASE_NTSC;
+    config.boot_route = CV_BOOT_ORIGINAL_DIAGNOSTIC_SHIM;
+    config.firmware.data = NULL;
+    config.firmware.size = 0;
+    if (cv_machine_create(&config, &machine) != CV_STATUS_OK || machine == NULL) {
+        report_failure("could not create megacart machine");
+        goto cleanup;
+    }
+    if (cv_machine_load_megacart(
+            machine, (cv_byte_span){image, CV_MEGACART_SIZE_64K_BYTES}) != CV_STATUS_OK) {
+        report_failure("could not load megacart");
+        goto cleanup;
+    }
+    if (cv_machine_get_profile_info(machine, &info) != CV_STATUS_OK ||
+        info.cartridge != CV_CARTRIDGE_MEGACART ||
+        info.cartridge_size_bytes != UINT32_C(65536) ||
+        cv_machine_get_capabilities(machine, &capabilities) != CV_STATUS_OK ||
+        (capabilities & CV_CAP_MEGACART) == 0) {
+        report_failure("megacart profile or capability is wrong");
+        goto cleanup;
+    }
+    if (!restore_megacart_mid_read(
+            machine, &config, (cv_byte_span){image, CV_MEGACART_SIZE_64K_BYTES}, &restored) ||
+        !run_to_marker(restored)) {
+        goto cleanup;
+    }
+    for (index = 0; index < sizeof(expected); ++index) {
+        if (!read_ram(restored, (uint16_t)(UINT16_C(0x6080) + index), expected[index])) {
+            goto cleanup;
+        }
+    }
+    /* The guest leaves bank 2 selected; reset must return to bank 0. */
+    if (cv_machine_reset(restored) != CV_STATUS_OK || !run_to_halt(restored) ||
+        !read_ram(restored, UINT16_C(0x6080), UINT8_C(0xA0))) {
+        goto cleanup;
+    }
+    result = 1;
+
+cleanup:
+    cv_machine_destroy(restored);
+    cv_machine_destroy(machine);
+    free(image);
+    return result;
+}
+
 #define REQUIRE(condition, message) \
     do { \
         if (!(condition)) { \
@@ -371,6 +483,8 @@ int main(int argc, char **argv) {
             "16384-byte cartridge proof failed");
     REQUIRE(verify_sized_cartridge(data_dir, "cartridge-24k.bin", UINT32_C(24576), UINT8_C(0x95)),
             "24576-byte cartridge proof failed");
+    REQUIRE(verify_megacart_cartridge(data_dir), "megacart bank-switching proof failed");
+    puts("MEGACART_PROOF bank-switching-state-and-reset:passed");
 
     status = cv_machine_load_flat_cartridge(machine, (cv_byte_span){cartridge, UINT32_C(12288)});
     REQUIRE(status == CV_STATUS_CONTENT_INVALID,

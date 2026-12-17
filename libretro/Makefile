@@ -10,6 +10,7 @@ TEST := test_adapter
 TEST_INPUT := test_adapter_input
 TEST_DIAGNOSTICS := test_adapter_diagnostics
 TEST_STATE := test_adapter_state
+TEST_MEGACART := test_adapter_megacart
 PROBE := colecoloco_probe
 SHIM := shim.inc
 FIXTURE_DIR := build-fixtures
@@ -46,19 +47,23 @@ $(TEST_DIAGNOSTICS): $(SRC) test_adapter_diagnostics.c libretro.h ../include/col
 $(TEST_STATE): $(SRC) test_adapter_state.c libretro.h ../include/colecoloco.h $(SHIM)
 	$(CC) $(CFLAGS) $(STATE_DEFS) $(SRC) test_adapter_state.c -o $@
 
+$(TEST_MEGACART): $(SRC) test_adapter_megacart.c libretro.h ../include/colecoloco.h $(SHIM)
+	$(CC) $(CFLAGS) $(SRC) test_adapter_megacart.c -o $@
+
 $(PROBE): $(CORE_SRC) colecoloco_probe.c ../include/colecoloco.h $(SHIM)
 	$(CC) $(CFLAGS) $(CORE_SRC) colecoloco_probe.c -o $@ $(PROBE_LDFLAGS)
 
 probe: $(PROBE)
 
-test: $(TEST) $(TEST_INPUT) $(TEST_DIAGNOSTICS) $(TEST_STATE)
+test: $(TEST) $(TEST_INPUT) $(TEST_DIAGNOSTICS) $(TEST_STATE) $(TEST_MEGACART)
 	./$(TEST) $(FIXTURE_DIR) $(FIXTURE_DIR)/gem-grid.bin
 	./$(TEST_INPUT) $(FIXTURE_DIR) $(FIXTURE_DIR)/adapter-input.bin
 	./$(TEST_DIAGNOSTICS) $(FIXTURE_DIR) Makefile
 	./$(TEST_STATE) $(FIXTURE_DIR) $(FIXTURE_DIR)/gem-grid.bin $(FIXTURE_DIR)/adapter-input.bin
+	./$(TEST_MEGACART) $(FIXTURE_DIR)
 
 clean:
-	rm -f $(TARGET) $(TEST) $(TEST_INPUT) $(TEST_DIAGNOSTICS) $(TEST_STATE) $(PROBE) $(SHIM)
+	rm -f $(TARGET) $(TEST) $(TEST_INPUT) $(TEST_DIAGNOSTICS) $(TEST_STATE) $(TEST_MEGACART) $(PROBE) $(SHIM)
 	rm -rf $(FIXTURE_DIR)
 
 .PHONY: all clean test probe
