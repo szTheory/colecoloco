@@ -1,17 +1,32 @@
-name: linux-libretro
+name: ci
 
+# Pull requests run on Linux only. macOS runs weekly and before a release
+# (check.yml). The one check branch protection needs is `ci-required`.
 on:
   push:
     branches:
-      - '**'
+      - main
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
-  build:
+  full-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out source
+        # actions/checkout v7.0.1 (verified commit pin)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run canonical qualification
+        run: python3 tools/check.py
+
+  libretro:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -24,15 +39,52 @@ jobs:
         run: make -C libretro
       - name: Run headless adapter smoke
         run: make -C libretro test
-      - name: Configure and build core VDP test
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --target test_vdp -j 4
-      - name: Run VDP contract and 16K-selector regression
-        run: ./build/test_vdp build/generated/fixtures/video.bin
       - name: Package release artifact
         run: ./scripts/package-release.sh
+      - name: Load the packaged core
+        run: |
+          set -eu
+          mkdir unpacked
+          tar -xzf dist/colecoloco-libretro-linux-x86_64-*.tar.gz -C unpacked
+          (cd dist && sha256sum -c SHA256SUMS)
+          cd unpacked/*/
+          sha256sum -c SHA256SUMS
+          python3 -I - <<'PY'
+          import ctypes, re
+
+          class Info(ctypes.Structure):
+              _fields_ = [("name", ctypes.c_char_p), ("version", ctypes.c_char_p),
+                          ("extensions", ctypes.c_char_p),
+                          ("need_fullpath", ctypes.c_bool),
+                          ("block_extract", ctypes.c_bool)]
+
+          core = ctypes.CDLL("./colecoloco_libretro.so")
+          assert core.retro_api_version() == 1
+          info = Info()
+          core.retro_get_system_info(ctypes.byref(info))
+          wanted = re.search(r'^display_version = "(.*)"$',
+                             open("colecoloco_libretro.info").read(), re.M)[1]
+          found = info.version.decode()
+          assert wanted.startswith(found), (wanted, found)
+          print("loaded", info.name.decode(), found)
+          PY
       - name: Upload artifact
         # actions/upload-artifact v4.6.2 (verified commit pin)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: colecoloco-libretro-linux-x86_64
           path: dist/*
+          if-no-files-found: error
+
+  ci-required:
+    needs: [full-check, libretro]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do test "$result" = success; done
