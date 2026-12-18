@@ -487,9 +487,10 @@ It runs no `tools/check.py` and no frontend, and uploads nothing. No Windows
 binary is published. The canonical `tools/check.py` runner, the sanitizer lanes,
 the two excluded contracts and the probe's POSIX-only folder scan remain Linux-
 and macOS-only. A hosted run on `windows-2025` passed on 2026-12-17; it covered
-the library and adapter path, not a Windows frontend. The extended
-native-contract job must be recorded from its own hosted run before any pass is
-claimed.
+the library and adapter path, not a Windows frontend. A hosted run of the
+extended native-contract job passed on 2026-12-18: all sixteen selected
+contracts ran, `bios.small_stack` was reported as skipped, the CTest stage took
+7.1 seconds and the job 2 minutes 27 seconds, well inside the 25-minute timeout.
 
 Each action is pinned to a commit. A hosted run of the check workflow passed on
 the commit of the previous public preview; none is recorded for this version
