@@ -52,7 +52,7 @@ precedence and operation-level postconditions, and [verification and
 evidence](verification.md) for the normal records, CTest cases,
 ASan/UBSan runs, corruption controls, archive round-trip and the
 bounded installed Release benchmark. The archive qualification runs one
-default six-consumer build from extracted package data after six named missing
+default eight-consumer build from extracted package data after six named missing
 or changed game image/oracle/rules controls refuse and exact bytes are restored
 and readmitted. Its schema-2 local report retains actual archive-labelled boot,
 game and A/V records plus measured elapsed time; it is not a public API or

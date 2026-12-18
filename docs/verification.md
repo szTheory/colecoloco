@@ -11,7 +11,7 @@ python3 tools/check.py
 It verifies the pinned CPU source and license notice, regenerates the original
 fixtures, configures and builds the normal CMake tree, checks the exact CTest
 inventory, and admits the installed diagnostic payload against checked
-expectations before guest execution. Six independent C consumers use data
+expectations before guest execution. Eight independent C consumers use data
 discovered from the installed package. The check then moves the full install
 prefix, rediscovers the data, and repeats those consumers. It also runs causal
 evidence controls and API, firmware boot, bus, VDP, input, PSG and replay
@@ -21,10 +21,11 @@ compiler and runtime support them. Evidence is written to
 `build/installed-tracer.json`. These are generated local evidence, not source
 inputs.
 
-The six independent consumer targets are `colecoloco_consumer`,
+The eight independent consumer targets are `colecoloco_consumer`,
 `colecoloco_video_consumer`, `colecoloco_input_consumer`,
-`colecoloco_av_consumer`, `colecoloco_boot_consumer` and
-`colecoloco_game_consumer`. The extracted archive path uses their default
+`colecoloco_av_consumer`, `colecoloco_boot_consumer`,
+`colecoloco_game_consumer`, `colecoloco_relay_consumer` and
+`colecoloco_probe_fixture_consumer`. The extracted archive path uses their default
 selection, one configure/build, extracted source copies and data discovered
 from the extracted prefix; no build-tree fixture fallback is enabled.
 
@@ -149,8 +150,8 @@ random values. The test fails if it runs for more than 120 seconds.
 | --- | --- |
 | `package.installed` | Independent consumer linked to the installed package |
 | `package.relocated` | Same consumer after moving the install prefix |
-| `package.data_installed` | Six diagnostic consumers use admitted data from the installed prefix |
-| `package.data_relocated` | The six consumers repeat after the prefix moves and package data is rediscovered |
+| `package.data_installed` | Eight diagnostic consumers use admitted data from the installed prefix |
+| `package.data_relocated` | The eight consumers repeat after the prefix moves and package data is rediscovered |
 | `package.version_exact` | Unversioned and exact 0.8.0 discovery succeeds; an older and a newer versioned request are refused |
 | `package.provenance` | Installed source records, notices, build identity and data match checked expectations |
 | `control.package_integrity` | Each of 12 named package corruptions, including a boot image digest and boot consumer source, is refused before guest execution |
@@ -393,7 +394,7 @@ gate.
 ## Installed benchmark and artifact observations
 
 The canonical check runs the optional public-header-only benchmark once against
-the installed Release package. The benchmark is not part of the six positive
+the installed Release package. The benchmark is not part of the eight positive
 diagnostic consumers, relocated repetitions, archive round-trip or sanitizer
 runs. It performs one warm-up and three fresh measured runs; each run uses four
 119,472-T-state epochs (477,888 guest ticks). All runs together are bounded to
@@ -428,7 +429,7 @@ hash, size and payload, then validates every nested proof field. Status markers
 or copied installed results cannot substitute for extracted execution.
 
 The extracted path uses only data and copied consumer sources from the package
-archive extraction. Before its one configure/build of the six default consumer
+archive extraction. Before its one configure/build of the eight default consumer
 targets, it separately removes or changes `gem-grid.bin`, the admitted
 `tests/consumer/game.c` oracle and `docs/gem-grid.md`. Each mutation must fail
 the expected admission check before a consumer launch; the exact saved bytes
@@ -497,10 +498,10 @@ payload against checked expectations for image sizes and hashes, fixture
 recipes, generated metadata, CPU provenance and retained notices. Consumers
 discover the data directory from `ColecoLoco_DIAGNOSTIC_DIR` in the installed
 CMake config; they do not guess the default
-`share/colecoloco/diagnostic` path. Six independent consumers use only
+`share/colecoloco/diagnostic` path. Eight independent consumers use only
 allowlisted consumer sources and data inside the installed prefix. The whole
 prefix is moved, the relocated CMake config resolves the data again, and the
-same six consumers run from that package. The checker then creates and extracts
+same eight consumers run from that package. The checker then creates and extracts
 one normalized package archive, admits the same source and data bytes, runs the
 six extracted refusal controls and executes the default consumer set once. All
 three package locations use installed-prefix discovery and allowlisted copied
@@ -613,7 +614,7 @@ manifests are test-only, so they are not part of the installed payload.
 
 | Artifact | Size | SHA-256 |
 | --- | ---: | --- |
-| `fixtures/emit.py` | Source | `6ae78401b47c44ba8bd798b07f84213afec32644110de8fdcff5fbbed5fc98db` |
+| `fixtures/emit.py` | Source | `52acea3019943c2dd8089c0a0d631594fd4d4e4a131ec55d7ee1ec1ed67867aa` |
 | `shim.bin` | 8192 bytes | `b7ae87171c8c3170545301326e0ab2296ac1c9a3250fe1151038dd2c24f8753f` |
 | `cartridge.bin` | 32768 bytes | `eaae50dd35642fe2fec25bbdb09fb257608785a0241c672d505d485abb550cc8` |
 | `cartridge-8k.bin` | 8192 bytes | `6f49d6a11cf1441a5d8d4adb98dbde1e933999217590347b419ff4154aaacea1` |
@@ -636,6 +637,9 @@ manifests are test-only, so they are not part of the installed payload.
 | `signal-relay.bin` | 8192 bytes | `a284006a7f30e51e459802db706aaf808505a050e1a1066def0350b3e9cba010` |
 | `gem-grid.bin` | 32768 bytes | `c926aaac8c3b75651e9352c3817457115bc786a0b6cf15387289393a53f05a47` |
 | `gem-grid-counter-wrap.bin` | 32768 bytes | `152c1d22a0351673f68ff803b30c042ea41b9f30230541c8b5882c208fcf0c0f` |
+| `probe-static.bin` | 32768 bytes | `b77def44093eb337922e06103a4c0bf01e7e7ec2771a3fef382beeb896c16ae1` |
+| `probe-responsive.bin` | 32768 bytes | `1c3b5007819dc378a5bb16a94d833468e57d11d592cbf409a92d43718f28767f` |
+| `probe-animated.bin` | 32768 bytes | `51ec917f86d34ab752f9e211dc1a1b88dbeb501ad14e93a80b5c1dc4d1913375` |
 | `firmware.bin` | 8192 bytes | `efd161ed96b5fe1a789452a447d5ccb6b994da098dde414e82a397ddc538a9c3` |
 | `firmware-alt.bin` | 8192 bytes | `983c07f0f570d2dc40c7268d0b4d5029b8490fa54058d92cad9d472c63eb37de` |
 | `boot-a.bin` | 32768 bytes | `4953e6676d6af7df2c62b39ac04131c9c87f531353d0068ab13e1fe85596e3e6` |
@@ -817,6 +821,55 @@ digest. Guest images did not change. The write ticks those formulas use were
 corrected to 40, 91, 142, 193 and 244 after checking them against the bus trace.
 No result here is a hardware or listening
 result.
+
+## Causal probe controls and owner observations
+
+The owner probe's folder scan reports an additive `audio` line and one `press`
+line per held-press trial. The `audio` line carries the control run's total and
+non-zero PCM sample counts and its first non-zero field, then the same three
+values for the `fire`, `keypad1` and `keypad2` trials. A `press` line names the
+folder ordinal, the input, the count of fields whose picture differs from the
+control at the same field number, and the first such field. The header's
+`press_after` is a 0-based field index; `first_changed` and `first_drawn` are
+1-based field numbers. Under `--no-input` the probe runs the no-input control
+only and prints no press lines. A trial that refuses, or whose picture already
+diverged before the press point, is an error row with `stage=press`.
+
+The causal controls show these oracles can fail for their named reasons. Nine
+of the seventeen named probe mutations edit one site each in the probe source at
+test time: never apply the press, compare the wrong field, count capacity
+instead of `sample_count`, derive `responded` from audio, use a cartridge
+counter instead of the folder ordinal, print a path, allow `press_after >=
+frames`, increment the run counter per machine run, and emit an ungrammatical
+press line. Each mutation must fail its own named case set. A press-enabled
+leak case runs the same scan over token-named and hidden files and checks every
+line for the token, the folder paths, a non-token entry name such as
+`.DS_Store`, or a run of sixteen hex digits, while the cartridge keeps its
+folder ordinal (4) on the row and every press line. `probe.contract` checks the
+three original probe fixtures: animated, responsive and static.
+
+An owner-local counts-only scan on 2026-12-17, at core 0.8.0 and behavior
+revision 5, read 193 entries: all `ok`, with no refusals, black results, errors
+or skips. The source did not record a field count for that run, so the default
+900-field setting is not attributed to it. `ok` can be the BIOS screen for a
+file without a cartridge header, so the scan does not show that each game
+starts.
+
+The published 0.8.0-preview.1 probe accepted two 24 KiB cartridges on the
+existing BIOS for 180 fields each without refusal. The result class and
+`first_drawn` were not recorded, so "accepted" means admitted and run, not a
+stated `ok`. The installed core loaded and unloaded one of them in RetroArch
+Flatpak; MegaCart and physical controls were outside that pass, and the audio
+and input rungs did not exist in that build. At 180 fields the adaptive default
+`min(300, max(1, frames/2))` resolves to a 90-field press point, so reaching
+the 300 maximum needs at least 600 fields, or an explicit `--press-after` above
+300 with more than 300 fields. These are model observations, not a
+compatibility, playability or audibility claim.
+
+An unpublished local package built from this source reuses the
+`0.8.0-preview.1` file name with different bytes and carries the new probe and
+these docs; publishing it is a separate decision. It must not be uploaded under
+the published name.
 
 ## VDP control-port qualification
 

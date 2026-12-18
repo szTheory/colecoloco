@@ -71,6 +71,13 @@ if(COLECOLOCO_DIAGNOSTICS)
     set(COLECO_RELAY_BIN "${COLECO_FIXTURE_DIR}/signal-relay.bin")
     set(COLECO_GAME_BIN "${COLECO_FIXTURE_DIR}/gem-grid.bin")
     set(COLECO_GAME_COUNTER_WRAP_BIN "${COLECO_FIXTURE_DIR}/gem-grid-counter-wrap.bin")
+    set(COLECO_PROBE_STATIC_BIN "${COLECO_FIXTURE_DIR}/probe-static.bin")
+    set(COLECO_PROBE_RESPONSIVE_BIN "${COLECO_FIXTURE_DIR}/probe-responsive.bin")
+    set(COLECO_PROBE_ANIMATED_BIN "${COLECO_FIXTURE_DIR}/probe-animated.bin")
+    set(COLECO_PROBE_SCAN_DIR "${COLECO_FIXTURE_DIR}/probe-scan")
+    set(COLECO_PROBE_SCAN_STATIC_BIN "${COLECO_PROBE_SCAN_DIR}/probe-static.bin")
+    set(COLECO_PROBE_SCAN_RESPONSIVE_BIN "${COLECO_PROBE_SCAN_DIR}/probe-responsive.bin")
+    set(COLECO_PROBE_SCAN_ANIMATED_BIN "${COLECO_PROBE_SCAN_DIR}/probe-animated.bin")
     set(COLECO_FIRMWARE_BIN "${COLECO_FIXTURE_DIR}/firmware.bin")
     set(COLECO_FIRMWARE_ALT_BIN "${COLECO_FIXTURE_DIR}/firmware-alt.bin")
     set(COLECO_BOOT_A_BIN "${COLECO_FIXTURE_DIR}/boot-a.bin")
@@ -113,6 +120,9 @@ if(COLECOLOCO_DIAGNOSTICS)
                "${COLECO_ADAPTER_REFUSED_BIN}"
                "${COLECO_AV_BIN}" "${COLECO_GAME_BIN}" "${COLECO_RELAY_BIN}"
                "${COLECO_GAME_COUNTER_WRAP_BIN}"
+               "${COLECO_PROBE_STATIC_BIN}"
+               "${COLECO_PROBE_RESPONSIVE_BIN}"
+               "${COLECO_PROBE_ANIMATED_BIN}"
                "${COLECO_FIRMWARE_BIN}" "${COLECO_FIRMWARE_ALT_BIN}"
                "${COLECO_BOOT_A_BIN}" "${COLECO_BOOT_B_BIN}"
                "${COLECO_FIRMWARE_LOOP_BIN}" "${COLECO_BOOT_BAD_SIGNATURE_BIN}"
@@ -135,6 +145,20 @@ if(COLECOLOCO_DIAGNOSTICS)
         VERBATIM
         COMMENT "Generating original diagnostic and firmware boot fixtures"
     )
+    # Staging the probe scan fixture subdirectory: the probe contract's captured
+    # in-process scan reads it. Build-tree only; never installed or tracked.
+    add_custom_command(
+        OUTPUT "${COLECO_PROBE_SCAN_STATIC_BIN}" "${COLECO_PROBE_SCAN_RESPONSIVE_BIN}"
+               "${COLECO_PROBE_SCAN_ANIMATED_BIN}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${COLECO_PROBE_SCAN_DIR}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${COLECO_PROBE_STATIC_BIN}" "${COLECO_PROBE_RESPONSIVE_BIN}"
+                "${COLECO_PROBE_ANIMATED_BIN}" "${COLECO_PROBE_SCAN_DIR}"
+        DEPENDS "${COLECO_PROBE_STATIC_BIN}" "${COLECO_PROBE_RESPONSIVE_BIN}"
+                "${COLECO_PROBE_ANIMATED_BIN}"
+        VERBATIM
+        COMMENT "Staging the probe scan fixture subdirectory"
+    )
     add_custom_target(colecoloco_fixtures ALL DEPENDS
         "${COLECO_SHIM_INCLUDE}" "${COLECO_SHIM_BIN}" "${COLECO_CARTRIDGE_BIN}"
         "${COLECO_CARTRIDGE_8K_BIN}" "${COLECO_CARTRIDGE_16K_BIN}"
@@ -148,6 +172,9 @@ if(COLECOLOCO_DIAGNOSTICS)
         "${COLECO_GAME_BIN}"
         "${COLECO_RELAY_BIN}"
         "${COLECO_GAME_COUNTER_WRAP_BIN}"
+        "${COLECO_PROBE_STATIC_BIN}"
+        "${COLECO_PROBE_RESPONSIVE_BIN}"
+        "${COLECO_PROBE_ANIMATED_BIN}"
         "${COLECO_FIRMWARE_BIN}" "${COLECO_FIRMWARE_ALT_BIN}"
         "${COLECO_BOOT_A_BIN}" "${COLECO_BOOT_B_BIN}"
         "${COLECO_FIRMWARE_LOOP_BIN}" "${COLECO_BOOT_BAD_SIGNATURE_BIN}"
@@ -157,7 +184,9 @@ if(COLECOLOCO_DIAGNOSTICS)
         "${COLECO_BIOS_LIKE_BAD_HEADER_CART_BIN}"
         "${COLECO_BIOS_LIKE_NO_NMI_FIRMWARE_BIN}"
         "${COLECO_BIOS_LIKE_NO_NMI_CART_BIN}"
-        "${COLECO_GENERATED_MANIFEST}")
+        "${COLECO_GENERATED_MANIFEST}"
+        "${COLECO_PROBE_SCAN_STATIC_BIN}" "${COLECO_PROBE_SCAN_RESPONSIVE_BIN}"
+        "${COLECO_PROBE_SCAN_ANIMATED_BIN}")
 endif()
 
 set(COLECO_CORE_SOURCES
@@ -265,6 +294,9 @@ if(COLECOLOCO_TOP_LEVEL)
             "${COLECO_GAME_BIN}"
             "${COLECO_RELAY_BIN}"
             "${COLECO_GAME_COUNTER_WRAP_BIN}"
+            "${COLECO_PROBE_STATIC_BIN}"
+            "${COLECO_PROBE_RESPONSIVE_BIN}"
+            "${COLECO_PROBE_ANIMATED_BIN}"
             "${COLECO_FIRMWARE_BIN}"
             "${COLECO_FIRMWARE_ALT_BIN}"
             "${COLECO_BOOT_A_BIN}"
@@ -302,6 +334,7 @@ if(COLECOLOCO_TOP_LEVEL)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer/game.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer/relay.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer/boot.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/consumer/probe_fixtures.c"
             DESTINATION "${COLECO_DIAGNOSTIC_INSTALL_DIR}/sources/tests/consumer")
         install(FILES
             "${CMAKE_CURRENT_SOURCE_DIR}/docs/native-api.md"

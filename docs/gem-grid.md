@@ -100,7 +100,7 @@ archive extraction. Before the extracted positive run, it removes or changes
 the admitted `gem-grid.bin`, copied `tests/consumer/game.c` oracle and this rules
 copy in six separate controls. Each must refuse during admission before a
 consumer launch; the exact bytes are restored and the full payload is readmitted
-before one build of the six default consumers. The retained schema-2 local
+before one build of the eight default consumers. The retained schema-2 local
 report binds the archive, target and payload to actual archive-labelled boot,
 game and A/V results, the six refusal outcomes, and finite positive elapsed
 time. See [verification and evidence](verification.md) for its command and

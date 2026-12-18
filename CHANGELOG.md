@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.8.0-preview.2 — 2026-12-18
+
+- Core `0.8.0`; behavior revision 5 is unchanged. A host pinned to an exact
+  version must change its request.
+- The owner probe folder scan now runs one no-input control and three held
+  press trials (left fire, keypad 1, keypad 2) per eligible cartridge, and
+  reports picture-change and non-zero PCM sample counts. The existing `row`
+  line is unchanged; new `audio` and `press` lines follow it, and the summary
+  gains `nonsilent`, `responded` and `trials`. These are model observations,
+  not compatibility, playability or audibility claims.
+- `--press-after N` overrides the adaptive press point, and `--no-input` keeps
+  a control-only scan. The header prints the resolved `press_after`.
+- The rungs are proven by named failing mutations and a press-enabled
+  paste-safety case. The owner how-to and verification docs describe the new
+  fields and their limits.
+- The published `0.8.0-preview.1` probe does not contain these rungs; use the
+  `0.8.0-preview.2` probe or a build from this source.
+
 ## 0.8.0-preview.1 — 2026-12-17
 
 - Core `0.8.0`. A host pinned to an exact version must change its request.
