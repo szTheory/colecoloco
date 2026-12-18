@@ -1312,6 +1312,197 @@ def emit_input_fixture(*, header: bool = False) -> bytes:
     return bytes(cart)
 
 
+def _emit_probe_prologue(assembler: Assembler) -> None:
+    """Emit the shared interrupt-free prologue for the original probe guests."""
+    assembler.emit(0xF3)  # DI: the probe guests never use maskable interrupts.
+    assembler.emit(0x31, 0xFF, 0x7F)  # LD SP,$7FFF
+
+
+def _emit_probe_display_setup(assembler: Assembler, title_rows: bytes) -> None:
+    """Emit the shared Graphics I tables, register order and semantic marker clear."""
+    if len(title_rows) != 8:
+        raise ValueError("a probe title pattern must be eight bytes")
+
+    def write_register(register: int, value: int) -> None:
+        assembler.emit(0x3E, value, 0xD3, 0xA1)
+        assembler.emit(0x3E, 0x80 | register, 0xD3, 0xA1)
+
+    def set_vram_write_address(address: int) -> None:
+        assembler.emit(0x3E, address & 0xFF, 0xD3, 0xA1)
+        assembler.emit(0x3E, ((address >> 8) & 0x3F) | 0x40, 0xD3, 0xA1)
+
+    def write_vram_bytes(address: int, values: bytes) -> None:
+        set_vram_write_address(address)
+        for value in values:
+            assembler.emit(0x3E, value, 0xD3, 0xA0)
+
+    def write_vram_zeroes(address: int, count: int) -> None:
+        set_vram_write_address(address)
+        assembler.emit(0xAF)  # XOR A, so every port write carries zero.
+        while count:
+            block = min(count, 256)
+            assembler.emit(0x06, block & 0xFF)  # LD B,0 means 256 iterations.
+            assembler.emit(0xD3, 0xA0, 0x10, 0xFC)  # OUT (A0),A; DJNZ back four bytes.
+            count -= block
+
+    write_vram_bytes(0x0000, title_rows)
+    write_vram_bytes(0x3FC0, bytes((0x24,)))  # Graphics I foreground 2/background 4.
+    write_vram_zeroes(0x1800, 768)  # Every name selects pattern 0.
+    write_vram_bytes(0x1B00, bytes((0xD0,)))  # SAT[0].Y disables sprites.
+
+    # Configure every register used by the fixed table layout. Enable display
+    # last; external video and VDP interrupts remain disabled.
+    write_register(0, 0x00)
+    write_register(2, 0x06)
+    write_register(3, 0xFF)
+    write_register(4, 0x00)
+    write_register(5, 0x36)
+    write_register(7, 0x04)
+    write_register(1, 0x40)
+
+    # Clear the semantic marker block before the guest publishes its setup marker.
+    assembler.emit(0xAF, 0x21, 0x00, 0x61, 0x06, 0x0A)
+    assembler.label("clear_probe_markers")
+    assembler.emit(0x77, 0x23, 0x10, 0xFC)  # Clear $6100..$6109.
+
+
+def emit_probe_static_fixture() -> bytes:
+    """Build the original static-and-silent probe guest.
+
+    The guest draws a uniform Graphics I title, writes no PSG register, reads no
+    controller port and then loops forever, so its picture never changes and its
+    audio stays at reset attenuation.
+    """
+    image = bytearray(32768)
+    image[0:2] = b"\x55\xAA"
+    image[0x0A:0x0C] = b"\x00\x81"
+    assembler = Assembler(0x8000, image)
+    assembler.pc = 0x8100
+    _emit_probe_prologue(assembler)
+    _emit_probe_display_setup(assembler, bytes((0xFF,)) * 8)  # Every pixel index 2.
+    assembler.emit(0x3E, 0xA5, 0x32, 0xFF, 0x60)  # Original setup marker.
+    assembler.emit(0x18, 0xFE)  # JR $: stay silent and never touch input or PSG.
+    assembler.resolve()
+    return bytes(image)
+
+
+def _emit_probe_toggle_subroutine(assembler: Assembler) -> None:
+    """Emit the whole-field pattern toggle subroutine used by two probe guests."""
+    assembler.label("toggle_pattern")
+    assembler.emit(0x3A, 0x02, 0x61)  # LD A,($6102)
+    assembler.emit(0xEE, 0x01)        # XOR 1: flip the pattern state.
+    assembler.emit(0x32, 0x02, 0x61)  # LD ($6102),A
+    assembler.emit(0x3D)              # DEC A: 0 -> $ff rows, 1 -> $00 rows.
+    assembler.emit(0x57)              # LD D,A
+    assembler.emit(0x3E, 0x00, 0xD3, 0xA1)  # VRAM address low byte.
+    assembler.emit(0x3E, 0x40, 0xD3, 0xA1)  # VRAM address high byte, write mode.
+    assembler.emit(0x7A)              # LD A,D
+    assembler.emit(0x06, 0x08)        # LD B,8
+    assembler.label("toggle_pattern_rows")
+    assembler.emit(0xD3, 0xA0, 0x10, 0xFC)  # OUT (A0),A; DJNZ back four bytes.
+    assembler.emit(0xC9)              # RET
+
+
+def emit_probe_responsive_fixture() -> bytes:
+    """Build the original responsive-and-audible probe guest.
+
+    One tone-0 runs from setup. Each accepted left-fire or keypad-1 edge toggles
+    the whole title in the vertical blank after an F read, so a held press
+    changes the picture once. Keypad 2 is counted and ignored.
+    """
+    image = bytearray(32768)
+    image[0:2] = b"\x55\xAA"
+    image[0x0A:0x0C] = b"\x00\x81"
+    assembler = Assembler(0x8000, image)
+    assembler.pc = 0x8100
+    _emit_probe_prologue(assembler)
+    for value in (0x3F, 0x84, 0x03, 0x90):
+        assembler.emit(0x3E, value, 0xD3, 0xE0)  # Tone 0: period 52, volume on.
+    _emit_probe_display_setup(assembler, bytes((0xFF,)) * 8)  # Every pixel index 2.
+    assembler.emit(0x3E, 0xA5, 0x32, 0xFF, 0x60)  # Original setup marker.
+
+    assembler.label("field_loop")
+    assembler.label("field_poll")
+    assembler.emit(0xDB, 0xA1, 0xE6, 0x80)  # IN A,($A1); AND $80
+    assembler.jp_z("field_poll")
+    assembler.emit(0x21, 0x00, 0x61, 0x34, 0x20, 0x02, 0x23, 0x34)  # 16-bit F count.
+
+    # Read P1 in both controller modes with ten NOPs after each strobe.
+    assembler.emit(0x3E, 0x00, 0xD3, 0xC0)  # Joystick/left-fire strobe.
+    assembler.emit(*((0x00,) * 10))
+    assembler.emit(0xDB, 0xE0, 0x32, 0x08, 0x61)  # IN A,($E0); LD ($6108),A
+    assembler.emit(0x3E, 0x00, 0xD3, 0x80)  # Keypad/right-fire strobe.
+    assembler.emit(*((0x00,) * 10))
+    assembler.emit(0xDB, 0xE0, 0x32, 0x09, 0x61)  # IN A,($E0); LD ($6109),A
+
+    # Left fire is pressed when (raw & $40) == 0.
+    assembler.emit(0x3A, 0x08, 0x61, 0xE6, 0x40)  # LD A,($6108); AND $40
+    assembler.jp_nz("fire_released")
+    assembler.emit(0x3A, 0x06, 0x61, 0xB7)  # LD A,($6106); OR A
+    assembler.jp_nz("fire_done")
+    assembler.emit(0x3E, 0x01, 0x32, 0x06, 0x61)  # Latch the accepted edge.
+    assembler.emit(0x21, 0x03, 0x61, 0x34)        # INC ($6103)
+    assembler.call("toggle_pattern")
+    assembler.jp("fire_done")
+    assembler.label("fire_released")
+    assembler.emit(0xAF, 0x32, 0x06, 0x61)  # Clear the latch.
+    assembler.label("fire_done")
+
+    # Keypad 1 is pressed when (keypad & $0f) == $0d.
+    assembler.emit(0x3A, 0x09, 0x61, 0xE6, 0x0F, 0xFE, 0x0D)
+    assembler.jp_nz("keypad1_released")
+    assembler.emit(0x3A, 0x07, 0x61, 0xB7)
+    assembler.jp_nz("keypad1_done")
+    assembler.emit(0x3E, 0x01, 0x32, 0x07, 0x61)
+    assembler.emit(0x21, 0x04, 0x61, 0x34)  # INC ($6104)
+    assembler.call("toggle_pattern")
+    assembler.jp("keypad1_done")
+    assembler.label("keypad1_released")
+    assembler.emit(0xAF, 0x32, 0x07, 0x61)
+    assembler.label("keypad1_done")
+
+    # Keypad 2 is counted and ignored; it never toggles or touches the latch.
+    assembler.emit(0x3A, 0x09, 0x61, 0xE6, 0x0F, 0xFE, 0x07)
+    assembler.jp_nz("keypad2_done")
+    assembler.emit(0x21, 0x05, 0x61, 0x34)  # INC ($6105)
+    assembler.label("keypad2_done")
+    assembler.jp("field_loop")
+
+    _emit_probe_toggle_subroutine(assembler)
+    assembler.resolve()
+    return bytes(image)
+
+
+def emit_probe_animated_fixture() -> bytes:
+    """Build the original animated-but-unresponsive probe guest.
+
+    The title alternates between $00 and $ff rows on every observed F. The guest
+    never reads a controller port and never writes the PSG, so an input trial
+    and a no-input control produce identical pictures field by field.
+    """
+    image = bytearray(32768)
+    image[0:2] = b"\x55\xAA"
+    image[0x0A:0x0C] = b"\x00\x81"
+    assembler = Assembler(0x8000, image)
+    assembler.pc = 0x8100
+    _emit_probe_prologue(assembler)
+    _emit_probe_display_setup(assembler, bytes((0x00,)) * 8)  # Every pixel index 4.
+    assembler.emit(0x3E, 0xA5, 0x32, 0xFF, 0x60)  # Original setup marker.
+    assembler.emit(0x3E, 0x01, 0x32, 0x02, 0x61)  # $00 rows are in VRAM: state 1.
+
+    assembler.label("field_loop")
+    assembler.label("field_poll")
+    assembler.emit(0xDB, 0xA1, 0xE6, 0x80)  # IN A,($A1); AND $80
+    assembler.jp_z("field_poll")
+    assembler.emit(0x21, 0x00, 0x61, 0x34, 0x20, 0x02, 0x23, 0x34)  # 16-bit F count.
+    assembler.call("toggle_pattern")
+    assembler.jp("field_loop")
+
+    _emit_probe_toggle_subroutine(assembler)
+    assembler.resolve()
+    return bytes(image)
+
+
 def emit_av_fixture() -> bytes:
     """Build one original guest that coordinates PSG sound, input, VDP and NMIs."""
     cart = bytearray(32768)
@@ -1598,6 +1789,209 @@ def av_test_evidence(av_fixture: bytes) -> dict[str, object]:
     }
 
 
+PROBE_ORACLE_RIGHTS = (
+    "Original project-authored guest and generated bytes; no external assets or "
+    "protected firmware/game bytes; Apache-2.0."
+)
+
+
+def count_opcode_pairs(image: bytes, opcode: int, port: int) -> int:
+    """Count adjacent opcode, port byte pairs in an emitted image."""
+    return sum(
+        1 for index in range(len(image) - 1)
+        if image[index] == opcode and image[index + 1] == port
+    )
+
+
+def _probe_header() -> dict[str, object]:
+    return {
+        "size": 32768,
+        "signature": "55aa",
+        "entry_pointer_address": "800a",
+        "entry": "8100",
+        "route": "normal firmware.bin",
+    }
+
+
+def _probe_registers() -> dict[str, object]:
+    return {"r0": "00", "r1": "40", "r2": "06", "r3": "ff",
+            "r4": "00", "r5": "36", "r7": "04"}
+
+
+def _probe_vram(title_rows: list[str] | None = None) -> dict[str, object]:
+    return {
+        "pattern_base": "0000",
+        "title_pattern_rows": title_rows if title_rows is not None else ["ff"] * 8,
+        "color_base": "3fc0",
+        "color_byte": "24",
+        "name_base": "1800",
+        "name_count": 768,
+        "name_value": "00",
+        "sat_base": "1b00",
+        "first_sat_y": "d0",
+    }
+
+
+def _probe_timing() -> dict[str, object]:
+    return {
+        "first_f_tick": 43776,
+        "field_ticks": 59736,
+        "first_completed_field_tick": 59736,
+        "settled_from_field": 2,
+    }
+
+
+def probe_static_oracle(image: bytes) -> dict[str, object]:
+    return {
+        "ancestry": "Expected properties are derived from the original literal Z80 program in emit_probe_static_fixture and the frozen nominal device rules; no emulator output is used as an oracle.",
+        "purpose": "Static-and-silent: a uniform Graphics I title, no controller-port read and no PSG write.",
+        "header": _probe_header(),
+        "registers": _probe_registers(),
+        "vram": _probe_vram(),
+        "expected_picture": {
+            "title": "every visible pixel is palette index 2",
+            "drawn_rule": "index > 1",
+        },
+        "ram": {
+            "setup_marker": "60ff",
+            "setup_marker_value": "a5",
+            "cleared_markers": "6100-6109",
+        },
+        "silence": {
+            "psg_writes": [],
+            "expected_nonzero_samples": 0,
+            "reset_attenuation": 15,
+        },
+        "input": {"controller_reads": [], "input_read_opcodes_absent": True},
+        "opcode_scan": {
+            "db_e0_count": count_opcode_pairs(image, 0xDB, 0xE0),
+            "d3_e0_count": count_opcode_pairs(image, 0xD3, 0xE0),
+        },
+        "timing": _probe_timing(),
+        "harness_scenario": {
+            "fields": 8,
+            "trials": ["fire", "keypad1", "keypad2"],
+            "changed": 0,
+            "nonzero_samples": 0,
+        },
+        "rights": PROBE_ORACLE_RIGHTS,
+    }
+
+
+def probe_responsive_oracle(image: bytes) -> dict[str, object]:
+    return {
+        "ancestry": "Expected properties are derived from the original literal Z80 program in emit_probe_responsive_fixture and the frozen nominal device rules; no emulator output is used as an oracle.",
+        "purpose": "Responsive-and-audible: a uniform Graphics I title, one running PSG tone, left fire and keypad 1 toggle the pattern once per accepted edge, keypad 2 is read and ignored.",
+        "header": _probe_header(),
+        "registers": _probe_registers(),
+        "vram": _probe_vram(),
+        "expected_picture": {
+            "title": "every visible pixel is palette index 2",
+            "alternate": "every visible pixel is palette index 4",
+            "drawn_rule": "index > 1",
+        },
+        "ram": {
+            "setup_marker": "60ff",
+            "setup_marker_value": "a5",
+            "observed_f_count_low": "6100",
+            "observed_f_count_high": "6101",
+            "pattern_state_next_field": "6102",
+            "left_fire_edges": "6103",
+            "keypad1_edges": "6104",
+            "keypad2_observed": "6105",
+            "left_fire_latch": "6106",
+            "keypad1_latch": "6107",
+            "last_joystick_raw": "6108",
+            "last_keypad_raw": "6109",
+        },
+        "psg": {
+            "port_low_byte": "e0",
+            "boot_writes_in_order": ["3f", "84", "03", "90"],
+            "tone0_period": 52,
+            "tone0_attenuation": 0,
+            "first_nonzero_field": 1,
+            "nonzero_claim": "at least one non-zero sample in field 1 and in the eight-field run",
+            "exact_samples_pinned": False,
+        },
+        "input": {
+            "joystick_strobe": "c0",
+            "keypad_strobe": "80",
+            "port_reads": ["e0"],
+            "nops_after_each_strobe": 10,
+            "neutral_joystick": "7f",
+            "left_fire": "3f",
+            "neutral_keypad": "7f",
+            "keypad1": "7d",
+            "keypad2": "77",
+            "left_fire_mask": "40",
+            "keypad_nibble_mask": "0f",
+            "keypad1_nibble": "0d",
+            "keypad2_nibble": "07",
+        },
+        "response_rule": "A held press applied after field k completes is first observed at field k+1's F event (tick 43776 + k*59736) and first changes the published picture in field k+2; first_changed = press_after + 2 and changed = frames - first_changed + 1 while the press is held.",
+        "short_run_limit": "frames=2 with press_after=1 has no later field to change; changed=0 is an accepted short-run limit, not a false negative.",
+        "opcode_scan": {
+            "db_e0_count": count_opcode_pairs(image, 0xDB, 0xE0),
+            "d3_e0_count": count_opcode_pairs(image, 0xD3, 0xE0),
+        },
+        "timing": _probe_timing(),
+        "harness_scenario": {
+            "fields": 8,
+            "press_after": 3,
+            "fire": {"first_changed": 5, "changed": 4},
+            "keypad1": {"first_changed": 5, "changed": 4},
+            "keypad2": {"first_changed": None, "changed": 0, "keypad2_observed": 5},
+            "no_input_control": {"changed": 0},
+            "samples_per_field": 801,
+            "total_samples": 6408,
+        },
+        "rights": PROBE_ORACLE_RIGHTS,
+    }
+
+
+def probe_animated_oracle(image: bytes) -> dict[str, object]:
+    return {
+        "ancestry": "Expected properties are derived from the original literal Z80 program in emit_probe_animated_fixture and the frozen nominal device rules; no emulator output is used as an oracle.",
+        "purpose": "Animated-but-unresponsive: alternates the pattern every observed F, never reads a controller port and is silent.",
+        "header": _probe_header(),
+        "registers": _probe_registers(),
+        "vram": _probe_vram(["00"] * 8),
+        "expected_picture": {
+            "even_field": "every visible pixel is palette index 2",
+            "odd_field": "every visible pixel is palette index 4",
+            "drawn_rule": "index > 1",
+        },
+        "ram": {
+            "setup_marker": "60ff",
+            "setup_marker_value": "a5",
+            "observed_f_count_low": "6100",
+            "observed_f_count_high": "6101",
+            "pattern_state_next_field": "6102",
+            "pattern_state_encoding": "0 = eight ff rows are in VRAM (index 2), 1 = eight 00 rows are in VRAM (index 4)",
+        },
+        "silence": {"psg_writes": [], "expected_nonzero_samples": 0},
+        "input": {"controller_reads": [], "input_read_opcodes_absent": True},
+        "opcode_scan": {
+            "db_e0_count": count_opcode_pairs(image, 0xDB, 0xE0),
+            "d3_e0_count": count_opcode_pairs(image, 0xD3, 0xE0),
+        },
+        "timing": _probe_timing(),
+        "parity": {
+            "initial_pattern": "00",
+            "settled_field_parity": "even field = ff (index 2), odd field = 00 (index 4)",
+            "field_marker_offset": "6102 holds the pattern state currently in VRAM; it is 1 after setup and 1 after eight observed F events",
+        },
+        "harness_scenario": {
+            "fields": 8,
+            "trials": ["fire", "keypad1", "keypad2"],
+            "control_vs_trial_changed": 0,
+            "self_changed": 6,
+            "nonzero_samples": 0,
+        },
+        "rights": PROBE_ORACLE_RIGHTS,
+    }
+
+
 def av_oracle() -> dict[str, object]:
     return {
         "ancestry": "Expected RAM, PCM and pixels are derived from original emitted Z80 instructions, the frozen nominal device rules, and Graphics I tables; no emulator output is used as an oracle.",
@@ -1685,6 +2079,9 @@ def main() -> int:
     av_fixture = emit_av_fixture()
     game_fixture = emit_gem_grid_fixture()
     relay = emit_signal_relay()
+    probe_static = emit_probe_static_fixture()
+    probe_responsive = emit_probe_responsive_fixture()
+    probe_animated = emit_probe_animated_fixture()
     (args.out_dir / "signal-relay.bin").write_bytes(relay)
     game_counter_wrap_fixture = emit_gem_grid_fixture(0xFFFC)
     boot_fixtures = emit_boot_fixtures()
@@ -1715,6 +2112,9 @@ def main() -> int:
     av_path = args.out_dir / "av.bin"
     game_path = args.out_dir / "gem-grid.bin"
     game_counter_wrap_path = args.out_dir / "gem-grid-counter-wrap.bin"
+    probe_static_path = args.out_dir / "probe-static.bin"
+    probe_responsive_path = args.out_dir / "probe-responsive.bin"
+    probe_animated_path = args.out_dir / "probe-animated.bin"
     generated_manifest = args.out_dir / "manifest.generated.json"
     shim_path.write_bytes(shim)
     cartridge_path.write_bytes(cartridge)
@@ -1725,6 +2125,9 @@ def main() -> int:
     av_path.write_bytes(av_fixture)
     game_path.write_bytes(game_fixture)
     game_counter_wrap_path.write_bytes(game_counter_wrap_fixture)
+    probe_static_path.write_bytes(probe_static)
+    probe_responsive_path.write_bytes(probe_responsive)
+    probe_animated_path.write_bytes(probe_animated)
     for name, image in boot_fixtures.items():
         (args.out_dir / name).write_bytes(image)
     for name, image in bios_like_fixtures.items():
@@ -1772,6 +2175,11 @@ def main() -> int:
             "video-sprites.bin": {"size": len(sprite_fixture), "sha256": digest(sprite_fixture)},
             "video-graphics-ii.bin": {"size": len(graphics_ii_fixture),
                                       "sha256": digest(graphics_ii_fixture)},
+            "probe-static.bin": {"size": len(probe_static), "sha256": digest(probe_static)},
+            "probe-responsive.bin": {"size": len(probe_responsive),
+                                     "sha256": digest(probe_responsive)},
+            "probe-animated.bin": {"size": len(probe_animated),
+                                   "sha256": digest(probe_animated)},
         },
         "oracle": {
             "source": "documented Z80 instruction encodings and semantics in emit.py",
@@ -1914,6 +2322,9 @@ def main() -> int:
             "oracle_ancestry": "Raw bytes are independently derived from the frozen active-low direction/keypad table and selected-fire policy; the image rule follows the fixed Graphics I pattern/name/color layout, not guest-observed output.",
         },
         "av_oracle": av_oracle(),
+        "probe_static_oracle": probe_static_oracle(probe_static),
+        "probe_responsive_oracle": probe_responsive_oracle(probe_responsive),
+        "probe_animated_oracle": probe_animated_oracle(probe_animated),
         "av_test_evidence": av_evidence,
         "game_oracle": {
             "source": "Original authored Graphics I geometric tiles, board literals, and normal-firmware header guest in emit.py; independent C state/frame/audio expectations are sourced from docs/gem-grid.md.",

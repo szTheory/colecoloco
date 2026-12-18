@@ -31,7 +31,7 @@ SOFTWARE_VERSION = "0.8.0"
 NEWER_VERSION = "{}.{}.{}".format(*SOFTWARE_VERSION.split(".")[:2],
                                   int(SOFTWARE_VERSION.split(".")[2]) + 1)
 EXPECTED_CPU_SHA256 = "6ca70ffd91b1bdbaf00f7a41e7092b326145fd1c95dcdd7bb01183370de734f3"
-CONSUMER_FILES = ("CMakeLists.txt", "main.c", "video.c", "input.c", "av.c", "boot.c", "game.c", "relay.c")
+CONSUMER_FILES = ("CMakeLists.txt", "main.c", "video.c", "input.c", "av.c", "boot.c", "game.c", "relay.c", "probe_fixtures.c")
 BENCHMARK_CONSUMER_FILES = CONSUMER_FILES + ("benchmark.c",)
 CONSUMER_TARGETS = (
     ("colecoloco_consumer", "", "ram"),
@@ -41,6 +41,7 @@ CONSUMER_TARGETS = (
     ("colecoloco_boot_consumer", "", "boot"),
     ("colecoloco_game_consumer", "", "game"),
     ("colecoloco_relay_consumer", "", "relay"),
+    ("colecoloco_probe_fixture_consumer", "", "probe_fixture"),
 )
 DIAGNOSTIC_IMAGES = (
     "shim.bin", "cartridge.bin", "video.bin", "input.bin", "adapter-input.bin",
@@ -56,6 +57,9 @@ DIAGNOSTIC_IMAGES = (
     "bios-like-firmware.bin", "bios-like-cart.bin",
     "bios-like-refused-firmware.bin", "bios-like-bad-header-cart.bin",
     "bios-like-no-nmi-firmware.bin", "bios-like-no-nmi-cart.bin",
+    "probe-static.bin",
+    "probe-responsive.bin",
+    "probe-animated.bin",
 )
 BOOT_FIXTURE_NAMES = (
     "firmware.bin", "firmware-alt.bin", "boot-a.bin", "boot-b.bin",
@@ -81,6 +85,9 @@ POST_QUALIFICATION_FIXTURE_IMAGES = (
     "bios-like-no-nmi-firmware.bin",
     "bios-like-no-nmi-cart.bin",
     "cartridge-megacart-64k.bin",
+    "probe-static.bin",
+    "probe-responsive.bin",
+    "probe-animated.bin",
 )
 # Image names that are no longer built. A valid prior report may still list
 # exactly these install-relative basenames when it is replaced.
@@ -120,6 +127,17 @@ INPUT_CONSUMER_SUCCESS = "INPUT_PROOF two-port-scans-and-pixels:passed"
 AV_CONSUMER_SUCCESS = "AV_PROOF coordinated-av-tracer:passed"
 AV_AUDIO_SUCCESS = "AUDIO_PROOF coordinated-av-and-replay:passed"
 GAME_PROOF = "GAME_PROOF independent-state-pixels-audio:passed"
+PROBE_FIXTURE_PROOF = "PROBE_FIXTURE_PROOF original-probe-fixtures:passed"
+PROBE_FIXTURE_GUEST_TICKS = 11469312
+PROBE_FIXTURE_RESULT_RE = re.compile(
+    r"^PROBE_FIXTURE_RESULT responsive_fire=(none|\d+)/(\d+) "
+    r"responsive_keypad1=(none|\d+)/(\d+) responsive_keypad2=(none|\d+)/(\d+) "
+    r"responsive_control=(\d+) static=(\d+) animated=(\d+) "
+    r"animated_self_changed=(\d+) nonzero_responsive=(\d+) nonzero_static=(\d+) "
+    r"nonzero_animated=(\d+) opcodes=(\d+)/(\d+),(\d+)/(\d+),(\d+)/(\d+) "
+    r"guest_ticks=(\d+)$",
+    re.MULTILINE,
+)
 GAME_RESULT_NAMES = (
     "header_boot", "title", "start", "hold_release", "win", "loss", "restart_win",
     "restart_loss", "bounds", "priority", "terminal_freeze", "fire_history",
@@ -950,6 +968,18 @@ def generate_and_verify_fixtures(build_dir: Path) -> dict:
     expected_boot_oracle = expected.get("boot_oracle")
     if not isinstance(expected_boot_oracle, dict) or generated.get("boot_oracle") != expected_boot_oracle:
         raise CheckFailure("generated firmware boot oracle differs from the checked fixture manifest")
+    expected_probe_static = expected.get("probe_static_oracle")
+    if (not isinstance(expected_probe_static, dict) or
+            generated.get("probe_static_oracle") != expected_probe_static):
+        raise CheckFailure("generated static probe oracle differs from the checked fixture manifest")
+    expected_probe_responsive = expected.get("probe_responsive_oracle")
+    if (not isinstance(expected_probe_responsive, dict) or
+            generated.get("probe_responsive_oracle") != expected_probe_responsive):
+        raise CheckFailure("generated responsive probe oracle differs from the checked fixture manifest")
+    expected_probe_animated = expected.get("probe_animated_oracle")
+    if (not isinstance(expected_probe_animated, dict) or
+            generated.get("probe_animated_oracle") != expected_probe_animated):
+        raise CheckFailure("generated animated probe oracle differs from the checked fixture manifest")
     expected_game_oracle = expected.get("game_oracle")
     if (not isinstance(expected_game_oracle, dict) or
             expected_game_oracle.get("scenario_names") != list(GAME_SCENARIO_NAMES) or
@@ -993,6 +1023,14 @@ def generate_and_verify_fixtures(build_dir: Path) -> dict:
             not isinstance(consumer_source.get("sha256"), str) or
             sha256((ROOT / "tests/consumer/av.c").read_bytes()) != consumer_source["sha256"]):
         raise CheckFailure("A/V consumer source identity does not match its recorded oracle ancestry")
+    probe_consumer = expected.get("probe_fixture_consumer")
+    if (not isinstance(probe_consumer, dict) or
+            probe_consumer.get("path") != "tests/consumer/probe_fixtures.c" or
+            not isinstance(probe_consumer.get("sha256"), str) or
+            sha256((ROOT / "tests/consumer/probe_fixtures.c").read_bytes()) !=
+            probe_consumer["sha256"]):
+        raise CheckFailure(
+            "probe fixture consumer source identity does not match its recorded oracle ancestry")
     for name, record in expected["generated"].items():
         artifact = generated["artifacts"].get(name)
         path = generated_dir / name
@@ -1241,7 +1279,28 @@ PUBLIC_TEXT_FILES = ("README.md", "CHANGELOG.md", "libretro/colecoloco_libretro.
 PROBE_HOWTO_PHRASES = ("colecoloco_probe --dir", "never prints", "LC_ALL=C ls -A1",
                        "Result template", "exit code 3", "not a compatibility claim", "8192",
                        "core_version", "behavior_revision", "preview tag", "indexed pixel above 1",
-                       "MegaCart")
+                       "MegaCart", "no-input control", "nonsilent", "responded", "--press-after",
+                       "first_changed", "control_nonzero", "not a playability claim",
+                       "control_first", "control_total",
+                       "`changed` counts the fields at or after the press point",
+                       "`trials` is the number of press lines",
+                       "for a one-field run, which has no press point",
+                       "A cartridge is eligible when",
+                       "the last field drew visible pixels",
+                       "the last field drew nothing visible",
+                       "`0.8.0-preview.2` or later",
+                       "stage=press", "not an audibility claim")
+
+VERIFICATION_DOC_PHRASES = ("noise start-up phase",
+                            "end of the last active line",
+                            "hosted run of the check workflow passed",
+                            "owner-local counts-only scan",
+                            "two 24 KiB cartridges",
+                            "Nine of the seventeen named probe mutations",
+                            "stage=press", "sixteen hex digits",
+                            "probe.contract",
+                            "non-token entry name such as `.DS_Store`",
+                            "compatibility, playability or audibility claim")
 
 
 def _probe_howto_forbidden() -> tuple:
@@ -1335,9 +1394,7 @@ def verify_docs_claims(docs_dir: Path) -> None:
                                        "A register write sets the VRAM address",
                                        "model-derived")),
             ("native-api.md", ("Revision 3", "Revision 4", "a pending command")),
-            ("verification.md", ("noise start-up phase",
-                                 "end of the last active line",
-                                 "hosted run of the check workflow passed"))):
+            ("verification.md", VERIFICATION_DOC_PHRASES)):
         normalized_doc = " ".join(docs[doc_name].split())
         for phrase in phrases:
             if phrase not in normalized_doc:
@@ -2376,6 +2433,83 @@ def validate_input_consumer_output(stdout: str, stderr: str, label: str) -> dict
     }
 
 
+def validate_probe_fixture_consumer_output(stdout: str, stderr: str, label: str) -> dict:
+    if stderr.strip():
+        raise CheckFailure(
+            f"installed probe fixture consumer wrote to stderr for {label} run: {stderr.strip()}")
+    lines = stdout.splitlines()
+    results = PROBE_FIXTURE_RESULT_RE.findall(stdout)
+    if sum(line.startswith("PROBE_FIXTURE_RESULT") for line in lines) != 1 or len(results) != 1:
+        raise CheckFailure(
+            f"installed probe fixture consumer returned missing or duplicate structured results for {label} run")
+    if lines.count(PROBE_FIXTURE_PROOF) != 1:
+        if PROBE_FIXTURE_PROOF not in lines:
+            raise CheckFailure(
+                f"installed probe fixture consumer omitted semantic proof for {label} run")
+        raise CheckFailure(
+            f"installed probe fixture consumer returned duplicate semantic proof for {label} run")
+    (fire_first, fire_changed, keypad1_first, keypad1_changed,
+     keypad2_first, keypad2_changed, control_changed, static_changed,
+     animated_changed, animated_self_changed, nonzero_responsive,
+     nonzero_static, nonzero_animated, psg_responsive, read_responsive,
+     psg_static, read_static, psg_animated, read_animated, guest_ticks) = results[0]
+    observed = {
+        "responsive_fire": (fire_first, int(fire_changed)),
+        "responsive_keypad1": (keypad1_first, int(keypad1_changed)),
+        "responsive_keypad2": (keypad2_first, int(keypad2_changed)),
+        "responsive_control": int(control_changed),
+        "static": int(static_changed),
+        "animated": int(animated_changed),
+        "animated_self_changed": int(animated_self_changed),
+        "nonzero_responsive": int(nonzero_responsive),
+        "nonzero_static": int(nonzero_static),
+        "nonzero_animated": int(nonzero_animated),
+        "opcodes": [int(psg_responsive), int(read_responsive), int(psg_static),
+                    int(read_static), int(psg_animated), int(read_animated)],
+        "guest_ticks": int(guest_ticks),
+    }
+    if observed["responsive_fire"] != ("5", 4):
+        raise CheckFailure(
+            f"installed probe fixture consumer reported wrong responsive fire result for {label} run: "
+            f"{observed['responsive_fire']}")
+    if observed["responsive_keypad1"] != ("5", 4):
+        raise CheckFailure(
+            f"installed probe fixture consumer reported wrong responsive keypad-1 result for {label} run: "
+            f"{observed['responsive_keypad1']}")
+    if observed["responsive_keypad2"] != ("none", 0):
+        raise CheckFailure(
+            f"installed probe fixture consumer reported wrong responsive keypad-2 result for {label} run: "
+            f"{observed['responsive_keypad2']}")
+    if observed["responsive_control"] != 0 or observed["static"] != 0 or observed["animated"] != 0:
+        raise CheckFailure(
+            f"installed probe fixture consumer reported a non-zero control or static/animated change "
+            f"for {label} run")
+    if observed["animated_self_changed"] != 6:
+        raise CheckFailure(
+            f"installed probe fixture consumer reported wrong animated self-change count for {label} run: "
+            f"{observed['animated_self_changed']}")
+    if observed["nonzero_responsive"] <= 0:
+        raise CheckFailure(
+            f"installed probe fixture consumer reported no audible responsive samples for {label} run")
+    if observed["nonzero_static"] != 0 or observed["nonzero_animated"] != 0:
+        raise CheckFailure(
+            f"installed probe fixture consumer reported audible static or animated samples for {label} run")
+    if observed["opcodes"] != [4, 2, 0, 0, 0, 0]:
+        raise CheckFailure(
+            f"installed probe fixture consumer reported wrong opcode pair counts for {label} run: "
+            f"{observed['opcodes']}")
+    if observed["guest_ticks"] != PROBE_FIXTURE_GUEST_TICKS:
+        raise CheckFailure(
+            f"installed probe fixture consumer reported unexpected aggregate guest work for {label} run: "
+            f"{observed['guest_ticks']}")
+    return {
+        "package": label,
+        "status": "passed",
+        **observed,
+        "proof": PROBE_FIXTURE_PROOF,
+    }
+
+
 def validate_av_consumer_output(stdout: str, stderr: str, label: str) -> dict:
     if stderr.strip():
         raise CheckFailure(f"installed A/V consumer wrote to stderr for {label} run: {stderr.strip()}")
@@ -2853,6 +2987,10 @@ def configure_and_run_consumer(consumer_source: Path, fixture: Path, prefix: Pat
         elif result_key == "boot":
             outputs[result_key] = result.stdout.strip()
             outputs["boot_result"] = validate_boot_consumer_output(result.stdout, result.stderr, label)
+        elif result_key == "probe_fixture":
+            outputs[result_key] = result.stdout.strip()
+            outputs["probe_fixture_result"] = validate_probe_fixture_consumer_output(
+                result.stdout, result.stderr, label)
         else:
             if result_key == "video":
                 outputs[result_key] = result.stdout.strip()
@@ -3555,7 +3693,7 @@ def validate_existing_qualification_report(report_path: Path, qualification: Pat
                            if PurePosixPath(key).name in POST_QUALIFICATION_FIXTURE_IMAGES}
         allowed_missing |= {
             key for key in expected_payload if PurePosixPath(key).name in
-            ("signal-relay.bin", "signal-relay.md", "relay.c")
+            ("signal-relay.bin", "signal-relay.md", "relay.c", "probe_fixtures.c")
         }
         if version == "0.1.0":
             allowed_missing |= {key for key in expected_payload
@@ -4863,7 +5001,7 @@ def main() -> int:
     try:
         if args.self_test_runner:
             result = run([sys.executable, str(ROOT / "tests/test_runner.py"), "--unit"],
-                         cwd=ROOT, timeout=120)
+                         cwd=ROOT, timeout=600)
             print(result.stdout, end="")
             print(result.stderr, end="")
         elif args.embed:

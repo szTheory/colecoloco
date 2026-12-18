@@ -5,7 +5,7 @@ bounded machine. It is experimental. This repository contains the core, its
 native tests, the original fixture generator, and a libretro adapter for
 RetroArch and ES-DE. Released binaries are Linux x86_64.
 
-**Preview status:** the libretro adapter is `0.8.0-preview.1`. It is not a
+**Preview status:** the libretro adapter is `0.8.0-preview.2`. It is not a
 compatibility claim, not a public ABI promise, and not a retail-software
 qualification. The core software version is `0.8.0`.
 
@@ -231,7 +231,11 @@ claim; `.info` declares `savestate_features = "serialized"`, not
 
 The release tarball also carries `colecoloco_probe`, a small statically linked
 tool that checks your own BIOS and cartridge folder without a frontend. See
-[docs/owner-probe.md](docs/owner-probe.md).
+[docs/owner-probe.md](docs/owner-probe.md). A probe built from this source also
+runs one no-input control and three held press trials per eligible cartridge,
+and reports picture-change and non-zero PCM sample counts; the published
+`0.8.0-preview.1` probe does not contain these rungs. These are model
+observations, not compatibility, playability or audibility claims.
 
 ## Build from source
 

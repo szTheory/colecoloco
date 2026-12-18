@@ -292,6 +292,11 @@ EXPECTED_UNIT_TESTS = (
     ("InstalledConsumerOutputControls", "test_input_proof_does_not_hide_assertion_stderr"),
     ("InstalledConsumerOutputControls", "test_input_structured_result_requires_exact_single_record"),
     ("InstalledConsumerOutputControls", "test_input_aggregate_work_is_bounded"),
+    ("InstalledConsumerOutputControls", "test_probe_fixture_aggregate_work_is_exact"),
+    ("InstalledConsumerOutputControls", "test_probe_fixture_success_marker_does_not_hide_missing_proof"),
+    ("InstalledConsumerOutputControls", "test_probe_fixture_proof_does_not_hide_assertion_stderr"),
+    ("InstalledConsumerOutputControls", "test_probe_fixture_structured_result_requires_exact_single_record"),
+    ("InstalledConsumerOutputControls", "test_probe_fixture_proof_must_appear_exactly_once"),
     ("InstalledConsumerOutputControls", "test_av_success_marker_does_not_hide_missing_proof"),
     ("InstalledConsumerOutputControls", "test_av_proof_does_not_hide_assertion_stderr"),
     ("InstalledConsumerOutputControls", "test_av_structured_result_requires_exact_single_record"),
@@ -1589,7 +1594,8 @@ class BenchmarkResultControls(unittest.TestCase):
     def test_benchmark_source_copy_allowlist_is_separate_and_closed(self) -> None:
         self.assertEqual(
             check.CONSUMER_FILES,
-            ("CMakeLists.txt", "main.c", "video.c", "input.c", "av.c", "boot.c", "game.c", "relay.c"),
+            ("CMakeLists.txt", "main.c", "video.c", "input.c", "av.c", "boot.c", "game.c",
+             "relay.c", "probe_fixtures.c"),
         )
         self.assertNotIn("benchmark.c", check.CONSUMER_FILES)
         self.assertEqual(check.BENCHMARK_CONSUMER_FILES, check.CONSUMER_FILES + ("benchmark.c",))
@@ -1680,6 +1686,16 @@ class InstalledConsumerOutputControls(unittest.TestCase):
             f"samples={metadata[5]} pixel_bytes={metadata[6]} groups="
             + ",".join(check.GAME_RESULT_NAMES) + "\n")
         return scenarios + replays + counter + check.GAME_PROOF + "\n" + result + "EVIDENCE game.contract:passed\n"
+
+    @staticmethod
+    def probe_fixture_output() -> str:
+        return (
+            "PROBE_FIXTURE_RESULT responsive_fire=5/4 responsive_keypad1=5/4 "
+            "responsive_keypad2=none/0 responsive_control=0 static=0 animated=0 "
+            "animated_self_changed=6 nonzero_responsive=6400 nonzero_static=0 "
+            "nonzero_animated=0 opcodes=4/2,0/0,0/0 guest_ticks=11469312\n"
+            + check.PROBE_FIXTURE_PROOF + "\n"
+        )
 
     def test_success_records_do_not_hide_assertion_stderr(self) -> None:
         unproven = InstalledConsumerSelectionControls._outputs()["colecoloco_consumer"].replace(
@@ -1776,6 +1792,56 @@ class InstalledConsumerOutputControls(unittest.TestCase):
         output = result + check.INPUT_CONSUMER_SUCCESS + "\n"
         with self.assertRaisesRegex(check.CheckFailure, "invalid aggregate guest work"):
             check.validate_input_consumer_output(output, "", "over-budget")
+
+    def test_probe_fixture_aggregate_work_is_exact(self) -> None:
+        valid = check.validate_probe_fixture_consumer_output(
+            self.probe_fixture_output(), "", "valid")
+        self.assertEqual(valid["guest_ticks"], check.PROBE_FIXTURE_GUEST_TICKS)
+        for guest_ticks in (0, check.PROBE_FIXTURE_GUEST_TICKS - 1,
+                            check.PROBE_FIXTURE_GUEST_TICKS + 1):
+            with self.subTest(guest_ticks=guest_ticks):
+                output = self.probe_fixture_output().replace(
+                    f"guest_ticks={check.PROBE_FIXTURE_GUEST_TICKS}",
+                    f"guest_ticks={guest_ticks}")
+                with self.assertRaisesRegex(
+                        check.CheckFailure, "unexpected aggregate guest work"):
+                    check.validate_probe_fixture_consumer_output(output, "", "mutated")
+
+    def test_probe_fixture_success_marker_does_not_hide_missing_proof(self) -> None:
+        result = self.probe_fixture_output().replace(
+            check.PROBE_FIXTURE_PROOF + "\n", "", 1)
+        with self.assertRaisesRegex(check.CheckFailure, "omitted semantic proof"):
+            check.validate_probe_fixture_consumer_output(result, "", "missing-proof")
+
+    def test_probe_fixture_proof_does_not_hide_assertion_stderr(self) -> None:
+        with self.assertRaisesRegex(
+                check.CheckFailure, "probe fixture consumer wrote to stderr"):
+            check.validate_probe_fixture_consumer_output(
+                self.probe_fixture_output(), "probe assertion failed\n", "stderr-control")
+
+    def test_probe_fixture_structured_result_requires_exact_single_record(self) -> None:
+        valid = check.validate_probe_fixture_consumer_output(
+            self.probe_fixture_output(), "", "valid")
+        self.assertEqual(valid["responsive_fire"], ("5", 4))
+        result = self.probe_fixture_output().replace(
+            check.PROBE_FIXTURE_PROOF + "\n", "", 1)
+        proof = check.PROBE_FIXTURE_PROOF + "\n"
+        for output, expected in (
+            (proof, "missing or duplicate structured results"),
+            (result + result + proof, "missing or duplicate structured results"),
+            (result.replace("responsive_fire=5/4", "responsive_fire=4/4") + proof,
+             "wrong responsive fire result"),
+            (result.replace("responsive_keypad2=none/0", "responsive_keypad2=0/0") + proof,
+             "wrong responsive keypad-2 result"),
+        ):
+            with self.subTest(output=output):
+                with self.assertRaisesRegex(check.CheckFailure, expected):
+                    check.validate_probe_fixture_consumer_output(output, "", "mutated")
+
+    def test_probe_fixture_proof_must_appear_exactly_once(self) -> None:
+        output = self.probe_fixture_output() + check.PROBE_FIXTURE_PROOF + "\n"
+        with self.assertRaisesRegex(check.CheckFailure, "duplicate semantic proof"):
+            check.validate_probe_fixture_consumer_output(output, "", "duplicate-proof")
 
     def test_av_success_marker_does_not_hide_missing_proof(self) -> None:
         output = "AV_RESULT samples=1602 frame=2 guest_ticks=119472 scans=2 nmi=2 pixel_bytes=49152\n"
@@ -2494,6 +2560,13 @@ class InstalledConsumerSelectionControls(unittest.TestCase):
                 + "".join(f"BOOT_TICKS {name}:8192\n" for name in check.BOOT_TICK_CASES)
             ),
             "colecoloco_relay_consumer": check.RELAY_PROOF + "\n",
+            "colecoloco_probe_fixture_consumer": (
+                "PROBE_FIXTURE_RESULT responsive_fire=5/4 responsive_keypad1=5/4 "
+                "responsive_keypad2=none/0 responsive_control=0 static=0 animated=0 "
+                "animated_self_changed=6 nonzero_responsive=6400 nonzero_static=0 "
+                "nonzero_animated=0 opcodes=4/2,0/0,0/0 guest_ticks=11469312\n"
+                + check.PROBE_FIXTURE_PROOF + "\n"
+            ),
             "colecoloco_game_consumer": (
                 game_scenarios
                 + game_replays
@@ -2890,6 +2963,38 @@ class DocsContractControls(unittest.TestCase):
              lambda text: " ".join(text.split()).replace(
                  "hosted run of the check workflow passed", "hosted run passed"),
              "omits the required claim: hosted run of the check workflow passed"),
+            ("verification.md",
+             lambda text: " ".join(text.split()).replace(
+                 "owner-local counts-only scan", "owner-local scan"),
+             "omits the required claim: owner-local counts-only scan"),
+            ("verification.md",
+             lambda text: " ".join(text.split()).replace(
+                 "two 24 KiB cartridges", "two cartridges"),
+             "omits the required claim: two 24 KiB cartridges"),
+            ("verification.md",
+             lambda text: " ".join(text.split()).replace(
+                 "Nine of the seventeen named probe mutations", "Nine named probe mutations"),
+             "omits the required claim: Nine of the seventeen named probe mutations"),
+            ("verification.md",
+             lambda text: " ".join(text.split()).replace(
+                 "stage=press", "press stage"),
+             "omits the required claim: stage=press"),
+            ("verification.md",
+             lambda text: " ".join(text.split()).replace(
+                 "sixteen hex digits", "hex digits"),
+             "omits the required claim: sixteen hex digits"),
+            ("verification.md",
+             lambda text: " ".join(text.split()).replace(
+                 "probe.contract", "probe contract"),
+             "omits the required claim: probe.contract"),
+            ("verification.md",
+             lambda text: " ".join(text.split()).replace(
+                 "non-token entry name such as `.DS_Store`", "hidden file"),
+             "omits the required claim: non-token entry name such as `.DS_Store`"),
+            ("verification.md",
+             lambda text: " ".join(text.split()).replace(
+                 "compatibility, playability or audibility claim", "output claim"),
+             "omits the required claim: compatibility, playability or audibility claim"),
         ) + tuple(
             (name, lambda text, added=added: text + "\n" + added + "\n", stale)
             for name, added in (
@@ -2922,6 +3027,15 @@ class DocsContractControls(unittest.TestCase):
                 original = path.read_text(encoding="utf-8")
                 path.write_text(mutate(original), encoding="utf-8")
                 self.assertNotEqual(path.read_text(encoding="utf-8"), original)
+                # A removal must not take another required claim with it; this
+                # catches a substring collision between required phrases.
+                prefix = "omits the required claim: "
+                if name == "verification.md" and reason.startswith(prefix):
+                    removed = reason[len(prefix):]
+                    normalized = " ".join(path.read_text(encoding="utf-8").split())
+                    for other in check.VERIFICATION_DOC_PHRASES:
+                        if other != removed:
+                            self.assertIn(other, normalized)
                 with self.assertRaisesRegex(check.CheckFailure,
                                             re.escape(name) + " " + re.escape(reason)):
                     check.verify_docs_claims(docs)
@@ -2933,7 +3047,17 @@ class DocsContractControls(unittest.TestCase):
         phrases = ("colecoloco_probe --dir", "never prints", "LC_ALL=C ls -A1",
                    "Result template", "exit code 3", "not a compatibility claim", "8192",
                    "core_version", "behavior_revision", "preview tag", "indexed pixel above 1",
-                   "MegaCart")
+                   "MegaCart", "no-input control", "nonsilent", "responded", "--press-after",
+                   "first_changed", "control_nonzero", "not a playability claim",
+                   "control_first", "control_total",
+                   "`changed` counts the fields at or after the press point",
+                   "`trials` is the number of press lines",
+                   "for a one-field run, which has no press point",
+                   "A cartridge is eligible when",
+                   "the last field drew visible pixels",
+                   "the last field drew nothing visible",
+                   "`0.8.0-preview.2` or later",
+                   "stage=press", "not an audibility claim")
         self.assertEqual(phrases, check.PROBE_HOWTO_PHRASES)
         with tempfile.TemporaryDirectory(prefix="colecoloco-howto-control-") as temp_name:
             scratch = Path(temp_name) / "owner-probe.md"
@@ -3494,31 +3618,89 @@ PROBE_CORE_VERSION = re.search(r'^#define CV_VERSION_STRING "([0-9.]+)"$',
                                PROBE_HEADER_SOURCE, re.MULTILINE)[1]
 PROBE_BEHAVIOR_REVISION = re.search(r"^#define CV_BEHAVIOR_REVISION ([0-9]+)$",
                                     PROBE_HEADER_SOURCE, re.MULTILINE)[1]
-PROBE_SCAN_HEADER = (f"probe dir-scan frames=900 core_version={PROBE_CORE_VERSION} "
-                     f"behavior_revision={PROBE_BEHAVIOR_REVISION}\n")
+PROBE_TRIAL_INPUTS = ("fire", "keypad1", "keypad2")
 PROBE_USAGE_PREFIX = "usage:"
 PROBE_LEAK_TOKEN = "LEAKTOKEN7"
+
+
+def _probe_press_refusal_cart() -> bytes:
+    """Original 32768-byte cartridge: wait for fire, then write VDP R0 = 1.
+
+    Bytes 0-1 are the 0xAA55 signature, 0x0A-0x0B the 0x8100 entry, and the
+    41-byte routine below starts at 0x100. The control run draws and is silent;
+    the fire trial's VDP R0 = 1 write is refused as external video.
+    """
+    image = bytearray(32768)
+    image[0:2] = b"\x55\xaa"
+    image[0x0A:0x0C] = b"\x00\x81"
+    image[0x100:0x129] = bytes.fromhex(
+        "31ff7fdba1e680ca03813e00d3c0"
+        "00000000000000000000"
+        "dbe0e64020e53e01d3a13e80d3a1c32681")
+    return bytes(image)
+
+
+PROBE_PRESS_REFUSAL_CART = _probe_press_refusal_cart()
+
+
+def probe_scan_header(frames: int = 900, press_after: "int | None" = 300) -> str:
+    resolved = "none" if press_after is None else str(press_after)
+    return (f"probe dir-scan frames={frames} core_version={PROBE_CORE_VERSION} "
+            f"behavior_revision={PROBE_BEHAVIOR_REVISION} press_after={resolved}\n")
+
+
 PROBE_LINE_GRAMMAR = tuple(re.compile(pattern) for pattern in (
-    r"probe dir-scan frames=[0-9]+ core_version=[0-9]+\.[0-9]+\.[0-9]+ behavior_revision=[0-9]+",
+    r"probe dir-scan frames=[0-9]+ core_version=[0-9]+\.[0-9]+\.[0-9]+ "
+    r"behavior_revision=[0-9]+ press_after=(none|[0-9]+)",
     r"bios status=(found source=(folder|explicit)|missing|unreadable|ambiguous candidates=[0-9]+)",
     r"row ordinal=[0-9]+ size=(([1-9]|[12][0-9]|3[0-2])K|64K|128K|256K|512K|1024K) result=(ok|refused|black) frames=[0-9]+ "
     r"mode=[A-Za-z]+ first_drawn=([0-9]+|none) reason=[A-Za-z]+",
-    r"row ordinal=[0-9]+ size=(([1-9]|[12][0-9]|3[0-2])K|64K|128K|256K|512K|1024K) result=error stage=(read|create|load|advance)",
+    r"row ordinal=[0-9]+ size=(([1-9]|[12][0-9]|3[0-2])K|64K|128K|256K|512K|1024K) result=error stage=(read|create|load|advance|press)",
+    r"audio control_total=[0-9]+ control_nonzero=[0-9]+ control_first=([0-9]+|none) "
+    r"fire_total=[0-9]+ fire_nonzero=[0-9]+ fire_first=([0-9]+|none) "
+    r"keypad1_total=[0-9]+ keypad1_nonzero=[0-9]+ keypad1_first=([0-9]+|none) "
+    r"keypad2_total=[0-9]+ keypad2_nonzero=[0-9]+ keypad2_first=([0-9]+|none)",
+    r"audio control_total=[0-9]+ control_nonzero=[0-9]+ control_first=([0-9]+|none)",
+    r"press ordinal=[0-9]+ input=(fire|keypad1|keypad2) changed=[0-9]+ first_changed=([0-9]+|none)",
     r"summary entries=[0-9]+ carts=[0-9]+ run=[0-9]+ ok=[0-9]+ refused=[0-9]+ black=[0-9]+ "
-    r"error=[0-9]+ skipped_size=[0-9]+ skipped_other=[0-9]+ not_run=[0-9]+",
+    r"error=[0-9]+ skipped_size=[0-9]+ skipped_other=[0-9]+ not_run=[0-9]+ "
+    r"nonsilent=[0-9]+ responded=[0-9]+ trials=[0-9]+",
 ))
 
 
 def probe_summary(entries: int, carts: int, run: int, ok: int = 0, refused: int = 0,
                   black: int = 0, error: int = 0, skipped_size: int = 0,
-                  skipped_other: int = 0, not_run: int = 0) -> str:
+                  skipped_other: int = 0, not_run: int = 0, nonsilent: int = 0,
+                  responded: int = 0, trials: int = 0) -> str:
     return (f"summary entries={entries} carts={carts} run={run} ok={ok} refused={refused} "
             f"black={black} error={error} skipped_size={skipped_size} "
-            f"skipped_other={skipped_other} not_run={not_run}\n")
+            f"skipped_other={skipped_other} not_run={not_run} nonsilent={nonsilent} "
+            f"responded={responded} trials={trials}\n")
 
 
-def probe_ok_row(ordinal: int, size: str) -> str:
-    return (f"row ordinal={ordinal} size={size} result=ok frames=900 mode=GraphicsI "
+def _probe_audio_triple(prefix: str, total: int, nonzero: int, first: "int | None") -> str:
+    first_text = "none" if first is None else str(first)
+    return f"{prefix}_total={total} {prefix}_nonzero={nonzero} {prefix}_first={first_text}"
+
+
+def probe_audio(control: "tuple[int, int, int | None]",
+                trials: "list[tuple[int, int, int | None]] | None" = None) -> str:
+    parts = [_probe_audio_triple("control", *control)]
+    if trials is not None:
+        parts.extend(_probe_audio_triple(name, *triple)
+                     for name, triple in zip(PROBE_TRIAL_INPUTS, trials))
+    return "audio " + " ".join(parts) + "\n"
+
+
+def probe_press(ordinal: int, input_name: str, changed: int,
+                first_changed: "int | None") -> str:
+    first_text = "none" if first_changed is None else str(first_changed)
+    return (f"press ordinal={ordinal} input={input_name} changed={changed} "
+            f"first_changed={first_text}\n")
+
+
+def probe_ok_row(ordinal: int, size: str, frames: int = 900) -> str:
+    return (f"row ordinal={ordinal} size={size} result=ok frames={frames} mode=GraphicsI "
             "first_drawn=1 reason=none\n")
 
 
@@ -3564,18 +3746,27 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
     def folder_for(label: str, entries: dict) -> Path:
         return _probe_build_folder(work, label, entries)
 
+    def silent_ok(ordinal: int, size: str, frames: int, total: int) -> str:
+        """One ok row plus its silent audio line and three unchanged press lines."""
+        return (probe_ok_row(ordinal, size, frames=frames) +
+                probe_audio((total, 0, None), [(total, 0, None)] * 3) +
+                probe_press(ordinal, "fire", 0, None) +
+                probe_press(ordinal, "keypad1", 0, None) +
+                probe_press(ordinal, "keypad2", 0, None))
+
     def ok_row() -> "str | None":
         folder = folder_for("ok-row", {"b-bios.rom": "bios-like-firmware.bin",
                                         "c-cart.bin": "bios-like-cart.bin"})
-        return _probe_expect(scan("ok-row", folder), 0,
-                             PROBE_SCAN_HEADER + "bios status=found source=folder\n" +
-                             probe_ok_row(2, "32K") + probe_summary(2, 1, 1, ok=1), "")
+        return _probe_expect(scan("ok-row", folder, "--frames", "60"), 0,
+                             probe_scan_header(60, 30) + "bios status=found source=folder\n" +
+                             silent_ok(2, "32K", 60, 48061) +
+                             probe_summary(2, 1, 1, ok=1, trials=3), "")
 
     def refused_row() -> "str | None":
         folder = folder_for("refused-row", {"b-bios.rom": "bios-like-refused-firmware.bin",
                                              "c-cart.bin": "bios-like-cart.bin"})
-        return _probe_expect(scan("refused-row", folder), 0,
-                             PROBE_SCAN_HEADER + "bios status=found source=folder\n"
+        return _probe_expect(scan("refused-row", folder, "--frames", "60"), 0,
+                             probe_scan_header(60, 30) + "bios status=found source=folder\n"
                              "row ordinal=2 size=32K result=refused frames=1 mode=GraphicsI "
                              "first_drawn=none reason=ExternalVideo\n" +
                              probe_summary(2, 1, 1, refused=1), "")
@@ -3583,25 +3774,29 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
     def black_row() -> "str | None":
         folder = folder_for("black-row", {"b-bios.rom": "firmware-loop.bin",
                                            "c-cart.bin": "cartridge.bin"})
-        return _probe_expect(scan("black-row", folder), 0,
-                             PROBE_SCAN_HEADER + "bios status=found source=folder\n"
-                             "row ordinal=2 size=32K result=black frames=900 mode=GraphicsI "
+        return _probe_expect(scan("black-row", folder, "--frames", "60"), 0,
+                             probe_scan_header(60, 30) + "bios status=found source=folder\n"
+                             "row ordinal=2 size=32K result=black frames=60 mode=GraphicsI "
                              "first_drawn=none reason=none\n" +
-                             probe_summary(2, 1, 1, black=1), "")
+                             probe_audio((48061, 0, None), [(48061, 0, None)] * 3) +
+                             probe_press(2, "fire", 0, None) +
+                             probe_press(2, "keypad1", 0, None) +
+                             probe_press(2, "keypad2", 0, None) +
+                             probe_summary(2, 1, 1, black=1, trials=3), "")
 
     def missing_bios() -> "str | None":
         folder = folder_for("missing-bios", {"c-cart.bin": "bios-like-cart.bin",
                                               "d-junk.bin": bytes(40000)})
-        return _probe_expect(scan("missing-bios", folder), 3,
-                             PROBE_SCAN_HEADER + "bios status=missing\n" +
+        return _probe_expect(scan("missing-bios", folder, "--frames", "60"), 3,
+                             probe_scan_header(60, 30) + "bios status=missing\n" +
                              probe_summary(2, 1, 0, skipped_size=1), "")
 
     def ambiguous_bios() -> "str | None":
         folder = folder_for("ambiguous-bios", {"a-one.rom": "bios-like-firmware.bin",
                                                 "b-two.rom": "firmware-loop.bin",
                                                 "c-cart.bin": "bios-like-cart.bin"})
-        return _probe_expect(scan("ambiguous-bios", folder), 3,
-                             PROBE_SCAN_HEADER + "bios status=ambiguous candidates=2\n" +
+        return _probe_expect(scan("ambiguous-bios", folder, "--frames", "60"), 3,
+                             probe_scan_header(60, 30) + "bios status=ambiguous candidates=2\n" +
                              probe_summary(3, 1, 0), "")
 
     def explicit_bios() -> "str | None":
@@ -3609,27 +3804,31 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
                                                "c-cart.bin": "bios-like-cart.bin"})
         outside = work / "explicit-bios" / "bios-copy.bin"
         shutil.copy2(fixture_dir / "bios-like-firmware.bin", outside)
-        return _probe_expect(scan("explicit-bios", folder, "--bios", str(outside)), 0,
-                             PROBE_SCAN_HEADER + "bios status=found source=explicit\n" +
-                             probe_ok_row(1, "8K") + probe_ok_row(2, "32K") +
-                             probe_summary(2, 2, 2, ok=2), "")
+        return _probe_expect(scan("explicit-bios", folder, "--bios", str(outside),
+                                  "--frames", "60"), 0,
+                             probe_scan_header(60, 30) + "bios status=found source=explicit\n" +
+                             silent_ok(1, "8K", 60, 48061) + silent_ok(2, "32K", 60, 48061) +
+                             probe_summary(2, 2, 2, ok=2, trials=6), "")
 
     def explicit_same_file() -> "str | None":
         folder = folder_for("explicit-same-file", {"a-bios.rom": "bios-like-firmware.bin",
                                                     "c-cart.bin": "bios-like-cart.bin"})
-        return _probe_expect(scan("explicit-same-file", folder, "--bios", str(folder / "a-bios.rom")), 0,
-                             PROBE_SCAN_HEADER + "bios status=found source=explicit\n" +
-                             probe_ok_row(2, "32K") + probe_summary(2, 1, 1, ok=1), "")
+        return _probe_expect(scan("explicit-same-file", folder, "--bios", str(folder / "a-bios.rom"),
+                                  "--frames", "60"), 0,
+                             probe_scan_header(60, 30) + "bios status=found source=explicit\n" +
+                             silent_ok(2, "32K", 60, 48061) +
+                             probe_summary(2, 1, 1, ok=1, trials=3), "")
 
     def special_files() -> "str | None":
         folder = folder_for("special-files", {
             "b-bios.rom": "bios-like-firmware.bin", "c-cart.bin": "bios-like-cart.bin",
             "d-link.bin": ("symlink", "c-cart.bin"), "e-dir": ("dir",), "f-fifo": ("fifo",),
             "g-big.bin": bytes(40000), "h-small.bin": b""})
-        return _probe_expect(scan("special-files", folder), 0,
-                             PROBE_SCAN_HEADER + "bios status=found source=folder\n" +
-                             probe_ok_row(2, "32K") +
-                             probe_summary(7, 1, 1, ok=1, skipped_size=2, skipped_other=3), "")
+        return _probe_expect(scan("special-files", folder, "--frames", "60"), 0,
+                             probe_scan_header(60, 30) + "bios status=found source=folder\n" +
+                             silent_ok(2, "32K", 60, 48061) +
+                             probe_summary(7, 1, 1, ok=1, skipped_size=2, skipped_other=3,
+                                           trials=3), "")
 
     def nonexistent_folder() -> "str | None":
         got = scan("nonexistent-folder", work / (PROBE_LEAK_TOKEN + "-absent"))
@@ -3655,12 +3854,18 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
             ("--dir", str(folder), "--cart", "x"), ("--dir", str(folder), "--json"),
             ("--dir", str(folder), "--timing"), ("--dir", str(folder), "--contract", "x"),
             ("--dir",), ("--dir", str(folder), "--frames", "3001"),
-            ("--dir", str(folder), "--frames", "0"))
+            ("--dir", str(folder), "--frames", "0"),
+            ("--dir", str(folder), "--press-after", "0"),
+            ("--dir", str(folder), "--frames", "8", "--press-after", "8"),
+            ("--dir", str(folder), "--no-input", "--press-after", "3"),
+            ("--press-after", "3"), ("--no-input",))
         for arguments in argument_sets:
             code, out, err = run_probe(probe, *arguments)
             transcript.append(("usage", out, err))
             if code != 2 or out != "" or not err.startswith(PROBE_USAGE_PREFIX):
                 return f"{arguments[2:] or arguments!r} gave {(code, out, err)!r}"
+            if re.search(r"[0-9]", err):
+                return f"{arguments[2:] or arguments!r} echoed a digit in usage: {err!r}"
         return None
 
     def leak_free() -> "str | None":
@@ -3668,21 +3873,31 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
         if parent.parent.exists():
             shutil.rmtree(parent.parent)
         parent.mkdir(parents=True)
+        # Hidden metadata sorts first and keeps the cart at ordinal 4.
+        (parent / ".DS_Store").write_bytes(bytes(6148))
+        (parent / ("._" + PROBE_LEAK_TOKEN + "-cart.bin")).write_bytes(bytes(4096))
         shutil.copy2(fixture_dir / "bios-like-firmware.bin", parent / (PROBE_LEAK_TOKEN + "-bios.rom"))
         shutil.copy2(fixture_dir / "bios-like-cart.bin", parent / (PROBE_LEAK_TOKEN + "-cart.bin"))
         short = parent.parent / "short.bin"
         short.write_bytes(bytes(100))
-        runs = [scan("leak-free", parent),
+        runs = [scan("leak-free", parent, "--frames", "60", "--press-after", "30"),
                 scan("leak-free", work / (PROBE_LEAK_TOKEN + "-absent")),
                 scan("leak-free", parent, "--bios", str(short))]
-        wanted = (PROBE_SCAN_HEADER + "bios status=found source=folder\n" +
-                  probe_ok_row(2, "32K") + probe_summary(2, 1, 1, ok=1))
+        wanted = (probe_scan_header(60, 30) + "bios status=found source=folder\n" +
+                  silent_ok(4, "32K", 60, 48061) +
+                  probe_summary(4, 1, 1, ok=1, skipped_other=2, trials=3))
         if (runs[0][0], runs[0][1]) != (0, wanted):
             return f"scan of the token folder gave {runs[0]!r}"
+        # The row and all three press lines must carry the same folder ordinal.
+        ordinals = re.findall(r"^(?:row|press) ordinal=([0-9]+) ", runs[0][1], re.MULTILINE)
+        if len(ordinals) != 4 or set(ordinals) != {"4"}:
+            return f"the hidden-file ordinal drifted: {ordinals!r}"
+        forbidden = (PROBE_LEAK_TOKEN, str(work), ".DS_Store")
         for code, out, err in runs:
             for text in (out, err):
-                if PROBE_LEAK_TOKEN in text or str(parent) in text or str(work) in text:
-                    return "a folder path or entry name reached the output"
+                for needle in forbidden:
+                    if needle in text:
+                        return f"a folder path or entry name reached the output: {needle!r}"
                 if re.search(r"[0-9a-fA-F]{16}", text):
                     return "a run of sixteen hex digits reached the output"
         return None
@@ -3714,10 +3929,11 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
         folder = folder_for("megacart-row", {"b-bios.rom": "bios-like-firmware.bin",
                                               "c-cart.bin": "cartridge-megacart-64k.bin",
                                               "d-cart.bin": image * 16})
-        failure = _probe_expect(scan("megacart-row", folder), 0,
-                                PROBE_SCAN_HEADER + "bios status=found source=folder\n" +
-                                probe_ok_row(2, "64K") + probe_ok_row(3, "1024K") +
-                                probe_summary(3, 2, 2, ok=2), "")
+        failure = _probe_expect(scan("megacart-row", folder, "--frames", "60"), 0,
+                                probe_scan_header(60, 30) + "bios status=found source=folder\n" +
+                                silent_ok(2, "64K", 60, 48061) +
+                                silent_ok(3, "1024K", 60, 48061) +
+                                probe_summary(3, 2, 2, ok=2, trials=6), "")
         if failure:
             return failure
         got = run_probe(probe, "--bios", str(fixture_dir / "bios-like-firmware.bin"),
@@ -3731,21 +3947,117 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
         entries = {"b-bios.rom": "bios-like-firmware.bin", "c1.bin": bytes(1)}
         entries.update({f"c{number}.bin": image[:size] for number, size in enumerate(sizes, 2)})
         folder = folder_for("flat-sizes-row", entries)
-        rows = "".join(probe_ok_row(ordinal, label) for ordinal, label in
+        rows = "".join(silent_ok(ordinal, label, 60, 48061) for ordinal, label in
                        enumerate(("1K", "9K", "12K", "17K", "20K"), 2))
-        return _probe_expect(scan("flat-sizes-row", folder), 0,
-                             PROBE_SCAN_HEADER + "bios status=found source=folder\n" + rows +
-                             probe_summary(6, 5, 5, ok=5), "")
+        return _probe_expect(scan("flat-sizes-row", folder, "--frames", "60"), 0,
+                             probe_scan_header(60, 30) + "bios status=found source=folder\n" + rows +
+                             probe_summary(6, 5, 5, ok=5, trials=15), "")
 
     def hidden_files() -> "str | None":
         # Ordinals 1-3 are the dot files, so they stay in the `ls -A1` numbering.
         folder = folder_for("hidden-files", {
             ".DS_Store": bytes(6148), "._b-bios.rom": bytes(8192), "._c-cart.bin": bytes(4096),
             "b-bios.rom": "bios-like-firmware.bin", "c-cart.bin": "bios-like-cart.bin"})
-        return _probe_expect(scan("hidden-files", folder), 0,
-                             PROBE_SCAN_HEADER + "bios status=found source=folder\n" +
-                             probe_ok_row(5, "32K") +
-                             probe_summary(5, 1, 1, ok=1, skipped_other=3), "")
+        return _probe_expect(scan("hidden-files", folder, "--frames", "60"), 0,
+                             probe_scan_header(60, 30) + "bios status=found source=folder\n" +
+                             silent_ok(5, "32K", 60, 48061) +
+                             probe_summary(5, 1, 1, ok=1, skipped_other=3, trials=3), "")
+
+    def probe_fixture_folder(label: str) -> Path:
+        return folder_for(label, {"probe-animated.bin": "probe-animated.bin",
+                                  "probe-responsive.bin": "probe-responsive.bin",
+                                  "probe-static.bin": "probe-static.bin"})
+
+    def trial_behavior() -> "str | None":
+        folder = probe_fixture_folder("trial-behavior")
+        expected = (
+            probe_scan_header(8, 3) + "bios status=found source=explicit\n" +
+            probe_ok_row(1, "32K", frames=8) +
+            probe_audio((6408, 0, None), [(6408, 0, None)] * 3) +
+            probe_press(1, "fire", 0, None) +
+            probe_press(1, "keypad1", 0, None) +
+            probe_press(1, "keypad2", 0, None) +
+            probe_ok_row(2, "32K", frames=8) +
+            probe_audio((6408, 6392, 1), [(6408, 6392, 1)] * 3) +
+            probe_press(2, "fire", 4, 5) +
+            probe_press(2, "keypad1", 4, 5) +
+            probe_press(2, "keypad2", 0, None) +
+            probe_ok_row(3, "32K", frames=8) +
+            probe_audio((6408, 0, None), [(6408, 0, None)] * 3) +
+            probe_press(3, "fire", 0, None) +
+            probe_press(3, "keypad1", 0, None) +
+            probe_press(3, "keypad2", 0, None) +
+            probe_summary(3, 3, 3, ok=3, nonsilent=1, responded=2, trials=9))
+        return _probe_expect(scan("trial-behavior", folder,
+                                  "--bios", str(fixture_dir / "bios-like-firmware.bin"),
+                                  "--frames", "8", "--press-after", "3"), 0, expected, "")
+
+    def no_input() -> "str | None":
+        folder = probe_fixture_folder("no-input")
+        expected = (
+            probe_scan_header(8, None) + "bios status=found source=explicit\n" +
+            probe_ok_row(1, "32K", frames=8) + probe_audio((6408, 0, None)) +
+            probe_ok_row(2, "32K", frames=8) + probe_audio((6408, 6392, 1)) +
+            probe_ok_row(3, "32K", frames=8) + probe_audio((6408, 0, None)) +
+            probe_summary(3, 3, 3, ok=3, nonsilent=1, responded=0, trials=0))
+        return _probe_expect(scan("no-input", folder,
+                                  "--bios", str(fixture_dir / "bios-like-firmware.bin"),
+                                  "--frames", "8", "--no-input"), 0, expected, "")
+
+    def short_run() -> "str | None":
+        folder = probe_fixture_folder("short-run")
+        expected = (
+            probe_scan_header(2, 1) + "bios status=found source=explicit\n" +
+            probe_ok_row(1, "32K", frames=2) +
+            probe_audio((1602, 0, None), [(1602, 0, None)] * 3) +
+            probe_press(1, "fire", 0, None) +
+            probe_press(1, "keypad1", 0, None) +
+            probe_press(1, "keypad2", 0, None) +
+            probe_ok_row(2, "32K", frames=2) +
+            probe_audio((1602, 1589, 1), [(1602, 1589, 1)] * 3) +
+            probe_press(2, "fire", 0, None) +
+            probe_press(2, "keypad1", 0, None) +
+            probe_press(2, "keypad2", 0, None) +
+            probe_ok_row(3, "32K", frames=2) +
+            probe_audio((1602, 0, None), [(1602, 0, None)] * 3) +
+            probe_press(3, "fire", 0, None) +
+            probe_press(3, "keypad1", 0, None) +
+            probe_press(3, "keypad2", 0, None) +
+            probe_summary(3, 3, 3, ok=3, nonsilent=1, responded=0, trials=9))
+        failure = _probe_expect(scan("short-run", folder,
+                                     "--bios", str(fixture_dir / "bios-like-firmware.bin"),
+                                     "--frames", "2"), 0, expected, "")
+        if failure:
+            return failure
+        # A one-field run has no field at the default press point, so it reports
+        # the no-press shape (no press lines, trials=0) instead of a press that
+        # could never be applied.
+        single = (
+            probe_scan_header(1, None) + "bios status=found source=explicit\n" +
+            probe_ok_row(1, "32K", frames=1) + probe_audio((801, 0, None)) +
+            probe_ok_row(2, "32K", frames=1) + probe_audio((801, 788, 1)) +
+            probe_ok_row(3, "32K", frames=1) + probe_audio((801, 0, None)) +
+            probe_summary(3, 3, 3, ok=3, nonsilent=1, responded=0, trials=0))
+        return _probe_expect(scan("short-run", folder,
+                                  "--bios", str(fixture_dir / "bios-like-firmware.bin"),
+                                  "--frames", "1"), 0, single, "")
+
+    def header_180() -> "str | None":
+        folder = folder_for("header-180", {"b-bios.rom": "bios-like-firmware.bin",
+                                            "c-cart.bin": "bios-like-cart.bin"})
+        return _probe_expect(scan("header-180", folder, "--frames", "180"), 0,
+                             probe_scan_header(180, 90) + "bios status=found source=folder\n" +
+                             silent_ok(2, "32K", 180, 144185) +
+                             probe_summary(2, 1, 1, ok=1, trials=3), "")
+
+    def press_refusal() -> "str | None":
+        folder = folder_for("press-refusal", {"b-bios.rom": "bios-like-firmware.bin",
+                                               "c-cart.bin": PROBE_PRESS_REFUSAL_CART})
+        return _probe_expect(scan("press-refusal", folder,
+                                  "--frames", "8", "--press-after", "3"), 0,
+                             probe_scan_header(8, 3) + "bios status=found source=folder\n"
+                             "row ordinal=2 size=32K result=error stage=press\n" +
+                             probe_summary(2, 1, 1, error=1), "")
 
     cases = {
         "flat-sizes-row": flat_sizes_row, "hidden-files": hidden_files,
@@ -3756,6 +4068,8 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
         "bad-explicit-bios": bad_explicit_bios, "entry-limit": entry_limit, "usage": usage,
         "leak-free": leak_free, "pair-refused": pair_refused,
         "pair-black-timing": pair_black_timing, "pair-ok": pair_ok,
+        "trial-behavior": trial_behavior, "no-input": no_input, "short-run": short_run,
+        "header-180": header_180, "press-refusal": press_refusal,
     }
     failures = {}
     for name, case in cases.items():
@@ -3777,11 +4091,14 @@ class ProbeScanControls(unittest.TestCase):
     """The folder scan, driven through the real compiled probe on synthetic folders only."""
 
     TRACER_STDOUT = (
-        PROBE_SCAN_HEADER +
-        "bios status=found source=folder\n"
-        "row ordinal=2 size=32K result=ok frames=900 mode=GraphicsI first_drawn=1 reason=none\n"
-        "summary entries=2 carts=1 run=1 ok=1 refused=0 black=0 error=0 "
-        "skipped_size=0 skipped_other=0 not_run=0\n")
+        probe_scan_header(900, 300) +
+        "bios status=found source=folder\n" +
+        probe_ok_row(2, "32K", frames=900) +
+        probe_audio((720928, 0, None), [(720928, 0, None)] * 3) +
+        probe_press(2, "fire", 0, None) +
+        probe_press(2, "keypad1", 0, None) +
+        probe_press(2, "keypad2", 0, None) +
+        probe_summary(2, 1, 1, ok=1, trials=3))
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -3795,6 +4112,12 @@ class ProbeScanControls(unittest.TestCase):
         if generated.returncode != 0:
             raise AssertionError("fixture generation failed:\n" + generated.stdout + generated.stderr)
         PROBE_FIXTURE_DIR = cls.work / "fixtures"
+        # Stage the three probe fixtures in probe-scan/ so the pair-ok case's
+        # --contract run exercises the same captured scan checks as CTest.
+        scan_dir = PROBE_FIXTURE_DIR / "probe-scan"
+        scan_dir.mkdir()
+        for name in ("probe-animated.bin", "probe-responsive.bin", "probe-static.bin"):
+            shutil.copy2(PROBE_FIXTURE_DIR / name, scan_dir / name)
         cls.probe = cls.work / "probe"
         status, log = compile_probe(ROOT / "tools" / "colecoloco_probe.c", cls.probe)
         if status != 0 or "warning:" in log:
@@ -3823,12 +4146,13 @@ class ProbeScanControls(unittest.TestCase):
 
     PROBE_MUTATIONS = (
         ("probe_revision_misattributed", "(unsigned int)CV_BEHAVIOR_REVISION);",
-         "(unsigned int)CV_BEHAVIOR_REVISION + 1u);", ["ambiguous-bios", "black-row", "explicit-bios", "explicit-same-file", "flat-sizes-row", "hidden-files", "leak-free",
-          "megacart-row", "missing-bios", "ok-row", "refused-row", "special-files"]),
+         "(unsigned int)CV_BEHAVIOR_REVISION + 1u);", ["ambiguous-bios", "black-row", "explicit-bios", "explicit-same-file", "flat-sizes-row", "header-180", "hidden-files", "leak-free",
+          "megacart-row", "missing-bios", "no-input", "ok-row", "pair-ok", "press-refusal",
+          "refused-row", "short-run", "special-files", "trial-behavior"]),
         ("flat_listed_sizes_only", "(size >= 1u && size <= (size_t)CV_CARTRIDGE_SIZE_BYTES)",
          "(size == 8192u || size == 32768u)", ["flat-sizes-row"]),
         ("hidden_files_run", "if (entry->name[0] == '.' ||", "if (entry->name[0] == '/' ||",
-         ["hidden-files"]),
+         ["hidden-files", "leak-free"]),
         ("drawn_pixel_old_nonzero_test", "return index > 1u;", "return index != 0u;",
          ["black-row", "pair-black-timing"]),
         ("refusal_gate_never_fires", "if (info.supported == 0) {", "if (info.supported == 2) {",
@@ -3843,6 +4167,39 @@ class ProbeScanControls(unittest.TestCase):
         ("folder_argument_printed", 'fprintf(stderr, "probe: cannot open the folder\\n");',
          'fprintf(stderr, "probe: cannot open the folder %s\\n", folder);',
          ["leak-free", "nonexistent-folder"]),
+        ("press_never_applied", "field == options->press_after", "field == frames",
+         ["pair-ok", "press-refusal", "trial-behavior"]),
+        ("compare_wrong_field", "hash != options->control_hashes[field]",
+         "hash != options->control_hashes[0]",
+         ["explicit-bios", "explicit-same-file", "flat-sizes-row", "header-180", "hidden-files",
+          "leak-free", "megacart-row", "ok-row", "pair-ok", "short-run", "special-files",
+          "trial-behavior"]),
+        ("count_capacity_not_samples", "audio->total += info.sample_count;",
+         "audio->total += (uint64_t)CV_AUDIO_MAX_SAMPLES_PER_ADVANCE;",
+         ["black-row", "explicit-bios", "explicit-same-file", "flat-sizes-row", "header-180",
+          "hidden-files", "leak-free", "megacart-row", "no-input", "ok-row", "pair-ok",
+          "short-run", "special-files", "trial-behavior"]),
+        ("responded_from_audio", "if (trial->changed > 0) ++counts.responded;",
+         "if (trial->audio.nonzero > 0) ++counts.responded;",
+         ["pair-ok", "short-run", "trial-behavior"]),
+        ("cartridge_counter_ordinal", "row.ordinal = (unsigned)index + 1u;",
+         "row.ordinal = counts.run;",
+         ["black-row", "explicit-same-file", "flat-sizes-row", "header-180", "hidden-files",
+          "leak-free", "megacart-row", "ok-row", "press-refusal", "refused-row",
+          "special-files"]),
+        ("press_after_equal_allowed", "if (have_press_after && press_after >= frames) {",
+         "if (have_press_after && press_after > frames) {", ["usage"]),
+        ("run_per_machine_run", "        ++counts.run;",
+         "        counts.run += (unsigned)(PROBE_TRIAL_COUNT + 1);",
+         ["black-row", "explicit-bios", "explicit-same-file", "flat-sizes-row", "header-180",
+          "hidden-files", "leak-free", "megacart-row", "no-input", "ok-row", "pair-ok",
+          "press-refusal", "refused-row", "short-run", "special-files", "trial-behavior"]),
+        ("press_line_ungrammatical",
+         'printf("press ordinal=%u input=%s changed=%u first_changed=", ordinal, input, changed);',
+         'printf("press ordinal=%u input=%s changed=%u first-changed=", ordinal, input, changed);',
+         ["black-row", "explicit-bios", "explicit-same-file", "flat-sizes-row", "header-180",
+          "hidden-files", "leak-free", "megacart-row", "ok-row", "pair-ok", "short-run",
+          "special-files", "trial-behavior"]),
     )
 
     def test_scan_mutations_fail_their_own_case(self) -> None:
@@ -3863,6 +4220,23 @@ class ProbeScanControls(unittest.TestCase):
                     status, log = compile_probe(source, mutated)
                     self.assertEqual(status, 0, "mutated build failed:\n" + log)
                     self.assertEqual(scan_cases(mutated, temp / f"work-{label}"), expected)
+            # Name the ungrammatical reason directly: the mutated press line must
+            # fall outside the closed grammar, not merely mismatch the exact text.
+            grammar_folder = temp / "grammar"
+            grammar_folder.mkdir()
+            shutil.copy2(PROBE_FIXTURE_DIR / "bios-like-firmware.bin",
+                         grammar_folder / "b-bios.rom")
+            shutil.copy2(PROBE_FIXTURE_DIR / "bios-like-cart.bin",
+                         grammar_folder / "c-cart.bin")
+            code, out, err = run_probe_scan(temp / "press_line_ungrammatical",
+                                            grammar_folder, "--frames", "60")
+            self.assertEqual((code, err), (0, ""),
+                             f"ungrammatical probe scan gave {(code, err)!r}")
+            offending = [line for line in out.splitlines()
+                         if "first-changed=" in line
+                         and not any(rule.fullmatch(line) for rule in PROBE_LINE_GRAMMAR)]
+            self.assertTrue(offending,
+                            "the ungrammatical press line stayed inside the closed grammar")
         for name, data in tracked.items():
             self.assertEqual((ROOT / name).read_bytes(), data, f"{name} changed")
 

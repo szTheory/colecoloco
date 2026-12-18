@@ -59,6 +59,13 @@ set_target_properties(colecoloco_relay_consumer PROPERTIES
     C_STANDARD_REQUIRED YES
     C_EXTENSIONS NO)
 
+add_executable(colecoloco_probe_fixture_consumer probe_fixtures.c)
+target_link_libraries(colecoloco_probe_fixture_consumer PRIVATE ColecoLoco::core)
+set_target_properties(colecoloco_probe_fixture_consumer PROPERTIES
+    C_STANDARD 11
+    C_STANDARD_REQUIRED YES
+    C_EXTENSIONS NO)
+
 if(COLECO_BUILD_BENCHMARK)
     add_executable(colecoloco_benchmark benchmark.c)
     target_link_libraries(colecoloco_benchmark PRIVATE ColecoLoco::core)
