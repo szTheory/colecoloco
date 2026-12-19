@@ -476,10 +476,21 @@ nothing.
 `windows-2025` job. With the MinGW-w64 UCRT64 toolchain of the runner's MSYS2 it
 builds the core library, the adapter DLL and the probe, runs the adapter tests,
 including BIOS and cartridge loading from non-ASCII paths, and loads the DLL.
-The toolchain packages are not version pinned. It runs no native core tests, no
-`tools/check.py` and no frontend, and uploads nothing. No Windows binary is
-published. A hosted run on `windows-2025` passed on 2026-12-17. That covers the runner,
-not a Windows frontend.
+The toolchain packages are not version pinned. It also configures the core with
+`BUILD_TESTING=ON` in a separate `build-tests` tree, builds the native test
+executables, and runs the sixteen native CTest contracts that build under
+MinGW-w64. `harness.contract` and `installed.tracer` are excluded by name
+because they need POSIX process supervision, symlinks and FIFOs, and a renamed
+or missing name fails the job. `bios.small_stack` is reported as skipped, not
+passed. The job records the CTest wall time and fails above a 600-second budget.
+It runs no `tools/check.py` and no frontend, and uploads nothing. No Windows
+binary is published. The canonical `tools/check.py` runner, the sanitizer lanes,
+the two excluded contracts and the probe's POSIX-only folder scan remain Linux-
+and macOS-only. A hosted run on `windows-2025` passed on 2026-12-17; it covered
+the library and adapter path, not a Windows frontend. A hosted run of the
+extended native-contract job passed on 2026-12-18: all sixteen selected
+contracts ran, `bios.small_stack` was reported as skipped, the CTest stage took
+7.1 seconds and the job 2 minutes 27 seconds, well inside the 25-minute timeout.
 
 Each action is pinned to a commit. A hosted run of the check workflow passed on
 the commit of the previous public preview; none is recorded for this version
@@ -727,7 +738,7 @@ frame did not change.
 
 `bios.small_stack` loads states, one of them refused, on a thread with a 64 KiB
 stack against the shipped library. It is written to report skipped, not passed,
-where it cannot create that thread: on Windows, where CTest has not been run, and
+where it cannot create that thread: on Windows, which has no POSIX threads, and
 with a library whose smallest thread stack is larger. It cannot skip on macOS. It is not part of the
 sanitizer runs, which inflate stack frames.
 
@@ -836,7 +847,7 @@ only and prints no press lines. A trial that refuses, or whose picture already
 diverged before the press point, is an error row with `stage=press`.
 
 The causal controls show these oracles can fail for their named reasons. Nine
-of the seventeen named probe mutations edit one site each in the probe source at
+of the twenty-one named probe mutations edit one site each in the probe source at
 test time: never apply the press, compare the wrong field, count capacity
 instead of `sample_count`, derive `responded` from audio, use a cartridge
 counter instead of the folder ordinal, print a path, allow `press_after >=
@@ -860,16 +871,20 @@ existing BIOS for 180 fields each without refusal. The result class and
 `first_drawn` were not recorded, so "accepted" means admitted and run, not a
 stated `ok`. The installed core loaded and unloaded one of them in RetroArch
 Flatpak; MegaCart and physical controls were outside that pass, and the audio
-and input rungs did not exist in that build. At 180 fields the adaptive default
-`min(300, max(1, frames/2))` resolves to a 90-field press point, so reaching
-the 300 maximum needs at least 600 fields, or an explicit `--press-after` above
-300 with more than 300 fields. These are model observations, not a
+and input rungs did not exist in that build. At 180 fields the
+`0.8.0-preview.1` probe's adaptive default resolved to a 90-field press point,
+so reaching the 300 maximum needed at least 600 fields, or an explicit
+`--press-after` above 300 with more than 300 fields; the current source resolves
+a per-cartridge `press_after=auto` point after the BIOS handoff instead. These
+are model observations, not a
 compatibility, playability or audibility claim.
 
-An unpublished local package built from this source reuses the
-`0.8.0-preview.1` file name with different bytes and carries the new probe and
-these docs; publishing it is a separate decision. It must not be uploaded under
-the published name.
+`0.8.0-preview.2` was published on 2026-12-18 with the probe and docs as they
+stood at that tag. The baseline and window lines were added to the source after
+that tag, so the published probe does not print the baseline and window lines.
+The released artifact is `colecoloco-libretro-linux-x86_64-0.8.0-preview.2.tar.gz`;
+its `SHA256SUMS` verified after download. The core is unchanged at 0.8.0 with
+behavior revision 5.
 
 ## VDP control-port qualification
 

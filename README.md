@@ -231,11 +231,14 @@ claim; `.info` declares `savestate_features = "serialized"`, not
 
 The release tarball also carries `colecoloco_probe`, a small statically linked
 tool that checks your own BIOS and cartridge folder without a frontend. See
-[docs/owner-probe.md](docs/owner-probe.md). A probe built from this source also
-runs one no-input control and three held press trials per eligible cartridge,
-and reports picture-change and non-zero PCM sample counts; the published
-`0.8.0-preview.1` probe does not contain these rungs. These are model
-observations, not compatibility, playability or audibility claims.
+[docs/owner-probe.md](docs/owner-probe.md). The published `0.8.0-preview.2`
+probe runs one no-input control and three held press trials per eligible
+cartridge, and reports picture-change and non-zero PCM sample counts. A probe
+built from this source also prints a `baseline` line for the BIOS alone and a
+`window` line with the cartridge's `handoff` field and resolved press point;
+the published `0.8.0-preview.2` probe does not contain those `baseline` and
+`window` lines. These are model observations, not compatibility, playability or
+audibility claims.
 
 ## Build from source
 

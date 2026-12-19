@@ -40,7 +40,6 @@ enum {
     MAX_SCAN_ENTRIES = 4096,
     MAX_SCAN_CARTRIDGES = 256,
     PROBE_TRIAL_COUNT = 3,
-    DEFAULT_PRESS_AFTER_MAX = 300,
     EXIT_BIOS_UNAVAILABLE = 3
 };
 
@@ -93,6 +92,9 @@ typedef struct scan_trial {
     unsigned changed;
     int have_first_change;
     uint64_t first_change_frame;
+    unsigned cart_changed;
+    int cart_have_first_change;
+    uint64_t cart_first_change_frame;
 } scan_trial;
 
 /* The no-input control plus the fire, keypad1 and keypad2 trials. */
@@ -129,6 +131,12 @@ typedef struct probe_run_options {
     int *have_first_change;
     uint64_t *first_change_frame;
     int *press_mismatch;
+    uint8_t *record_audio;
+    const uint64_t *baseline_hashes;
+    unsigned handoff_field;
+    unsigned *cart_changed;
+    int *cart_have_first_change;
+    uint64_t *cart_first_change_frame;
 } probe_run_options;
 
 static const char *video_mode_name(uint32_t mode) {
@@ -297,8 +305,10 @@ static void build_trial_inputs(cv_controller_inputs *inputs, const probe_trial *
 
 /* Copy the latest accepted advance's PCM block and count its samples. Any
  * non-OK status is a failure: AUDIO_NOT_READY after an accepted advance is an
- * error, never silence. */
-static int capture_audio(cv_machine *machine, unsigned field_number, probe_audio *audio) {
+ * error, never silence. When present is non-NULL it records whether this field
+ * produced any non-zero sample. */
+static int capture_audio(cv_machine *machine, unsigned field_number, probe_audio *audio,
+                         uint8_t *present) {
     int16_t samples[CV_AUDIO_MAX_SAMPLES_PER_ADVANCE];
     cv_audio_block_info info;
     uint32_t index;
@@ -314,6 +324,7 @@ static int capture_audio(cv_machine *machine, unsigned field_number, probe_audio
         if (samples[index] != 0) ++nonzero_this_field;
     }
     audio->nonzero += nonzero_this_field;
+    if (present != NULL) *present = nonzero_this_field != 0 ? 1u : 0u;
     if (nonzero_this_field != 0 && !audio->have_first) {
         audio->have_first = 1;
         audio->first_field = field_number;
@@ -402,7 +413,10 @@ static int run_machine(const uint8_t *bios, const uint8_t *cartridge, size_t car
         }
         out->frames_run = field + 1u;
         if (options != NULL && options->audio != NULL &&
-            !capture_audio(machine, field + 1u, options->audio)) {
+            !capture_audio(machine, field + 1u, options->audio,
+                           options->record_audio != NULL
+                               ? &options->record_audio[field]
+                               : NULL)) {
             out->stage = STAGE_AUDIO;
             goto cleanup;
         }
@@ -444,19 +458,38 @@ static int run_machine(const uint8_t *bios, const uint8_t *cartridge, size_t car
                 hash = hash_pixels(pixels, (size_t)CV_VIDEO_PIXEL_BYTES);
                 if (options->record_hashes != NULL) {
                     options->record_hashes[field] = hash;
-                } else if (options->control_hashes != NULL) {
-                    if (hash != options->control_hashes[field]) {
-                        if (field < options->press_after) {
-                            if (options->press_mismatch != NULL)
-                                *options->press_mismatch = 1;
-                        } else {
-                            if (options->changed != NULL) ++*options->changed;
-                            if (options->have_first_change != NULL &&
-                                !*options->have_first_change) {
-                                *options->have_first_change = 1;
-                                if (options->first_change_frame != NULL)
-                                    *options->first_change_frame = frame_info.frame_number;
+                } else {
+                    if (options->control_hashes != NULL) {
+                        if (hash != options->control_hashes[field]) {
+                            if (field < options->press_after) {
+                                if (options->press_mismatch != NULL)
+                                    *options->press_mismatch = 1;
+                            } else {
+                                if (options->changed != NULL) ++*options->changed;
+                                if (options->have_first_change != NULL &&
+                                    !*options->have_first_change) {
+                                    *options->have_first_change = 1;
+                                    if (options->first_change_frame != NULL)
+                                        *options->first_change_frame = frame_info.frame_number;
+                                }
                             }
+                        }
+                    }
+                    /* Cartridge-attributable picture change: pressed versus
+                     * the BIOS-only baseline, at or after both the press point
+                     * and one field before the handoff. A cartridge with no
+                     * handoff never records it. */
+                    if (options->baseline_hashes != NULL &&
+                        options->handoff_field > 0 &&
+                        field >= options->press_after &&
+                        field >= options->handoff_field - 1u &&
+                        hash != options->baseline_hashes[field]) {
+                        if (options->cart_changed != NULL) ++*options->cart_changed;
+                        if (options->cart_have_first_change != NULL &&
+                            !*options->cart_have_first_change) {
+                            *options->cart_have_first_change = 1;
+                            if (options->cart_first_change_frame != NULL)
+                                *options->cart_first_change_frame = frame_info.frame_number;
                         }
                     }
                 }
@@ -589,13 +622,14 @@ static void print_result(const probe_result *result, int json, int timing) {
 }
 
 static int run_scan(const char *folder, const char *bios_path, unsigned frames,
-                    unsigned press_after, int no_input);
+                    unsigned press_after, int no_input, int auto_press);
 
 #if !defined(_WIN32)
 /* Capture one in-process scan report without letting it reach stdout. Returns the
  * run's exit code, or -1 when the capture could not be set up. */
 static int capture_scan(const char *folder, const char *bios_path, unsigned frames,
-                        unsigned press_after, int no_input, char *buffer, size_t capacity) {
+                        unsigned press_after, int no_input, int auto_press,
+                        char *buffer, size_t capacity) {
     FILE *temp;
     int saved;
     int code;
@@ -614,7 +648,7 @@ static int capture_scan(const char *folder, const char *bios_path, unsigned fram
         fclose(temp);
         return -1;
     }
-    code = run_scan(folder, bios_path, frames, press_after, no_input);
+    code = run_scan(folder, bios_path, frames, press_after, no_input, auto_press);
     fflush(stdout);
     if (dup2(saved, fileno(stdout)) < 0) {
         close(saved);
@@ -676,25 +710,30 @@ static int run_contract(const char *directory) {
         static const char expected_scan_a[] =
             "probe dir-scan frames=8 core_version=0.8.0 behavior_revision=5 press_after=3\n"
             "bios status=found source=explicit\n"
+            "baseline frames=8 drawn=1 nonzero=0 first_nonzero=none\n"
             "row ordinal=1 size=32K result=ok frames=8 mode=GraphicsI first_drawn=1 reason=none\n"
             "audio control_total=6408 control_nonzero=0 control_first=none fire_total=6408 fire_nonzero=0 fire_first=none keypad1_total=6408 keypad1_nonzero=0 keypad1_first=none keypad2_total=6408 keypad2_nonzero=0 keypad2_first=none\n"
-            "press ordinal=1 input=fire changed=0 first_changed=none\n"
-            "press ordinal=1 input=keypad1 changed=0 first_changed=none\n"
-            "press ordinal=1 input=keypad2 changed=0 first_changed=none\n"
+            "window handoff=1 press_after=3 status=after-handoff\n"
+            "press ordinal=1 input=fire changed=0 first_changed=none cart_changed=5 cart_first=4\n"
+            "press ordinal=1 input=keypad1 changed=0 first_changed=none cart_changed=5 cart_first=4\n"
+            "press ordinal=1 input=keypad2 changed=0 first_changed=none cart_changed=5 cart_first=4\n"
             "row ordinal=2 size=32K result=ok frames=8 mode=GraphicsI first_drawn=1 reason=none\n"
             "audio control_total=6408 control_nonzero=6392 control_first=1 fire_total=6408 fire_nonzero=6392 fire_first=1 keypad1_total=6408 keypad1_nonzero=6392 keypad1_first=1 keypad2_total=6408 keypad2_nonzero=6392 keypad2_first=1\n"
-            "press ordinal=2 input=fire changed=4 first_changed=5\n"
-            "press ordinal=2 input=keypad1 changed=4 first_changed=5\n"
-            "press ordinal=2 input=keypad2 changed=0 first_changed=none\n"
+            "window handoff=1 press_after=3 status=after-handoff\n"
+            "press ordinal=2 input=fire changed=4 first_changed=5 cart_changed=5 cart_first=4\n"
+            "press ordinal=2 input=keypad1 changed=4 first_changed=5 cart_changed=5 cart_first=4\n"
+            "press ordinal=2 input=keypad2 changed=0 first_changed=none cart_changed=5 cart_first=4\n"
             "row ordinal=3 size=32K result=ok frames=8 mode=GraphicsI first_drawn=1 reason=none\n"
             "audio control_total=6408 control_nonzero=0 control_first=none fire_total=6408 fire_nonzero=0 fire_first=none keypad1_total=6408 keypad1_nonzero=0 keypad1_first=none keypad2_total=6408 keypad2_nonzero=0 keypad2_first=none\n"
-            "press ordinal=3 input=fire changed=0 first_changed=none\n"
-            "press ordinal=3 input=keypad1 changed=0 first_changed=none\n"
-            "press ordinal=3 input=keypad2 changed=0 first_changed=none\n"
+            "window handoff=1 press_after=3 status=after-handoff\n"
+            "press ordinal=3 input=fire changed=0 first_changed=none cart_changed=5 cart_first=4\n"
+            "press ordinal=3 input=keypad1 changed=0 first_changed=none cart_changed=5 cart_first=4\n"
+            "press ordinal=3 input=keypad2 changed=0 first_changed=none cart_changed=5 cart_first=4\n"
             "summary entries=3 carts=3 run=3 ok=3 refused=0 black=0 error=0 skipped_size=0 skipped_other=0 not_run=0 nonsilent=1 responded=2 trials=9\n";
         static const char expected_scan_b[] =
             "probe dir-scan frames=8 core_version=0.8.0 behavior_revision=5 press_after=none\n"
             "bios status=found source=explicit\n"
+            "baseline frames=8 drawn=1 nonzero=0 first_nonzero=none\n"
             "row ordinal=1 size=32K result=ok frames=8 mode=GraphicsI first_drawn=1 reason=none\n"
             "audio control_total=6408 control_nonzero=0 control_first=none\n"
             "row ordinal=2 size=32K result=ok frames=8 mode=GraphicsI first_drawn=1 reason=none\n"
@@ -705,21 +744,25 @@ static int run_contract(const char *directory) {
         static const char expected_scan_c[] =
             "probe dir-scan frames=2 core_version=0.8.0 behavior_revision=5 press_after=1\n"
             "bios status=found source=explicit\n"
+            "baseline frames=2 drawn=1 nonzero=0 first_nonzero=none\n"
             "row ordinal=1 size=32K result=ok frames=2 mode=GraphicsI first_drawn=1 reason=none\n"
             "audio control_total=1602 control_nonzero=0 control_first=none fire_total=1602 fire_nonzero=0 fire_first=none keypad1_total=1602 keypad1_nonzero=0 keypad1_first=none keypad2_total=1602 keypad2_nonzero=0 keypad2_first=none\n"
-            "press ordinal=1 input=fire changed=0 first_changed=none\n"
-            "press ordinal=1 input=keypad1 changed=0 first_changed=none\n"
-            "press ordinal=1 input=keypad2 changed=0 first_changed=none\n"
+            "window handoff=1 press_after=1 status=after-handoff\n"
+            "press ordinal=1 input=fire changed=0 first_changed=none cart_changed=1 cart_first=2\n"
+            "press ordinal=1 input=keypad1 changed=0 first_changed=none cart_changed=1 cart_first=2\n"
+            "press ordinal=1 input=keypad2 changed=0 first_changed=none cart_changed=1 cart_first=2\n"
             "row ordinal=2 size=32K result=ok frames=2 mode=GraphicsI first_drawn=1 reason=none\n"
             "audio control_total=1602 control_nonzero=1589 control_first=1 fire_total=1602 fire_nonzero=1589 fire_first=1 keypad1_total=1602 keypad1_nonzero=1589 keypad1_first=1 keypad2_total=1602 keypad2_nonzero=1589 keypad2_first=1\n"
-            "press ordinal=2 input=fire changed=0 first_changed=none\n"
-            "press ordinal=2 input=keypad1 changed=0 first_changed=none\n"
-            "press ordinal=2 input=keypad2 changed=0 first_changed=none\n"
+            "window handoff=1 press_after=1 status=after-handoff\n"
+            "press ordinal=2 input=fire changed=0 first_changed=none cart_changed=1 cart_first=2\n"
+            "press ordinal=2 input=keypad1 changed=0 first_changed=none cart_changed=1 cart_first=2\n"
+            "press ordinal=2 input=keypad2 changed=0 first_changed=none cart_changed=1 cart_first=2\n"
             "row ordinal=3 size=32K result=ok frames=2 mode=GraphicsI first_drawn=1 reason=none\n"
             "audio control_total=1602 control_nonzero=0 control_first=none fire_total=1602 fire_nonzero=0 fire_first=none keypad1_total=1602 keypad1_nonzero=0 keypad1_first=none keypad2_total=1602 keypad2_nonzero=0 keypad2_first=none\n"
-            "press ordinal=3 input=fire changed=0 first_changed=none\n"
-            "press ordinal=3 input=keypad1 changed=0 first_changed=none\n"
-            "press ordinal=3 input=keypad2 changed=0 first_changed=none\n"
+            "window handoff=1 press_after=1 status=after-handoff\n"
+            "press ordinal=3 input=fire changed=0 first_changed=none cart_changed=1 cart_first=2\n"
+            "press ordinal=3 input=keypad1 changed=0 first_changed=none cart_changed=1 cart_first=2\n"
+            "press ordinal=3 input=keypad2 changed=0 first_changed=none cart_changed=1 cart_first=2\n"
             "summary entries=3 carts=3 run=3 ok=3 refused=0 black=0 error=0 skipped_size=0 skipped_other=0 not_run=0 nonsilent=1 responded=0 trials=9\n";
         char scan_path[4096];
         char captured[CONTRACT_SCAN_BUFFER];
@@ -729,21 +772,21 @@ static int run_contract(const char *directory) {
             fprintf(stderr, "probe contract: fixture path exceeds the fixed bound\n");
             ++failures;
         } else if (stat(scan_path, &info) == 0 && S_ISDIR(info.st_mode)) {
-            int code = capture_scan(scan_path, bios_path, 8, 3, 0,
+            int code = capture_scan(scan_path, bios_path, 8, 3, 0, 0,
                                     captured, sizeof(captured));
             if (code < 0) return 2;
             if (code != 0 || strcmp(captured, expected_scan_a) != 0) {
                 fprintf(stderr, "probe contract: the scan check 8/3 did not match\n");
                 ++failures;
             }
-            code = capture_scan(scan_path, bios_path, 8, 0, 1,
+            code = capture_scan(scan_path, bios_path, 8, 0, 1, 0,
                                 captured, sizeof(captured));
             if (code < 0) return 2;
             if (code != 0 || strcmp(captured, expected_scan_b) != 0) {
                 fprintf(stderr, "probe contract: the scan check no-input did not match\n");
                 ++failures;
             }
-            code = capture_scan(scan_path, bios_path, 2, 1, 0,
+            code = capture_scan(scan_path, bios_path, 2, 1, 0, 0,
                                 captured, sizeof(captured));
             if (code < 0) return 2;
             if (code != 0 || strcmp(captured, expected_scan_c) != 0) {
@@ -765,17 +808,86 @@ static int run_contract(const char *directory) {
 #if defined(_WIN32)
 
 static int run_scan(const char *folder, const char *bios_path, unsigned frames,
-                    unsigned press_after, int no_input) {
+                    unsigned press_after, int no_input, int auto_press) {
     (void)folder;
     (void)bios_path;
     (void)frames;
     (void)press_after;
     (void)no_input;
+    (void)auto_press;
     fprintf(stderr, "probe: --dir needs a POSIX system\n");
     return 2;
 }
 
 #else
+
+/* Original one-byte HALT image: the smallest admitted flat cartridge. Run
+ * alone under the scan's BIOS, it is the input-free baseline that leaves the
+ * BIOS title screen in place. */
+static const uint8_t BASELINE_HALT_CART[1] = {0x76};
+
+/* Run the BIOS-only baseline with the same BIOS and frame budget as the scan.
+ * It records one picture digest and one audio-presence byte per field so a
+ * cartridge run can be compared against it. */
+static int run_baseline(const uint8_t *bios, unsigned frames, uint64_t *hashes,
+                        uint8_t *audio_presence, probe_audio *audio, probe_result *out) {
+    probe_run_options options;
+
+    options.trial_input = NULL;
+    options.press_after = 0;
+    options.audio = audio;
+    options.record_hashes = hashes;
+    options.control_hashes = NULL;
+    options.changed = NULL;
+    options.have_first_change = NULL;
+    options.first_change_frame = NULL;
+    options.press_mismatch = NULL;
+    options.record_audio = audio_presence;
+    options.baseline_hashes = NULL;
+    options.handoff_field = 0;
+    options.cart_changed = NULL;
+    options.cart_have_first_change = NULL;
+    options.cart_first_change_frame = NULL;
+    return run_machine(bios, BASELINE_HALT_CART, sizeof(BASELINE_HALT_CART),
+                       frames, 0, 1, out, &options);
+}
+
+/* First 1-based guest field where the input-free control run differs from the
+ * input-free baseline in picture or audio presence; 0 means it never did. */
+static unsigned find_handoff(const uint64_t *control_hashes, const uint8_t *control_audio,
+                             const uint64_t *baseline_hashes, const uint8_t *baseline_audio,
+                             unsigned frames) {
+    unsigned field;
+
+    for (field = 0; field < frames; ++field) {
+        if (control_hashes[field] != baseline_hashes[field] ||
+            control_audio[field] != baseline_audio[field])
+            return field + 1u;
+    }
+    return 0;
+}
+
+/* Auto press point: handoff + 2 when it fits the budget, else no window. */
+static int resolve_auto_press(unsigned handoff, unsigned frames, unsigned *press_after) {
+    if (handoff == 0 || handoff + 2u >= frames) return 0;
+    *press_after = handoff + 2u;
+    return 1;
+}
+
+static void print_scan_baseline(const probe_result *result, const probe_audio *audio) {
+    printf("baseline frames=%u drawn=", result->frames_run);
+    if (result->have_first_non_black)
+        printf("%llu", (unsigned long long)result->first_non_black_frame);
+    else
+        printf("none");
+    printf(" nonzero=%llu first_nonzero=", (unsigned long long)audio->nonzero);
+    if (audio->have_first)
+        printf("%llu", (unsigned long long)audio->first_field);
+    else
+        printf("none");
+    printf("\n");
+    fflush(stdout);
+}
 
 /* Folder scan. Entry names are used only to open the entry and are never
  * printed: a report row carries an ordinal and a size class, nothing else. */
@@ -864,13 +976,37 @@ static void print_scan_audio(const scan_trials *trials, int include_trials) {
 }
 
 static void print_scan_press(unsigned ordinal, const char *input, unsigned changed,
-                             int have_first, uint64_t first_change) {
+                             int have_first, uint64_t first_change,
+                             unsigned cart_changed, int cart_have_first,
+                             uint64_t cart_first) {
     printf("press ordinal=%u input=%s changed=%u first_changed=", ordinal, input, changed);
     if (have_first)
         printf("%llu", (unsigned long long)first_change);
     else
         printf("none");
+    printf(" cart_changed=%u cart_first=", cart_changed);
+    if (cart_have_first)
+        printf("%llu", (unsigned long long)cart_first);
+    else
+        printf("none");
     printf("\n");
+    fflush(stdout);
+}
+
+static void print_scan_window(unsigned handoff, unsigned press_after, int have_window) {
+    int after_handoff = have_window && handoff > 0 && press_after + 1u >= handoff;
+
+    printf("window handoff=");
+    if (handoff > 0)
+        printf("%u", handoff);
+    else
+        printf("none");
+    printf(" press_after=");
+    if (have_window)
+        printf("%u", press_after);
+    else
+        printf("none");
+    printf(" status=%s\n", after_handoff ? "after-handoff" : "ended-before-handoff");
     fflush(stdout);
 }
 
@@ -931,7 +1067,7 @@ static void free_entries(scan_entry *entries, size_t count) {
 }
 
 static int run_scan(const char *folder, const char *bios_path, unsigned frames,
-                    unsigned press_after, int no_input) {
+                    unsigned press_after, int no_input, int auto_press) {
     int dirfd;
     int listfd;
     DIR *directory;
@@ -943,9 +1079,13 @@ static int run_scan(const char *folder, const char *bios_path, unsigned frames,
     size_t bios_index = 0;
     uint8_t *bios = NULL;
     uint64_t *control_hashes = NULL;
+    uint8_t *control_audio = NULL;
+    uint64_t *baseline_hashes = NULL;
+    uint8_t *baseline_audio = NULL;
     dev_t explicit_dev = 0;
     ino_t explicit_ino = 0;
     int have_explicit_id = 0;
+    int baseline_trustworthy = 0;
     scan_counts counts;
     int exit_code = 0;
 
@@ -1055,6 +1195,8 @@ static int run_scan(const char *folder, const char *bios_path, unsigned frames,
            frames, CV_VERSION_STRING, (unsigned int)CV_BEHAVIOR_REVISION);
     if (no_input)
         printf(" press_after=none\n");
+    else if (auto_press)
+        printf(" press_after=auto\n");
     else
         printf(" press_after=%u\n", press_after);
     fflush(stdout);
@@ -1096,15 +1238,58 @@ static int run_scan(const char *folder, const char *bios_path, unsigned frames,
     printf("bios status=found source=%s\n", bios_path == NULL ? "folder" : "explicit");
     fflush(stdout);
 
-    if (!no_input) {
-        control_hashes = (uint64_t *)malloc((size_t)frames * sizeof(*control_hashes));
-        if (control_hashes == NULL) {
-            fprintf(stderr, "probe: no memory for the control fingerprints\n");
+    /* The baseline depends only on the BIOS and the frame budget, so it runs
+     * once per scan. A refused baseline still prints its frame count and
+     * zero/none counts; the rows carry the refusal detail. Its fingerprints are
+     * never trusted: a refusal leaves the tail fields unwritten, so the handoff
+     * is forced to none rather than compared against uninitialized entries. */
+    baseline_hashes = (uint64_t *)malloc((size_t)frames * sizeof(*baseline_hashes));
+    baseline_audio = (uint8_t *)malloc((size_t)frames * sizeof(*baseline_audio));
+    if (baseline_hashes == NULL || baseline_audio == NULL) {
+        fprintf(stderr, "probe: no memory for the baseline fingerprints\n");
+        free(baseline_hashes);
+        free(baseline_audio);
+        free(bios);
+        free_entries(entries, count);
+        close(dirfd);
+        return 1;
+    }
+    {
+        probe_audio baseline_probe_audio;
+        probe_result baseline_result;
+
+        memset(&baseline_probe_audio, 0, sizeof(baseline_probe_audio));
+        memset(baseline_hashes, 0, (size_t)frames * sizeof(*baseline_hashes));
+        memset(baseline_audio, 0, (size_t)frames * sizeof(*baseline_audio));
+        if (run_baseline(bios, frames, baseline_hashes, baseline_audio,
+                         &baseline_probe_audio, &baseline_result) != 0) {
+            fprintf(stderr, "probe: the baseline run failed\n");
+            free(baseline_hashes);
+            free(baseline_audio);
             free(bios);
             free_entries(entries, count);
             close(dirfd);
             return 1;
         }
+        baseline_trustworthy = !baseline_result.refused;
+        print_scan_baseline(&baseline_result, &baseline_probe_audio);
+    }
+
+    if (!no_input) {
+        control_hashes = (uint64_t *)malloc((size_t)frames * sizeof(*control_hashes));
+        control_audio = (uint8_t *)malloc((size_t)frames * sizeof(*control_audio));
+        if (control_hashes == NULL || control_audio == NULL) {
+            fprintf(stderr, "probe: no memory for the control fingerprints\n");
+            free(control_hashes);
+            free(control_audio);
+            free(baseline_hashes);
+            free(baseline_audio);
+            free(bios);
+            free_entries(entries, count);
+            close(dirfd);
+            return 1;
+        }
+        memset(control_audio, 0, (size_t)frames * sizeof(*control_audio));
     }
 
     for (index = 0; index < count; ++index) {
@@ -1116,6 +1301,9 @@ static int run_scan(const char *folder, const char *bios_path, unsigned frames,
         unsigned trial_index;
         int trial_failed = 0;
         int nonsilent = 0;
+        unsigned handoff = 0;
+        int have_window = 0;
+        unsigned window_press = 0;
 
         if (!entry->is_cart) continue;
         if (counts.run >= (unsigned)MAX_SCAN_CARTRIDGES) {
@@ -1149,6 +1337,12 @@ static int run_scan(const char *folder, const char *bios_path, unsigned frames,
             options.have_first_change = NULL;
             options.first_change_frame = NULL;
             options.press_mismatch = NULL;
+            options.record_audio = no_input ? NULL : control_audio;
+            options.baseline_hashes = NULL;
+            options.handoff_field = 0;
+            options.cart_changed = NULL;
+            options.cart_have_first_change = NULL;
+            options.cart_first_change_frame = NULL;
             if (run_machine(bios, cartridge, entry->size, frames, 0, 1, &control,
                             &options) != 0) {
                 row.stage = control.stage == STAGE_CREATE ? "create"
@@ -1177,7 +1371,27 @@ static int run_scan(const char *folder, const char *bios_path, unsigned frames,
         row.first_drawn = control.first_non_black_frame;
         row.reason = "none";
 
+        /* Resolve the press window per cartridge. The handoff is the first
+         * field where the input-free control run differs from the input-free
+         * baseline; a refused baseline has no trustworthy fingerprints, so it
+         * yields no handoff. The default press point sits two fields after the
+         * handoff, and a window that cannot fit the budget is reported as
+         * none. With no handoff the trial gate below also keeps
+         * cart_changed/cart_first at zero. */
         if (!no_input) {
+            handoff = baseline_trustworthy
+                          ? find_handoff(control_hashes, control_audio,
+                                         baseline_hashes, baseline_audio, frames)
+                          : 0u;
+            if (auto_press) {
+                have_window = resolve_auto_press(handoff, frames, &window_press);
+            } else {
+                have_window = 1;
+                window_press = press_after;
+            }
+        }
+
+        if (!no_input && have_window) {
             for (trial_index = 0; trial_index < PROBE_TRIAL_COUNT; ++trial_index) {
                 cv_controller_inputs inputs;
                 probe_run_options options;
@@ -1187,7 +1401,7 @@ static int run_scan(const char *folder, const char *bios_path, unsigned frames,
 
                 build_trial_inputs(&inputs, &PROBE_TRIALS[trial_index]);
                 options.trial_input = &inputs;
-                options.press_after = press_after;
+                options.press_after = window_press;
                 options.audio = &trial->audio;
                 options.record_hashes = NULL;
                 options.control_hashes = control_hashes;
@@ -1195,6 +1409,12 @@ static int run_scan(const char *folder, const char *bios_path, unsigned frames,
                 options.have_first_change = &trial->have_first_change;
                 options.first_change_frame = &trial->first_change_frame;
                 options.press_mismatch = &press_mismatch;
+                options.record_audio = NULL;
+                options.baseline_hashes = baseline_hashes;
+                options.handoff_field = handoff;
+                options.cart_changed = &trial->cart_changed;
+                options.cart_have_first_change = &trial->cart_have_first_change;
+                options.cart_first_change_frame = &trial->cart_first_change_frame;
                 /* A successful run always consumes the full frame budget, so
                  * the control and trial lengths already agree here. */
                 if (run_machine(bios, cartridge, entry->size, frames, 0, 1,
@@ -1223,20 +1443,26 @@ static int run_scan(const char *folder, const char *bios_path, unsigned frames,
             ++counts.ok;
         }
         print_scan_row(&row);
-        print_scan_audio(&trials, no_input ? 0 : 1);
+        print_scan_audio(&trials, (!no_input && have_window) ? 1 : 0);
         if (!no_input) {
-            for (trial_index = 0; trial_index < PROBE_TRIAL_COUNT; ++trial_index) {
-                const scan_trial *trial = &trials.trial[trial_index];
+            print_scan_window(handoff, window_press, have_window);
+            if (have_window) {
+                for (trial_index = 0; trial_index < PROBE_TRIAL_COUNT; ++trial_index) {
+                    const scan_trial *trial = &trials.trial[trial_index];
 
-                print_scan_press(row.ordinal, PROBE_TRIALS[trial_index].name,
-                                 trial->changed, trial->have_first_change,
-                                 trial->first_change_frame);
-                if (trial->changed > 0) ++counts.responded;
+                    print_scan_press(row.ordinal, PROBE_TRIALS[trial_index].name,
+                                     trial->changed, trial->have_first_change,
+                                     trial->first_change_frame,
+                                     trial->cart_changed, trial->cart_have_first_change,
+                                     trial->cart_first_change_frame);
+                    if (trial->changed > 0 && trial->cart_changed > 0)
+                        ++counts.responded;
+                }
+                counts.trials += (unsigned)PROBE_TRIAL_COUNT;
             }
-            counts.trials += (unsigned)PROBE_TRIAL_COUNT;
         }
         nonsilent = trials.control.nonzero != 0;
-        if (!no_input) {
+        if (!no_input && have_window) {
             for (trial_index = 0; trial_index < PROBE_TRIAL_COUNT; ++trial_index) {
                 if (trials.trial[trial_index].audio.nonzero != 0) nonsilent = 1;
             }
@@ -1245,6 +1471,9 @@ static int run_scan(const char *folder, const char *bios_path, unsigned frames,
     }
     print_scan_summary(&counts);
     free(control_hashes);
+    free(control_audio);
+    free(baseline_hashes);
+    free(baseline_audio);
     free(bios);
     free_entries(entries, count);
     close(dirfd);
@@ -1319,6 +1548,7 @@ int main(int argc, char **argv) {
     }
     if (scan_dir != NULL) {
         unsigned resolved_press_after;
+        int auto_press = 0;
 
         if (cart_path != NULL || json || timing || contract_dir != NULL ||
             frames > (unsigned)MAX_SCAN_FRAMES) {
@@ -1338,22 +1568,13 @@ int main(int argc, char **argv) {
         } else if (have_press_after) {
             resolved_press_after = press_after;
         } else {
-            unsigned default_press = frames / 2u;
-
-            if (default_press < 1u) default_press = 1u;
-            if (default_press > (unsigned)DEFAULT_PRESS_AFTER_MAX)
-                default_press = (unsigned)DEFAULT_PRESS_AFTER_MAX;
-            if (default_press >= frames) {
-                /* A one-field run has no field at the default press point, so a
-                 * press could never be applied. Report the same no-press shape
-                 * as --no-input rather than claiming a press that never ran. */
-                no_input = 1;
-                resolved_press_after = 0;
-            } else {
-                resolved_press_after = default_press;
-            }
+            /* The default press point is per cartridge: it is resolved from
+             * each cartridge's handoff inside the scan. */
+            auto_press = 1;
+            resolved_press_after = 0;
         }
-        return run_scan(scan_dir, bios_path, frames, resolved_press_after, no_input);
+        return run_scan(scan_dir, bios_path, frames, resolved_press_after, no_input,
+                        auto_press);
     }
     if (contract_dir != NULL) {
         return run_contract(contract_dir);

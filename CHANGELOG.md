@@ -18,6 +18,24 @@
 - The published `0.8.0-preview.1` probe does not contain these rungs; use the
   `0.8.0-preview.2` probe or a build from this source.
 
+### Unreleased baseline and press window
+
+- The folder scan now prints a `baseline` line after a found BIOS. It describes
+  a run of the same BIOS and frame budget with a built-in original one-byte
+  cartridge that never starts, and no input: the first field that drew a visible
+  pixel and the non-zero PCM sample count.
+- Each eligible cartridge also gets a `window` line with `handoff` and the
+  resolved `press_after`. The default header prints `press_after=auto`; the
+  per-cartridge point resolves to `handoff + 2` when it fits.
+- Each `press` line also carries `cart_changed` and `cart_first`, and
+  `responded` counts a trial only when both `changed` and `cart_changed` are
+  non-zero.
+- These are model observations, not compatibility, playability or audibility
+  claims.
+- The published `0.8.0-preview.2` probe does not contain the `baseline` or
+  `window` lines or the `cart_changed` fields, so a build from this source is
+  needed.
+
 ## 0.8.0-preview.1 — 2026-12-17
 
 - Core `0.8.0`. A host pinned to an exact version must change its request.

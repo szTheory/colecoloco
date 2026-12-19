@@ -1,7 +1,8 @@
 name: windows
 
-# Windows build and adapter tests with MinGW-w64: weekly, by hand, and as a
-# release gate. No Windows binary is published.
+# Windows build, adapter tests and the sixteen native CTest contracts with
+# MinGW-w64: weekly, by hand, and as a release gate. No Windows binary is
+# published.
 on:
   workflow_dispatch:
   workflow_call:
@@ -52,5 +53,22 @@ jobs:
         run: make -C libretro CC=gcc all probe
       - name: Run adapter tests
         run: make -C libretro CC=gcc test
+      - name: Configure and build the native tests
+        run: |
+          start=$SECONDS
+          cmake -S . -B build-tests -G Ninja -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-tests
+          elapsed=$((SECONDS - start))
+          echo "windows_native_build_seconds=$elapsed"
+          printf 'windows_native_build_seconds=%s\n' "$elapsed" >> "$(cygpath -u "$GITHUB_STEP_SUMMARY")"
+      - name: Self-test the Windows selection
+        run: |
+          python3 -I tools/windows_ctest.py --self-test
+      - name: Run the native CTest contracts
+        run: |
+          python3 -I tools/windows_ctest.py --selection tests/windows-ctest-selection.json --build-dir build-tests --budget-seconds 600
+      - name: Check the Windows verification claims
+        run: |
+          python3 -I tools/windows_ctest.py --check-doc
       - name: Load the built core
         run: python3 -I scripts/load-core.py libretro/colecoloco_libretro.dll
