@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "minimum_selected": 16,
+  "required": [
+    "api.contract",
+    "boot.contract",
+    "game.contract",
+    "bus.contract",
+    "vdp.contract",
+    "input.contract",
+    "psg.contract",
+    "replay.contract",
+    "state.contract",
+    "state.fuzz",
+    "vdp.work",
+    "vdp.work_naive",
+    "cartridge.contract",
+    "bios.contract",
+    "bios.small_stack",
+    "probe.contract"
+  ],
+  "excluded": [
+    "harness.contract",
+    "installed.tracer"
+  ],
+  "excluded_reasons": {
+    "harness.contract": "needs POSIX process supervision, symlinks and FIFOs",
+    "installed.tracer": "needs POSIX process supervision, symlinks and FIFOs"
+  }
+}

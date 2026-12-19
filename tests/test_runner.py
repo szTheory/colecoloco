@@ -2973,8 +2973,20 @@ class DocsContractControls(unittest.TestCase):
              "omits the required claim: two 24 KiB cartridges"),
             ("verification.md",
              lambda text: " ".join(text.split()).replace(
-                 "Nine of the seventeen named probe mutations", "Nine named probe mutations"),
-             "omits the required claim: Nine of the seventeen named probe mutations"),
+                 "Nine of the twenty-one named probe mutations", "Nine named probe mutations"),
+             "omits the required claim: Nine of the twenty-one named probe mutations"),
+            ("verification.md",
+             lambda text: " ".join(text.split()).replace(
+                 "the `0.8.0-preview.1` probe's adaptive default", "the adaptive default"),
+             "omits the required claim: the `0.8.0-preview.1` probe's adaptive default"),
+            ("verification.md",
+             lambda text: " ".join(text.split()).replace(
+                 "with the probe and docs as they stood at that tag", "with the probe and docs"),
+             "omits the required claim: with the probe and docs as they stood at that tag"),
+            ("verification.md",
+             lambda text: " ".join(text.split()).replace(
+                 "the published probe does not print the baseline and window lines", "the published probe"),
+             "omits the required claim: the published probe does not print the baseline and window lines"),
             ("verification.md",
              lambda text: " ".join(text.split()).replace(
                  "stage=press", "press stage"),
@@ -3045,19 +3057,19 @@ class DocsContractControls(unittest.TestCase):
         check.verify_probe_howto(path)
         original = path.read_text(encoding="utf-8")
         phrases = ("colecoloco_probe --dir", "never prints", "LC_ALL=C ls -A1",
-                   "Result template", "exit code 3", "not a compatibility claim", "8192",
-                   "core_version", "behavior_revision", "preview tag", "indexed pixel above 1",
-                   "MegaCart", "no-input control", "nonsilent", "responded", "--press-after",
-                   "first_changed", "control_nonzero", "not a playability claim",
-                   "control_first", "control_total",
-                   "`changed` counts the fields at or after the press point",
-                   "`trials` is the number of press lines",
-                   "for a one-field run, which has no press point",
-                   "A cartridge is eligible when",
-                   "the last field drew visible pixels",
-                   "the last field drew nothing visible",
-                   "`0.8.0-preview.2` or later",
-                   "stage=press", "not an audibility claim")
+                   "Result template", "exit code 3", "not a compatibility claim", "8192", "core_version", "behavior_revision", "preview tag",
+                   "indexed pixel above 1", "MegaCart", "no-input control", "nonsilent", "responded", "--press-after", "first_changed",
+                   "control_nonzero", "not a playability claim", "control_first", "control_total",
+                   "`changed` counts the fields at or after the press point", "`trials` is the number of press lines",
+                   "for a one-field run, which has no press point", "A cartridge is eligible when", "the last field drew visible pixels",
+                   "the last field drew nothing visible", "`0.8.0-preview.2` or later", "stage=press", "not an audibility claim",
+                   "A `baseline` line follows a found BIOS.", "with a built-in original one-byte cartridge that never starts, and no input",
+                   "baseline frames=<n> drawn=<field|none> nonzero=<n> first_nonzero=<field|none>",
+                   "A baseline the core refused is not trustworthy", "An eligible cartridge also gets one `window` line when the scan is not `--no-input`.",
+                   "`handoff` is the first 1-based guest field where the cartridge's input-free picture or audio differs from the BIOS-only baseline",
+                   "`status=after-handoff` means the press point is at or after the handoff field", "`window handoff=<field|none> press_after=<n|none> status=after-handoff|ended-before-handoff`",
+                   "`cart_changed` counts the fields at or after", "Both are zero and `none` when `handoff` is `none`.",
+                   "the default sets `press_after` to `handoff + 2` (0-based)", "the published `0.8.0-preview.2` probe does not print them")
         self.assertEqual(phrases, check.PROBE_HOWTO_PHRASES)
         with tempfile.TemporaryDirectory(prefix="colecoloco-howto-control-") as temp_name:
             scratch = Path(temp_name) / "owner-probe.md"
@@ -3643,16 +3655,140 @@ def _probe_press_refusal_cart() -> bytes:
 PROBE_PRESS_REFUSAL_CART = _probe_press_refusal_cart()
 
 
-def probe_scan_header(frames: int = 900, press_after: "int | None" = 300) -> str:
+def _probe_bios_only_firmware() -> bytes:
+    """Original 8192-byte firmware: draw a Graphics I title, then answer fire.
+
+    The image is the BIOS. It jumps to $0200, installs the measured Graphics I
+    title, polls the F flag, strobes the joystick port and reads left fire. A
+    held fire toggles the whole title once and then loops forever. It never
+    validates or enters the cartridge and never writes a sound port, so a
+    picture change here can only be the firmware answering the key.
+    """
+    image = bytearray(8192)
+    image[0:3] = bytes.fromhex("c30002")  # JP $0200.
+    # $0200-$0277: prologue and the measured title setup (120 bytes).
+    image[0x200:0x278] = bytes.fromhex(
+        "f3"                      # DI.
+        "31f073"                  # LD SP,$73F0.
+        "3e00d3a1" "3e81d3a1"     # R1=$00: interrupt enable off.
+        "3ec0d3a1" "3e81d3a1"     # R1=$C0: 16 KiB VRAM plus display on.
+        "3e00d3a1" "3e80d3a1"     # R0=$00.
+        "3e06d3a1" "3e82d3a1"     # R2=$06: name base $1800.
+        "3effd3a1" "3e83d3a1"     # R3=$FF: colour base $3FC0.
+        "3e00d3a1" "3e84d3a1"     # R4=$00: pattern base $0000.
+        "3e36d3a1" "3e85d3a1"     # R5=$36: sprite attribute base $1B00.
+        "3e00d3a1" "3e87d3a1"     # R7=$00.
+        "3e00d3a1" "3e40d3a1"     # VRAM write address $0000.
+    ) + bytes.fromhex("3ef0d3a0") * 8 + bytes.fromhex(  # Eight pattern rows $F0.
+        "3ec0d3a1" "3e7fd3a1"     # VRAM write address $3FC0.
+        "3e24d3a0"                # One colour byte $24.
+    )
+    # $0278-$02BD: poll the F flag, then read left fire after the strobe.
+    image[0x278:0x2BE] = bytes.fromhex(
+        "dba1"                    # IN A,($A1): read the F flag.
+        "e680"                    # AND $80.
+        "ca7802"                  # JP Z,$0278.
+        "3e00" "d3c0"             # Strobe joystick and left fire.
+        "00000000000000000000"    # Ten NOPs.
+        "dbe0" "e640"             # IN A,($E0); AND $40.
+        "c27802"                  # JP NZ,$0278: fire released, keep polling.
+        "3e00d3a1" "3e40d3a1"     # VRAM write address $0000.
+    ) + bytes.fromhex("3effd3a0") * 8 + bytes.fromhex(  # Eight pattern rows $FF.
+        "18fe"                    # JR $: hold this picture forever.
+    )
+    return bytes(image)
+
+
+PROBE_BIOS_ONLY_FIRMWARE = _probe_bios_only_firmware()
+
+
+def _probe_bad_header_refusal_firmware() -> bytes:
+    """Original 8192-byte firmware: draw a title, then refuse an invalid cartridge.
+
+    The image is the BIOS. It installs the measured Graphics I title, then reads
+    the $55AA signature at $8000. A valid cartridge leaves the title in place; a
+    one-byte HALT cartridge fails the check and the firmware selects external
+    video, so the scan-wide baseline refuses while a valid cartridge's control
+    run completes. That is the shape a stock BIOS has when it rejects an invalid
+    cartridge header.
+    """
+    image = bytearray(8192)
+    image[0:3] = bytes.fromhex("c30002")  # JP $0200.
+    code = bytearray()
+
+    def emit(*values: int) -> None:
+        code.extend(values)
+
+    def write_register(register: int, value: int) -> None:
+        emit(0x3E, value, 0xD3, 0xA1)
+        emit(0x3E, 0x80 | register, 0xD3, 0xA1)
+
+    emit(0xF3)                      # DI.
+    emit(0x31, 0xF0, 0x73)          # LD SP,$73F0.
+    write_register(1, 0x00)         # R1=$00: interrupt enable off.
+    write_register(1, 0xC0)         # R1=$C0: 16 KiB VRAM plus display on.
+    write_register(0, 0x00)         # R0=$00.
+    write_register(2, 0x06)         # R2=$06: name base $1800.
+    write_register(3, 0xFF)         # R3=$FF: colour base $3FC0.
+    write_register(4, 0x00)         # R4=$00: pattern base $0000.
+    write_register(5, 0x36)         # R5=$36: sprite attribute base $1B00.
+    write_register(7, 0x00)         # R7=$00.
+    emit(0x3E, 0x00, 0xD3, 0xA1)    # VRAM write address $0000.
+    emit(0x3E, 0x40, 0xD3, 0xA1)
+    for _ in range(8):
+        emit(0x3E, 0xF0, 0xD3, 0xA0)  # Eight pattern rows $F0.
+    emit(0x3E, 0xC0, 0xD3, 0xA1)    # VRAM write address $3FC0.
+    emit(0x3E, 0x7F, 0xD3, 0xA1)
+    emit(0x3E, 0x24, 0xD3, 0xA0)    # One colour byte $24.
+    emit(0x3A, 0x00, 0x80)          # LD A,($8000).
+    emit(0xFE, 0x55)                # CP $55.
+    high_signature = len(code)
+    emit(0xC2, 0x00, 0x00)          # JP NZ, refuse.
+    emit(0x3A, 0x01, 0x80)          # LD A,($8001).
+    emit(0xFE, 0xAA)                # CP $AA.
+    low_signature = len(code)
+    emit(0xC2, 0x00, 0x00)          # JP NZ, refuse.
+    emit(0x18, 0xFE)                # JR $: a valid cartridge keeps the title.
+    refuse = len(code)
+    write_register(0, 0x01)         # R0=$01: external video on.
+    write_register(1, 0x40)         # R1=$40: Graphics I plus display on.
+    emit(0x18, 0xFE)                # JR $.
+    target = 0x200 + refuse
+    for patch in (high_signature, low_signature):
+        code[patch + 1] = target & 0xFF
+        code[patch + 2] = target >> 8
+    image[0x200:0x200 + len(code)] = code
+    return bytes(image)
+
+
+PROBE_BAD_HEADER_REFUSAL_FIRMWARE = _probe_bad_header_refusal_firmware()
+
+
+def probe_scan_header(frames: int = 900, press_after: "int | str | None" = 300) -> str:
     resolved = "none" if press_after is None else str(press_after)
     return (f"probe dir-scan frames={frames} core_version={PROBE_CORE_VERSION} "
             f"behavior_revision={PROBE_BEHAVIOR_REVISION} press_after={resolved}\n")
 
 
+def probe_baseline(frames: int, drawn: "int | None" = 1, nonzero: int = 0,
+                   first_nonzero: "int | None" = None) -> str:
+    drawn_text = "none" if drawn is None else str(drawn)
+    first_text = "none" if first_nonzero is None else str(first_nonzero)
+    return (f"baseline frames={frames} drawn={drawn_text} nonzero={nonzero} "
+            f"first_nonzero={first_text}\n")
+
+
+def probe_window(handoff: "int | None", press_after: "int | None", status: str) -> str:
+    handoff_text = "none" if handoff is None else str(handoff)
+    press_text = "none" if press_after is None else str(press_after)
+    return f"window handoff={handoff_text} press_after={press_text} status={status}\n"
+
+
 PROBE_LINE_GRAMMAR = tuple(re.compile(pattern) for pattern in (
     r"probe dir-scan frames=[0-9]+ core_version=[0-9]+\.[0-9]+\.[0-9]+ "
-    r"behavior_revision=[0-9]+ press_after=(none|[0-9]+)",
+    r"behavior_revision=[0-9]+ press_after=(none|auto|[0-9]+)",
     r"bios status=(found source=(folder|explicit)|missing|unreadable|ambiguous candidates=[0-9]+)",
+    r"baseline frames=[0-9]+ drawn=([0-9]+|none) nonzero=[0-9]+ first_nonzero=([0-9]+|none)",
     r"row ordinal=[0-9]+ size=(([1-9]|[12][0-9]|3[0-2])K|64K|128K|256K|512K|1024K) result=(ok|refused|black) frames=[0-9]+ "
     r"mode=[A-Za-z]+ first_drawn=([0-9]+|none) reason=[A-Za-z]+",
     r"row ordinal=[0-9]+ size=(([1-9]|[12][0-9]|3[0-2])K|64K|128K|256K|512K|1024K) result=error stage=(read|create|load|advance|press)",
@@ -3661,7 +3797,10 @@ PROBE_LINE_GRAMMAR = tuple(re.compile(pattern) for pattern in (
     r"keypad1_total=[0-9]+ keypad1_nonzero=[0-9]+ keypad1_first=([0-9]+|none) "
     r"keypad2_total=[0-9]+ keypad2_nonzero=[0-9]+ keypad2_first=([0-9]+|none)",
     r"audio control_total=[0-9]+ control_nonzero=[0-9]+ control_first=([0-9]+|none)",
-    r"press ordinal=[0-9]+ input=(fire|keypad1|keypad2) changed=[0-9]+ first_changed=([0-9]+|none)",
+    r"window handoff=([0-9]+|none) press_after=([0-9]+|none) "
+    r"status=(after-handoff|ended-before-handoff)",
+    r"press ordinal=[0-9]+ input=(fire|keypad1|keypad2) changed=[0-9]+ "
+    r"first_changed=([0-9]+|none) cart_changed=[0-9]+ cart_first=([0-9]+|none)",
     r"summary entries=[0-9]+ carts=[0-9]+ run=[0-9]+ ok=[0-9]+ refused=[0-9]+ black=[0-9]+ "
     r"error=[0-9]+ skipped_size=[0-9]+ skipped_other=[0-9]+ not_run=[0-9]+ "
     r"nonsilent=[0-9]+ responded=[0-9]+ trials=[0-9]+",
@@ -3693,10 +3832,13 @@ def probe_audio(control: "tuple[int, int, int | None]",
 
 
 def probe_press(ordinal: int, input_name: str, changed: int,
-                first_changed: "int | None") -> str:
+                first_changed: "int | None", cart_changed: int = 0,
+                cart_first: "int | None" = None) -> str:
     first_text = "none" if first_changed is None else str(first_changed)
+    cart_first_text = "none" if cart_first is None else str(cart_first)
     return (f"press ordinal={ordinal} input={input_name} changed={changed} "
-            f"first_changed={first_text}\n")
+            f"first_changed={first_text} cart_changed={cart_changed} "
+            f"cart_first={cart_first_text}\n")
 
 
 def probe_ok_row(ordinal: int, size: str, frames: int = 900) -> str:
@@ -3746,10 +3888,20 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
     def folder_for(label: str, entries: dict) -> Path:
         return _probe_build_folder(work, label, entries)
 
-    def silent_ok(ordinal: int, size: str, frames: int, total: int) -> str:
-        """One ok row plus its silent audio line and three unchanged press lines."""
+    def no_window_ok(ordinal: int, size: str, frames: int, total: int,
+                     handoff: "int | None" = None) -> str:
+        """One ok row, its control-only audio line, and a no-window line."""
+        return (probe_ok_row(ordinal, size, frames=frames) +
+                probe_audio((total, 0, None)) +
+                probe_window(handoff, None, "ended-before-handoff"))
+
+    def explicit_window_ok(ordinal: int, size: str, frames: int, total: int,
+                           press_after: int) -> str:
+        """One ok row, trial audio, a no-handoff window at an explicit press,
+        and three unchanged press lines with no cartridge attribution."""
         return (probe_ok_row(ordinal, size, frames=frames) +
                 probe_audio((total, 0, None), [(total, 0, None)] * 3) +
+                probe_window(None, press_after, "ended-before-handoff") +
                 probe_press(ordinal, "fire", 0, None) +
                 probe_press(ordinal, "keypad1", 0, None) +
                 probe_press(ordinal, "keypad2", 0, None))
@@ -3758,15 +3910,17 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
         folder = folder_for("ok-row", {"b-bios.rom": "bios-like-firmware.bin",
                                         "c-cart.bin": "bios-like-cart.bin"})
         return _probe_expect(scan("ok-row", folder, "--frames", "60"), 0,
-                             probe_scan_header(60, 30) + "bios status=found source=folder\n" +
-                             silent_ok(2, "32K", 60, 48061) +
-                             probe_summary(2, 1, 1, ok=1, trials=3), "")
+                             probe_scan_header(60, "auto") + "bios status=found source=folder\n" +
+                             probe_baseline(60) +
+                             no_window_ok(2, "32K", 60, 48061) +
+                             probe_summary(2, 1, 1, ok=1), "")
 
     def refused_row() -> "str | None":
         folder = folder_for("refused-row", {"b-bios.rom": "bios-like-refused-firmware.bin",
                                              "c-cart.bin": "bios-like-cart.bin"})
         return _probe_expect(scan("refused-row", folder, "--frames", "60"), 0,
-                             probe_scan_header(60, 30) + "bios status=found source=folder\n"
+                             probe_scan_header(60, "auto") + "bios status=found source=folder\n"
+                             "baseline frames=1 drawn=none nonzero=0 first_nonzero=none\n"
                              "row ordinal=2 size=32K result=refused frames=1 mode=GraphicsI "
                              "first_drawn=none reason=ExternalVideo\n" +
                              probe_summary(2, 1, 1, refused=1), "")
@@ -3775,20 +3929,19 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
         folder = folder_for("black-row", {"b-bios.rom": "firmware-loop.bin",
                                            "c-cart.bin": "cartridge.bin"})
         return _probe_expect(scan("black-row", folder, "--frames", "60"), 0,
-                             probe_scan_header(60, 30) + "bios status=found source=folder\n"
+                             probe_scan_header(60, "auto") + "bios status=found source=folder\n"
+                             "baseline frames=60 drawn=none nonzero=0 first_nonzero=none\n"
                              "row ordinal=2 size=32K result=black frames=60 mode=GraphicsI "
                              "first_drawn=none reason=none\n" +
-                             probe_audio((48061, 0, None), [(48061, 0, None)] * 3) +
-                             probe_press(2, "fire", 0, None) +
-                             probe_press(2, "keypad1", 0, None) +
-                             probe_press(2, "keypad2", 0, None) +
-                             probe_summary(2, 1, 1, black=1, trials=3), "")
+                             probe_audio((48061, 0, None)) +
+                             probe_window(None, None, "ended-before-handoff") +
+                             probe_summary(2, 1, 1, black=1), "")
 
     def missing_bios() -> "str | None":
         folder = folder_for("missing-bios", {"c-cart.bin": "bios-like-cart.bin",
                                               "d-junk.bin": bytes(40000)})
         return _probe_expect(scan("missing-bios", folder, "--frames", "60"), 3,
-                             probe_scan_header(60, 30) + "bios status=missing\n" +
+                             probe_scan_header(60, "auto") + "bios status=missing\n" +
                              probe_summary(2, 1, 0, skipped_size=1), "")
 
     def ambiguous_bios() -> "str | None":
@@ -3796,7 +3949,7 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
                                                 "b-two.rom": "firmware-loop.bin",
                                                 "c-cart.bin": "bios-like-cart.bin"})
         return _probe_expect(scan("ambiguous-bios", folder, "--frames", "60"), 3,
-                             probe_scan_header(60, 30) + "bios status=ambiguous candidates=2\n" +
+                             probe_scan_header(60, "auto") + "bios status=ambiguous candidates=2\n" +
                              probe_summary(3, 1, 0), "")
 
     def explicit_bios() -> "str | None":
@@ -3806,18 +3959,21 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
         shutil.copy2(fixture_dir / "bios-like-firmware.bin", outside)
         return _probe_expect(scan("explicit-bios", folder, "--bios", str(outside),
                                   "--frames", "60"), 0,
-                             probe_scan_header(60, 30) + "bios status=found source=explicit\n" +
-                             silent_ok(1, "8K", 60, 48061) + silent_ok(2, "32K", 60, 48061) +
-                             probe_summary(2, 2, 2, ok=2, trials=6), "")
+                             probe_scan_header(60, "auto") + "bios status=found source=explicit\n" +
+                             probe_baseline(60) +
+                             no_window_ok(1, "8K", 60, 48061) +
+                             no_window_ok(2, "32K", 60, 48061) +
+                             probe_summary(2, 2, 2, ok=2), "")
 
     def explicit_same_file() -> "str | None":
         folder = folder_for("explicit-same-file", {"a-bios.rom": "bios-like-firmware.bin",
                                                     "c-cart.bin": "bios-like-cart.bin"})
         return _probe_expect(scan("explicit-same-file", folder, "--bios", str(folder / "a-bios.rom"),
                                   "--frames", "60"), 0,
-                             probe_scan_header(60, 30) + "bios status=found source=explicit\n" +
-                             silent_ok(2, "32K", 60, 48061) +
-                             probe_summary(2, 1, 1, ok=1, trials=3), "")
+                             probe_scan_header(60, "auto") + "bios status=found source=explicit\n" +
+                             probe_baseline(60) +
+                             no_window_ok(2, "32K", 60, 48061) +
+                             probe_summary(2, 1, 1, ok=1), "")
 
     def special_files() -> "str | None":
         folder = folder_for("special-files", {
@@ -3825,10 +3981,10 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
             "d-link.bin": ("symlink", "c-cart.bin"), "e-dir": ("dir",), "f-fifo": ("fifo",),
             "g-big.bin": bytes(40000), "h-small.bin": b""})
         return _probe_expect(scan("special-files", folder, "--frames", "60"), 0,
-                             probe_scan_header(60, 30) + "bios status=found source=folder\n" +
-                             silent_ok(2, "32K", 60, 48061) +
-                             probe_summary(7, 1, 1, ok=1, skipped_size=2, skipped_other=3,
-                                           trials=3), "")
+                             probe_scan_header(60, "auto") + "bios status=found source=folder\n" +
+                             probe_baseline(60) +
+                             no_window_ok(2, "32K", 60, 48061) +
+                             probe_summary(7, 1, 1, ok=1, skipped_size=2, skipped_other=3), "")
 
     def nonexistent_folder() -> "str | None":
         got = scan("nonexistent-folder", work / (PROBE_LEAK_TOKEN + "-absent"))
@@ -3884,7 +4040,8 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
                 scan("leak-free", work / (PROBE_LEAK_TOKEN + "-absent")),
                 scan("leak-free", parent, "--bios", str(short))]
         wanted = (probe_scan_header(60, 30) + "bios status=found source=folder\n" +
-                  silent_ok(4, "32K", 60, 48061) +
+                  probe_baseline(60) +
+                  explicit_window_ok(4, "32K", 60, 48061, 30) +
                   probe_summary(4, 1, 1, ok=1, skipped_other=2, trials=3))
         if (runs[0][0], runs[0][1]) != (0, wanted):
             return f"scan of the token folder gave {runs[0]!r}"
@@ -3930,10 +4087,11 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
                                               "c-cart.bin": "cartridge-megacart-64k.bin",
                                               "d-cart.bin": image * 16})
         failure = _probe_expect(scan("megacart-row", folder, "--frames", "60"), 0,
-                                probe_scan_header(60, 30) + "bios status=found source=folder\n" +
-                                silent_ok(2, "64K", 60, 48061) +
-                                silent_ok(3, "1024K", 60, 48061) +
-                                probe_summary(3, 2, 2, ok=2, trials=6), "")
+                                probe_scan_header(60, "auto") + "bios status=found source=folder\n" +
+                                probe_baseline(60) +
+                                no_window_ok(2, "64K", 60, 48061) +
+                                no_window_ok(3, "1024K", 60, 48061) +
+                                probe_summary(3, 2, 2, ok=2), "")
         if failure:
             return failure
         got = run_probe(probe, "--bios", str(fixture_dir / "bios-like-firmware.bin"),
@@ -3947,11 +4105,12 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
         entries = {"b-bios.rom": "bios-like-firmware.bin", "c1.bin": bytes(1)}
         entries.update({f"c{number}.bin": image[:size] for number, size in enumerate(sizes, 2)})
         folder = folder_for("flat-sizes-row", entries)
-        rows = "".join(silent_ok(ordinal, label, 60, 48061) for ordinal, label in
+        rows = "".join(no_window_ok(ordinal, label, 60, 48061) for ordinal, label in
                        enumerate(("1K", "9K", "12K", "17K", "20K"), 2))
         return _probe_expect(scan("flat-sizes-row", folder, "--frames", "60"), 0,
-                             probe_scan_header(60, 30) + "bios status=found source=folder\n" + rows +
-                             probe_summary(6, 5, 5, ok=5, trials=15), "")
+                             probe_scan_header(60, "auto") + "bios status=found source=folder\n" +
+                             probe_baseline(60) + rows +
+                             probe_summary(6, 5, 5, ok=5), "")
 
     def hidden_files() -> "str | None":
         # Ordinals 1-3 are the dot files, so they stay in the `ls -A1` numbering.
@@ -3959,9 +4118,10 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
             ".DS_Store": bytes(6148), "._b-bios.rom": bytes(8192), "._c-cart.bin": bytes(4096),
             "b-bios.rom": "bios-like-firmware.bin", "c-cart.bin": "bios-like-cart.bin"})
         return _probe_expect(scan("hidden-files", folder, "--frames", "60"), 0,
-                             probe_scan_header(60, 30) + "bios status=found source=folder\n" +
-                             silent_ok(5, "32K", 60, 48061) +
-                             probe_summary(5, 1, 1, ok=1, skipped_other=3, trials=3), "")
+                             probe_scan_header(60, "auto") + "bios status=found source=folder\n" +
+                             probe_baseline(60) +
+                             no_window_ok(5, "32K", 60, 48061) +
+                             probe_summary(5, 1, 1, ok=1, skipped_other=3), "")
 
     def probe_fixture_folder(label: str) -> Path:
         return folder_for(label, {"probe-animated.bin": "probe-animated.bin",
@@ -3972,21 +4132,25 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
         folder = probe_fixture_folder("trial-behavior")
         expected = (
             probe_scan_header(8, 3) + "bios status=found source=explicit\n" +
+            probe_baseline(8) +
             probe_ok_row(1, "32K", frames=8) +
             probe_audio((6408, 0, None), [(6408, 0, None)] * 3) +
-            probe_press(1, "fire", 0, None) +
-            probe_press(1, "keypad1", 0, None) +
-            probe_press(1, "keypad2", 0, None) +
+            probe_window(1, 3, "after-handoff") +
+            probe_press(1, "fire", 0, None, 5, 4) +
+            probe_press(1, "keypad1", 0, None, 5, 4) +
+            probe_press(1, "keypad2", 0, None, 5, 4) +
             probe_ok_row(2, "32K", frames=8) +
             probe_audio((6408, 6392, 1), [(6408, 6392, 1)] * 3) +
-            probe_press(2, "fire", 4, 5) +
-            probe_press(2, "keypad1", 4, 5) +
-            probe_press(2, "keypad2", 0, None) +
+            probe_window(1, 3, "after-handoff") +
+            probe_press(2, "fire", 4, 5, 5, 4) +
+            probe_press(2, "keypad1", 4, 5, 5, 4) +
+            probe_press(2, "keypad2", 0, None, 5, 4) +
             probe_ok_row(3, "32K", frames=8) +
             probe_audio((6408, 0, None), [(6408, 0, None)] * 3) +
-            probe_press(3, "fire", 0, None) +
-            probe_press(3, "keypad1", 0, None) +
-            probe_press(3, "keypad2", 0, None) +
+            probe_window(1, 3, "after-handoff") +
+            probe_press(3, "fire", 0, None, 5, 4) +
+            probe_press(3, "keypad1", 0, None, 5, 4) +
+            probe_press(3, "keypad2", 0, None, 5, 4) +
             probe_summary(3, 3, 3, ok=3, nonsilent=1, responded=2, trials=9))
         return _probe_expect(scan("trial-behavior", folder,
                                   "--bios", str(fixture_dir / "bios-like-firmware.bin"),
@@ -3996,6 +4160,7 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
         folder = probe_fixture_folder("no-input")
         expected = (
             probe_scan_header(8, None) + "bios status=found source=explicit\n" +
+            probe_baseline(8) +
             probe_ok_row(1, "32K", frames=8) + probe_audio((6408, 0, None)) +
             probe_ok_row(2, "32K", frames=8) + probe_audio((6408, 6392, 1)) +
             probe_ok_row(3, "32K", frames=8) + probe_audio((6408, 0, None)) +
@@ -4007,36 +4172,34 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
     def short_run() -> "str | None":
         folder = probe_fixture_folder("short-run")
         expected = (
-            probe_scan_header(2, 1) + "bios status=found source=explicit\n" +
+            probe_scan_header(2, "auto") + "bios status=found source=explicit\n" +
+            probe_baseline(2) +
             probe_ok_row(1, "32K", frames=2) +
-            probe_audio((1602, 0, None), [(1602, 0, None)] * 3) +
-            probe_press(1, "fire", 0, None) +
-            probe_press(1, "keypad1", 0, None) +
-            probe_press(1, "keypad2", 0, None) +
+            probe_audio((1602, 0, None)) +
+            probe_window(1, None, "ended-before-handoff") +
             probe_ok_row(2, "32K", frames=2) +
-            probe_audio((1602, 1589, 1), [(1602, 1589, 1)] * 3) +
-            probe_press(2, "fire", 0, None) +
-            probe_press(2, "keypad1", 0, None) +
-            probe_press(2, "keypad2", 0, None) +
+            probe_audio((1602, 1589, 1)) +
+            probe_window(1, None, "ended-before-handoff") +
             probe_ok_row(3, "32K", frames=2) +
-            probe_audio((1602, 0, None), [(1602, 0, None)] * 3) +
-            probe_press(3, "fire", 0, None) +
-            probe_press(3, "keypad1", 0, None) +
-            probe_press(3, "keypad2", 0, None) +
-            probe_summary(3, 3, 3, ok=3, nonsilent=1, responded=0, trials=9))
+            probe_audio((1602, 0, None)) +
+            probe_window(1, None, "ended-before-handoff") +
+            probe_summary(3, 3, 3, ok=3, nonsilent=1, responded=0, trials=0))
         failure = _probe_expect(scan("short-run", folder,
                                      "--bios", str(fixture_dir / "bios-like-firmware.bin"),
                                      "--frames", "2"), 0, expected, "")
         if failure:
             return failure
-        # A one-field run has no field at the default press point, so it reports
-        # the no-press shape (no press lines, trials=0) instead of a press that
-        # could never be applied.
+        # A one-field run cannot fit the default handoff window, so it reports
+        # the no-press shape (a window line, no press lines, trials=0).
         single = (
-            probe_scan_header(1, None) + "bios status=found source=explicit\n" +
+            probe_scan_header(1, "auto") + "bios status=found source=explicit\n" +
+            probe_baseline(1) +
             probe_ok_row(1, "32K", frames=1) + probe_audio((801, 0, None)) +
+            probe_window(1, None, "ended-before-handoff") +
             probe_ok_row(2, "32K", frames=1) + probe_audio((801, 788, 1)) +
+            probe_window(1, None, "ended-before-handoff") +
             probe_ok_row(3, "32K", frames=1) + probe_audio((801, 0, None)) +
+            probe_window(1, None, "ended-before-handoff") +
             probe_summary(3, 3, 3, ok=3, nonsilent=1, responded=0, trials=0))
         return _probe_expect(scan("short-run", folder,
                                   "--bios", str(fixture_dir / "bios-like-firmware.bin"),
@@ -4046,9 +4209,10 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
         folder = folder_for("header-180", {"b-bios.rom": "bios-like-firmware.bin",
                                             "c-cart.bin": "bios-like-cart.bin"})
         return _probe_expect(scan("header-180", folder, "--frames", "180"), 0,
-                             probe_scan_header(180, 90) + "bios status=found source=folder\n" +
-                             silent_ok(2, "32K", 180, 144185) +
-                             probe_summary(2, 1, 1, ok=1, trials=3), "")
+                             probe_scan_header(180, "auto") + "bios status=found source=folder\n" +
+                             probe_baseline(180) +
+                             no_window_ok(2, "32K", 180, 144185) +
+                             probe_summary(2, 1, 1, ok=1), "")
 
     def press_refusal() -> "str | None":
         folder = folder_for("press-refusal", {"b-bios.rom": "bios-like-firmware.bin",
@@ -4056,8 +4220,103 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
         return _probe_expect(scan("press-refusal", folder,
                                   "--frames", "8", "--press-after", "3"), 0,
                              probe_scan_header(8, 3) + "bios status=found source=folder\n"
+                             "baseline frames=8 drawn=1 nonzero=0 first_nonzero=none\n"
                              "row ordinal=2 size=32K result=error stage=press\n" +
                              probe_summary(2, 1, 1, error=1), "")
+
+    def bios_only_response() -> "str | None":
+        # The firmware draws its own title and answers a held fire by changing
+        # its own picture; the one-byte cartridge is admitted but never entered.
+        folder = folder_for("bios-only-response", {
+            "b-bios.rom": PROBE_BIOS_ONLY_FIRMWARE, "c-cart.bin": b"\x76"})
+        return _probe_expect(scan("bios-only-response", folder,
+                                  "--frames", "8", "--press-after", "3"), 0,
+                             probe_scan_header(8, 3) + "bios status=found source=folder\n" +
+                             probe_baseline(8) +
+                             probe_ok_row(2, "1K", frames=8) +
+                             probe_audio((6408, 0, None), [(6408, 0, None)] * 3) +
+                             probe_window(None, 3, "ended-before-handoff") +
+                             probe_press(2, "fire", 4, 5) +
+                             probe_press(2, "keypad1", 0, None) +
+                             probe_press(2, "keypad2", 0, None) +
+                             probe_summary(2, 1, 1, ok=1, responded=0, trials=3), "")
+
+    def refused_baseline() -> "str | None":
+        # The firmware refuses the one-byte baseline but completes a valid
+        # cartridge. A refused baseline has no trustworthy fingerprints, so it
+        # must yield no handoff and no window under the default, and zero
+        # cartridge attribution under an explicit press.
+        folder = folder_for("refused-baseline", {
+            "b-bios.rom": PROBE_BAD_HEADER_REFUSAL_FIRMWARE,
+            "c-cart.bin": "bios-like-cart.bin"})
+        failure = _probe_expect(scan("refused-baseline", folder, "--frames", "8"), 0,
+                                probe_scan_header(8, "auto") + "bios status=found source=folder\n" +
+                                "baseline frames=1 drawn=none nonzero=0 first_nonzero=none\n" +
+                                probe_ok_row(2, "32K", frames=8) +
+                                probe_audio((6408, 0, None)) +
+                                probe_window(None, None, "ended-before-handoff") +
+                                probe_summary(2, 1, 1, ok=1), "")
+        if failure:
+            return failure
+        return _probe_expect(scan("refused-baseline", folder, "--frames", "8",
+                                  "--press-after", "3"), 0,
+                             probe_scan_header(8, 3) + "bios status=found source=folder\n" +
+                             "baseline frames=1 drawn=none nonzero=0 first_nonzero=none\n" +
+                             probe_ok_row(2, "32K", frames=8) +
+                             probe_audio((6408, 0, None), [(6408, 0, None)] * 3) +
+                             probe_window(None, 3, "ended-before-handoff") +
+                             probe_press(2, "fire", 0, None) +
+                             probe_press(2, "keypad1", 0, None) +
+                             probe_press(2, "keypad2", 0, None) +
+                             probe_summary(2, 1, 1, ok=1, trials=3), "")
+
+    def auto_press() -> "str | None":
+        # The default resolves the measured handoff=1 to press_after=3 (the
+        # fourth, 0-based index 3) and runs the same three trials as an
+        # explicit --press-after 3.
+        folder = probe_fixture_folder("auto-press")
+        expected = (
+            probe_scan_header(8, "auto") + "bios status=found source=explicit\n" +
+            probe_baseline(8) +
+            probe_ok_row(1, "32K", frames=8) +
+            probe_audio((6408, 0, None), [(6408, 0, None)] * 3) +
+            probe_window(1, 3, "after-handoff") +
+            probe_press(1, "fire", 0, None, 5, 4) +
+            probe_press(1, "keypad1", 0, None, 5, 4) +
+            probe_press(1, "keypad2", 0, None, 5, 4) +
+            probe_ok_row(2, "32K", frames=8) +
+            probe_audio((6408, 6392, 1), [(6408, 6392, 1)] * 3) +
+            probe_window(1, 3, "after-handoff") +
+            probe_press(2, "fire", 4, 5, 5, 4) +
+            probe_press(2, "keypad1", 4, 5, 5, 4) +
+            probe_press(2, "keypad2", 0, None, 5, 4) +
+            probe_ok_row(3, "32K", frames=8) +
+            probe_audio((6408, 0, None), [(6408, 0, None)] * 3) +
+            probe_window(1, 3, "after-handoff") +
+            probe_press(3, "fire", 0, None, 5, 4) +
+            probe_press(3, "keypad1", 0, None, 5, 4) +
+            probe_press(3, "keypad2", 0, None, 5, 4) +
+            probe_summary(3, 3, 3, ok=3, nonsilent=1, responded=2, trials=9))
+        failure = _probe_expect(scan("auto-press", folder,
+                                     "--bios", str(fixture_dir / "bios-like-firmware.bin"),
+                                     "--frames", "8"), 0, expected, "")
+        if failure:
+            return failure
+        # handoff + 2 == frames is the fit boundary: the default reports no
+        # press point and runs no trials.
+        boundary = (
+            probe_scan_header(3, "auto") + "bios status=found source=explicit\n" +
+            probe_baseline(3) +
+            probe_ok_row(1, "32K", frames=3) + probe_audio((2403, 0, None)) +
+            probe_window(1, None, "ended-before-handoff") +
+            probe_ok_row(2, "32K", frames=3) + probe_audio((2403, 2389, 1)) +
+            probe_window(1, None, "ended-before-handoff") +
+            probe_ok_row(3, "32K", frames=3) + probe_audio((2403, 0, None)) +
+            probe_window(1, None, "ended-before-handoff") +
+            probe_summary(3, 3, 3, ok=3, nonsilent=1, responded=0, trials=0))
+        return _probe_expect(scan("auto-press", folder,
+                                  "--bios", str(fixture_dir / "bios-like-firmware.bin"),
+                                  "--frames", "3"), 0, boundary, "")
 
     cases = {
         "flat-sizes-row": flat_sizes_row, "hidden-files": hidden_files,
@@ -4070,6 +4329,8 @@ def probe_scan_case_details(probe: Path, work: Path) -> "tuple[dict, list]":
         "pair-black-timing": pair_black_timing, "pair-ok": pair_ok,
         "trial-behavior": trial_behavior, "no-input": no_input, "short-run": short_run,
         "header-180": header_180, "press-refusal": press_refusal,
+        "bios-only-response": bios_only_response, "refused-baseline": refused_baseline,
+        "auto-press": auto_press,
     }
     failures = {}
     for name, case in cases.items():
@@ -4091,14 +4352,13 @@ class ProbeScanControls(unittest.TestCase):
     """The folder scan, driven through the real compiled probe on synthetic folders only."""
 
     TRACER_STDOUT = (
-        probe_scan_header(900, 300) +
+        probe_scan_header(900, "auto") +
         "bios status=found source=folder\n" +
+        probe_baseline(900) +
         probe_ok_row(2, "32K", frames=900) +
-        probe_audio((720928, 0, None), [(720928, 0, None)] * 3) +
-        probe_press(2, "fire", 0, None) +
-        probe_press(2, "keypad1", 0, None) +
-        probe_press(2, "keypad2", 0, None) +
-        probe_summary(2, 1, 1, ok=1, trials=3))
+        probe_audio((720928, 0, None)) +
+        probe_window(None, None, "ended-before-handoff") +
+        probe_summary(2, 1, 1, ok=1))
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -4146,18 +4406,18 @@ class ProbeScanControls(unittest.TestCase):
 
     PROBE_MUTATIONS = (
         ("probe_revision_misattributed", "(unsigned int)CV_BEHAVIOR_REVISION);",
-         "(unsigned int)CV_BEHAVIOR_REVISION + 1u);", ["ambiguous-bios", "black-row", "explicit-bios", "explicit-same-file", "flat-sizes-row", "header-180", "hidden-files", "leak-free",
+         "(unsigned int)CV_BEHAVIOR_REVISION + 1u);", ["ambiguous-bios", "auto-press", "bios-only-response", "black-row", "explicit-bios", "explicit-same-file", "flat-sizes-row", "header-180", "hidden-files", "leak-free",
           "megacart-row", "missing-bios", "no-input", "ok-row", "pair-ok", "press-refusal",
-          "refused-row", "short-run", "special-files", "trial-behavior"]),
+          "refused-baseline", "refused-row", "short-run", "special-files", "trial-behavior"]),
         ("flat_listed_sizes_only", "(size >= 1u && size <= (size_t)CV_CARTRIDGE_SIZE_BYTES)",
-         "(size == 8192u || size == 32768u)", ["flat-sizes-row"]),
+         "(size == 8192u || size == 32768u)", ["bios-only-response", "flat-sizes-row"]),
         ("hidden_files_run", "if (entry->name[0] == '.' ||", "if (entry->name[0] == '/' ||",
          ["hidden-files", "leak-free"]),
         ("drawn_pixel_old_nonzero_test", "return index > 1u;", "return index != 0u;",
          ["black-row", "pair-black-timing"]),
         ("refusal_gate_never_fires", "if (info.supported == 0) {", "if (info.supported == 2) {",
          # pair-ok also runs --contract, which exercises the same shared gate
-         ["pair-ok", "pair-refused", "refused-row"]),
+         ["pair-ok", "pair-refused", "refused-baseline", "refused-row"]),
         ("missing_bios_exits_zero", "EXIT_BIOS_UNAVAILABLE = 3", "EXIT_BIOS_UNAVAILABLE = 0",
          ["ambiguous-bios", "missing-bios"]),
         ("megacart_sent_to_flat_loader", "status = megacart_cartridge_size(cart_size)",
@@ -4168,38 +4428,60 @@ class ProbeScanControls(unittest.TestCase):
          'fprintf(stderr, "probe: cannot open the folder %s\\n", folder);',
          ["leak-free", "nonexistent-folder"]),
         ("press_never_applied", "field == options->press_after", "field == frames",
-         ["pair-ok", "press-refusal", "trial-behavior"]),
+         ["auto-press", "bios-only-response", "pair-ok", "press-refusal", "trial-behavior"]),
         ("compare_wrong_field", "hash != options->control_hashes[field]",
          "hash != options->control_hashes[0]",
-         ["explicit-bios", "explicit-same-file", "flat-sizes-row", "header-180", "hidden-files",
-          "leak-free", "megacart-row", "ok-row", "pair-ok", "short-run", "special-files",
+         ["auto-press", "bios-only-response", "leak-free", "pair-ok", "refused-baseline",
           "trial-behavior"]),
         ("count_capacity_not_samples", "audio->total += info.sample_count;",
          "audio->total += (uint64_t)CV_AUDIO_MAX_SAMPLES_PER_ADVANCE;",
-         ["black-row", "explicit-bios", "explicit-same-file", "flat-sizes-row", "header-180",
+         ["auto-press", "bios-only-response", "black-row", "explicit-bios", "explicit-same-file", "flat-sizes-row", "header-180",
           "hidden-files", "leak-free", "megacart-row", "no-input", "ok-row", "pair-ok",
-          "short-run", "special-files", "trial-behavior"]),
-        ("responded_from_audio", "if (trial->changed > 0) ++counts.responded;",
+          "refused-baseline", "short-run", "special-files", "trial-behavior"]),
+        ("responded_from_audio",
+         "if (trial->changed > 0 && trial->cart_changed > 0)\n"
+         "                        ++counts.responded;",
          "if (trial->audio.nonzero > 0) ++counts.responded;",
-         ["pair-ok", "short-run", "trial-behavior"]),
+         ["auto-press", "pair-ok", "trial-behavior"]),
+        ("baseline_line_omitted",
+         "print_scan_baseline(&baseline_result, &baseline_probe_audio);",
+         "if (0) print_scan_baseline(&baseline_result, &baseline_probe_audio);",
+         ["auto-press", "bios-only-response", "black-row", "explicit-bios", "explicit-same-file",
+          "flat-sizes-row", "header-180", "hidden-files", "leak-free", "megacart-row",
+          "no-input", "ok-row", "pair-ok", "press-refusal", "refused-baseline", "refused-row",
+          "short-run", "special-files", "trial-behavior"]),
+        ("baseline_counts_wrong",
+         'printf(" nonzero=%llu first_nonzero=", (unsigned long long)audio->nonzero);',
+         'printf(" nonzero=%llu first_nonzero=", (unsigned long long)audio->nonzero + 1u);',
+         ["auto-press", "bios-only-response", "black-row", "explicit-bios", "explicit-same-file",
+          "flat-sizes-row", "header-180", "hidden-files", "leak-free", "megacart-row",
+          "no-input", "ok-row", "pair-ok", "press-refusal", "refused-baseline", "refused-row",
+          "short-run", "special-files", "trial-behavior"]),
+        ("responded_from_changed_only",
+         "if (trial->changed > 0 && trial->cart_changed > 0)\n"
+         "                        ++counts.responded;",
+         "if (trial->changed > 0) ++counts.responded;",
+         ["bios-only-response"]),
         ("cartridge_counter_ordinal", "row.ordinal = (unsigned)index + 1u;",
          "row.ordinal = counts.run;",
-         ["black-row", "explicit-same-file", "flat-sizes-row", "header-180", "hidden-files",
-          "leak-free", "megacart-row", "ok-row", "press-refusal", "refused-row",
+         ["bios-only-response", "black-row", "explicit-same-file", "flat-sizes-row", "header-180", "hidden-files",
+          "leak-free", "megacart-row", "ok-row", "press-refusal", "refused-baseline", "refused-row",
           "special-files"]),
         ("press_after_equal_allowed", "if (have_press_after && press_after >= frames) {",
          "if (have_press_after && press_after > frames) {", ["usage"]),
         ("run_per_machine_run", "        ++counts.run;",
          "        counts.run += (unsigned)(PROBE_TRIAL_COUNT + 1);",
-         ["black-row", "explicit-bios", "explicit-same-file", "flat-sizes-row", "header-180",
+         ["auto-press", "bios-only-response", "black-row", "explicit-bios", "explicit-same-file", "flat-sizes-row", "header-180",
           "hidden-files", "leak-free", "megacart-row", "no-input", "ok-row", "pair-ok",
-          "press-refusal", "refused-row", "short-run", "special-files", "trial-behavior"]),
+          "press-refusal", "refused-baseline", "refused-row", "short-run", "special-files",
+          "trial-behavior"]),
         ("press_line_ungrammatical",
          'printf("press ordinal=%u input=%s changed=%u first_changed=", ordinal, input, changed);',
          'printf("press ordinal=%u input=%s changed=%u first-changed=", ordinal, input, changed);',
-         ["black-row", "explicit-bios", "explicit-same-file", "flat-sizes-row", "header-180",
-          "hidden-files", "leak-free", "megacart-row", "ok-row", "pair-ok", "short-run",
-          "special-files", "trial-behavior"]),
+         ["auto-press", "bios-only-response", "leak-free", "pair-ok", "refused-baseline",
+          "trial-behavior"]),
+        ("refused_baseline_trusted", "!baseline_result.refused", "1",
+         ["refused-baseline"]),
     )
 
     def test_scan_mutations_fail_their_own_case(self) -> None:
@@ -4229,7 +4511,8 @@ class ProbeScanControls(unittest.TestCase):
             shutil.copy2(PROBE_FIXTURE_DIR / "bios-like-cart.bin",
                          grammar_folder / "c-cart.bin")
             code, out, err = run_probe_scan(temp / "press_line_ungrammatical",
-                                            grammar_folder, "--frames", "60")
+                                            grammar_folder, "--frames", "60",
+                                            "--press-after", "30")
             self.assertEqual((code, err), (0, ""),
                              f"ungrammatical probe scan gave {(code, err)!r}")
             offending = [line for line in out.splitlines()

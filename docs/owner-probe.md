@@ -17,6 +17,9 @@ The no-input control, the held-press trials and their `audio` and `press` lines
 need the probe from `0.8.0-preview.2` or later. They are absent from the
 `0.8.0-preview.1` probe and earlier releases; a `0.8.0-preview.1` probe exits 2
 for `--press-after` or `--no-input` and prints no `audio` or `press` lines.
+The `baseline` and `window` lines and the `cart_changed` fields are in the
+source after `0.8.0-preview.2`, and the published `0.8.0-preview.2` probe does
+not print them.
 
 The probe in the 0.6.0-preview.1 and earlier releases does not run MegaCart
 images. The probe in the 0.7.0-preview.1 release, or one built from ColecoLoco
@@ -51,10 +54,15 @@ Options:
 - `--frames N` sets how many video fields each cartridge runs, from 1 to 3000.
   The default is 900.
 - `--press-after N` overrides the field at which the held-press trials apply
-  input. `N` is a 0-based field index. The default is
-  `min(300, max(1, frames/2))`. `--press-after 0` and `N >= frames` are usage
-  errors (exit 2). It conflicts with `--no-input`.
-- `--no-input` runs the no-input control only. The probe prints
+  input. `N` is a 0-based field index. Without it, the default sets
+  `press_after` to `handoff + 2` (0-based), where `handoff` is the first 1-based
+  field whose input-free picture or audio differs from the BIOS-only baseline;
+  for `handoff=1` the press starts at field index 3, the fourth field. If that
+  point would fall at or past the frame budget, the cartridge gets
+  `press_after=none` and no trials. `--press-after 0` and `N >= frames` are
+  usage errors (exit 2). It conflicts with `--no-input`.
+- `--no-input` runs the no-input control for each cartridge plus the scan-wide
+  BIOS-only baseline, with no press trials. The probe prints
   `press_after=none`, emits no press lines, and reports `responded=0 trials=0`.
   It conflicts with an explicit `--press-after`.
 
@@ -65,12 +73,27 @@ The first line (`probe dir-scan`) gives the field budget, the compiled
 core's build. The behavior revision tracks changes to guest-visible output.
 A preview tag identifies the distributed package and can include a suffix such
 as `-preview.1`. Record it separately if you know it. The header also reports
-`press_after`: the 0-based field index where the held-press trials apply input,
-or `none` under `--no-input` or a one-field run with no valid press point.
+`press_after`: `press_after=auto` under the default, the numeric 0-based field
+index under an explicit `--press-after`, or `press_after=none` under
+`--no-input`. The default resolves a point per cartridge, so each `window` line
+carries the value that cartridge used.
 
 A `bios` line says whether a BIOS was found (`found`, `missing`, `ambiguous` or
 `unreadable`). Each candidate then gets a `row` line, and a `summary` line
 closes the report.
+
+A `baseline` line follows a found BIOS. It describes a run of the same BIOS and
+frame budget with a built-in original one-byte cartridge that never starts, and
+no input: `frames` is how many fields ran, `drawn` is the first 1-based field
+that drew a visible pixel or `none`, `nonzero` is the PCM sample count that was
+not zero, and `first_nonzero` is the first 1-based field with a non-zero sample
+or `none`. The line is
+`baseline frames=<n> drawn=<field|none> nonzero=<n> first_nonzero=<field|none>`.
+It is the BIOS's own picture and audio, so each row can be read against it. A
+baseline the core refused is not trustworthy: `drawn=none` and the counts still
+print, but no cartridge gets a handoff, the default runs no press trials, and
+`cart_changed`/`cart_first` stay zero. An explicit `--press-after` still runs
+its three trials.
 
 A row has these fields:
 
@@ -100,6 +123,20 @@ describe the no-input control run: `control_total` is the PCM sample count,
 values for each held-press trial. A non-zero count is under the declared mixer
 and is not a judgement of audibility.
 
+An eligible cartridge also gets one `window` line when the scan is not
+`--no-input`. `handoff` is the first 1-based guest field where the cartridge's
+input-free picture or audio differs from the BIOS-only baseline, or `none` when
+it never does within the frame budget or when the baseline was refused (an
+untrusted baseline yields no handoff). `press_after` is the resolved 0-based
+press point, or `none` when there is no window. `status=after-handoff` means
+the press point is at or after the handoff field; `status=ended-before-handoff`
+means it is not, including when the run ends before the cartridge takes over.
+The line is
+`window handoff=<field|none> press_after=<n|none> status=after-handoff|ended-before-handoff`,
+and it is absent under `--no-input`. With an explicit `--press-after`, the
+trials still run at the named field even when the status says the window ended
+before the handoff.
+
 Each trial also gets a `press` line. `ordinal` is the folder ordinal, `input`
 is `fire`, `keypad1` or `keypad2`, `changed` counts the fields at or after the
 press point (field number `press_after + 1` and later) whose picture differs
@@ -107,14 +144,23 @@ from the control at the same field number, and `first_changed` is the first
 such field number, or `none`. `press_after` is a 0-based field index while
 `first_changed` and `first_drawn` are 1-based field numbers. The project's
 responsive fixture has one-field latency, so its first change is at
-`press_after + 2`.
+`press_after + 2`. Each `press` line also carries `cart_changed` and
+`cart_first`. `cart_changed` counts the fields at or after
+`max(press_after, handoff - 1)` whose picture differs from the BIOS-only
+baseline, and `cart_first` is the first such 1-based field, or `none`. Both are
+zero and `none` when `handoff` is `none`. `changed` keeps its
+pressed-versus-control meaning.
 
 The `summary` line adds `nonsilent`, `responded` and `trials`. `nonsilent`
 counts eligible cartridges with a non-zero PCM sample in the control or any
 trial, so it is per cartridge. `responded` counts press trials with
-`changed > 0`; it is never a cartridge count. `trials` is the number of press
-lines: three per eligible cartridge, or zero under `--no-input` and for a
-one-field run, which has no press point.
+`changed > 0` and `cart_changed > 0`, so a change the BIOS alone caused is not
+a response; it is never a cartridge count. `trials` is the number of press
+lines: three per eligible cartridge with a window, or zero under `--no-input`
+and for a one-field run, which has no press point; it is also zero when the
+default finds no handoff, or no room for a press point inside the frame budget.
+An explicit `--press-after` still runs its three trials, reporting
+`ended-before-handoff` when the run ends before the cartridge takes over.
 
 Results:
 
@@ -191,11 +237,18 @@ pasted its output.
   BIOS screen; a trial that refuses, or whose picture already diverged before
   the press point, is reported as an error with `stage=press`, not as a
   response; and a stray or DC sample counts as non-zero.
+- The BIOS may answer a key, so a pressed change can come from the BIOS screen
+  rather than the cartridge. `cart_changed` and `cart_first` compare the
+  pressed run with the BIOS-only baseline, so such a change is not attributed
+  to the cartridge and does not count in `responded`.
 - Named false negatives: an edge-triggered or release-only game, an early or
   late press, a response visible only in audio or RAM, or a run that ends
   before the response can all show no change.
-- Each eligible cartridge runs four times: one no-input control plus three
-  press trials. A scan can therefore cost up to about four times a single run.
-  `--no-input` runs the control only and is the fast baseline.
+- Each eligible cartridge with a window runs four times: one no-input control
+  plus three press trials. A cartridge without a window runs the control once,
+  and the scan adds one BIOS-only baseline run that is scan-wide, not per
+  cartridge. A scan can therefore cost up to about four times a single run.
+  `--no-input` runs the control for each cartridge plus the scan-wide baseline,
+  with no trials, and is the fast path.
 - The report is not a compatibility claim, not a playability claim and not an
   audibility claim.
